@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "factory:flow/1",
+  "title": "Flow",
+  "type": "object",
+  "required": ["schemaVersion", "revision", "name", "nodes", "edges"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {"const": 1},
+    "revision": {"type": "integer", "minimum": 1},
+    "name": {"type": "string", "minLength": 1},
+    "description": {"type": "string"},
+    "nodes": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/node"}},
+    "edges": {"type": "array", "items": {"$ref": "#/$defs/edge"}}
+  },
+  "$defs": {
+    "id": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"},
+    "ports": {
+      "type": "object",
+      "propertyNames": {"pattern": "^[a-z][a-zA-Z0-9_]*$"},
+      "additionalProperties": {"type": ["object", "boolean"]}
+    },
+    "node": {
+      "type": "object",
+      "required": ["id", "kind"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "kind": {"enum": ["agent", "script", "gate", "loop"]},
+        "origin": {"type": "string", "description": "Catalogue node this was expanded from."},
+        "title": {"type": "string"},
+        "quality": {"enum": ["critical", "trivial"], "default": "critical"},
+        "inputs": {"$ref": "#/$defs/ports"},
+        "outputs": {"$ref": "#/$defs/ports"},
+        "implementations": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"$ref": "#/$defs/implementation"}
+        },
+        "maxAttempts": {"type": "integer", "minimum": 1},
+        "settings": {"type": "object"}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"kind": {"const": "loop"}}},
+          "then": {"required": ["maxAttempts"]}
+        },
+        {
+          "if": {"properties": {"kind": {"enum": ["agent", "script"]}}},
+          "then": {"required": ["implementations"]}
+        }
+      ]
+    },
+    "implementation": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["type", "command"],
+          "additionalProperties": false,
+          "properties": {
+            "type": {"const": "script"},
+            "command": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+            "timeoutSeconds": {"type": "integer", "minimum": 1}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "prompt"],
+          "additionalProperties": false,
+          "properties": {
+            "type": {"const": "agent"},
+            "prompt": {"type": "string", "minLength": 1},
+            "model": {"type": "string"},
+            "skills": {"type": "array", "items": {"type": "string"}},
+            "maxTurns": {"type": "integer", "minimum": 1},
+            "maxBudgetUsd": {"type": "number", "exclusiveMinimum": 0}
+          }
+        }
+      ]
+    },
+    "edge": {
+      "type": "object",
+      "required": ["from", "to"],
+      "additionalProperties": false,
+      "properties": {
+        "from": {"$ref": "#/$defs/id"},
+        "to": {"$ref": "#/$defs/id"},
+        "bind": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["output", "input"],
+            "additionalProperties": false,
+            "properties": {"output": {"type": "string"}, "input": {"type": "string"}}
+          }
+        },
+        "when": {"$ref": "#/$defs/condition"}
+      }
+    },
+    "condition": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["route"],
+          "additionalProperties": false,
+          "properties": {"route": {"type": "string", "minLength": 1}}
+        },
+        {
+          "type": "object",
+          "required": ["output", "op"],
+          "additionalProperties": false,
+          "properties": {
+            "output": {"type": "string"},
+            "op": {"enum": ["eq", "ne", "lt", "lte", "gt", "gte", "in", "exists"]},
+            "value": {}
+          }
+        }
+      ]
+    }
+  }
+}

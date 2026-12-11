@@ -1,0 +1,19 @@
+[project]
+name = "factory"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["jsonschema>=4"]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.package-data]
+factory = ["schemas/*.json"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

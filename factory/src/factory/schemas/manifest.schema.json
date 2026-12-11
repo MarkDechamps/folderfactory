@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "factory:bundle-manifest/1",
+  "title": "Bundle manifest",
+  "type": "object",
+  "required": ["schemaVersion", "name", "bundleVersion", "flow"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {"const": 1},
+    "name": {"type": "string", "minLength": 1},
+    "bundleVersion": {"type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$"},
+    "description": {"type": "string"},
+    "flow": {"type": "string", "description": "Path of flow.json inside the bundle."},
+    "flowSchemaVersion": {"type": "integer", "minimum": 1},
+    "parameters": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name"],
+        "additionalProperties": false,
+        "properties": {
+          "name": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+          "description": {"type": "string"},
+          "default": {"type": "string"},
+          "required": {"type": "boolean"}
+        }
+      }
+    },
+    "secrets": {
+      "type": "array",
+      "description": "Names of secret references the flow expects (never values).",
+      "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"}
+    },
+    "scripts": {"type": "array", "items": {"type": "string"}},
+    "skills": {"type": "array", "items": {"type": "string"}}
+  }
+}

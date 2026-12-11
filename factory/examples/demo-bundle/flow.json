@@ -1,0 +1,88 @@
+{
+  "schemaVersion": 1,
+  "revision": 1,
+  "name": "spring-boot-ticket-flow",
+  "description": "Ticket in, reviewed and tested PR out.",
+  "nodes": [
+    {
+      "id": "grill", "kind": "agent", "origin": "catalogue/grill", "quality": "critical",
+      "inputs": {"ticket": {"type": "object"}},
+      "outputs": {"spec": {"type": "object"}, "acceptanceCriteria": {"type": "array", "items": {"type": "string"}}},
+      "implementations": [{"type": "agent", "prompt": "Grill the ticket until every Acceptance criterion is testable.", "skills": ["skills/grill.md"], "maxTurns": 6}]
+    },
+    {
+      "id": "plan", "kind": "agent", "origin": "catalogue/plan",
+      "inputs": {"spec": {"type": "object"}, "acceptanceCriteria": {"type": "array"}},
+      "outputs": {"plan": {"type": "string"}},
+      "implementations": [{"type": "agent", "prompt": "Write a test-first plan: one failing test per Acceptance criterion.", "maxTurns": 10}]
+    },
+    {
+      "id": "plan-approval", "kind": "gate", "origin": "catalogue/approval",
+      "inputs": {"plan": {"type": "string"}},
+      "outputs": {"decision": {"enum": ["approve", "revise"]}},
+      "settings": {"question": "Approve this plan?"}
+    },
+    {"id": "plan-loop", "kind": "loop", "title": "Revise the plan", "maxAttempts": 3},
+    {
+      "id": "implement", "kind": "agent", "origin": "catalogue/implement",
+      "inputs": {"plan": {"type": "string"}},
+      "outputs": {"branch": {"type": "string"}},
+      "implementations": [{"type": "agent", "prompt": "Implement the plan with red-green-refactor. Commit on the ticket branch.", "skills": ["skills/tdd.md"], "maxTurns": 60, "maxBudgetUsd": 5}]
+    },
+    {
+      "id": "test", "kind": "script", "origin": "catalogue/test", "quality": "trivial",
+      "inputs": {"branch": {"type": "string"}},
+      "outputs": {"verdict": {"enum": ["pass", "fail"]}, "report": {"type": "string"}},
+      "implementations": [{"type": "script", "command": ["python", "scripts/run_tests.py", "${test_command}"], "timeoutSeconds": 1800}]
+    },
+    {"id": "fix-loop", "kind": "loop", "title": "Fix failing tests", "maxAttempts": 3},
+    {
+      "id": "escalate", "kind": "gate",
+      "settings": {"question": "Tests still fail after 3 fix attempts. How should this Run continue?"},
+      "outputs": {"decision": {"enum": ["retry", "abort"]}}
+    },
+    {
+      "id": "review", "kind": "agent", "origin": "catalogue/review",
+      "inputs": {"branch": {"type": "string"}},
+      "outputs": {"findings": {"type": "array"}, "verdict": {"enum": ["pass", "fail"]}},
+      "implementations": [{"type": "agent", "prompt": "Review the diff against the plan and the glossary.", "model": "${review_model}", "skills": ["skills/review.md"], "maxTurns": 20}]
+    },
+    {
+      "id": "open-pr", "kind": "script", "origin": "catalogue/open-pr",
+      "inputs": {"branch": {"type": "string"}},
+      "outputs": {"prUrl": {"type": "string"}},
+      "implementations": [{"type": "script", "command": ["python", "scripts/open_pr.py", "secret:github_token"]}]
+    },
+    {
+      "id": "follow-up", "kind": "script", "origin": "catalogue/follow-up",
+      "inputs": {"prUrl": {"type": "string"}},
+      "outputs": {"state": {"enum": ["ready", "needs-human"]}},
+      "implementations": [
+        {"type": "script", "command": ["python", "scripts/poll_pr.py"]},
+        {"type": "agent", "prompt": "Fix CI failures, address review comments and resolve conflicts on the PR.", "maxTurns": 30}
+      ]
+    },
+    {
+      "id": "merge-approval", "kind": "gate", "origin": "catalogue/approval",
+      "settings": {"question": "Merge this PR?"},
+      "outputs": {"decision": {"enum": ["merge", "hold"]}}
+    }
+  ],
+  "edges": [
+    {"from": "grill", "to": "plan", "bind": [{"output": "spec", "input": "spec"}, {"output": "acceptanceCriteria", "input": "acceptanceCriteria"}]},
+    {"from": "plan", "to": "plan-approval", "bind": [{"output": "plan", "input": "plan"}]},
+    {"from": "plan-approval", "to": "implement", "when": {"output": "decision", "op": "eq", "value": "approve"}},
+    {"from": "plan-approval", "to": "plan-loop", "when": {"output": "decision", "op": "eq", "value": "revise"}},
+    {"from": "plan-loop", "to": "plan", "when": {"route": "retry"}},
+    {"from": "implement", "to": "test", "bind": [{"output": "branch", "input": "branch"}]},
+    {"from": "test", "to": "review", "when": {"output": "verdict", "op": "eq", "value": "pass"}},
+    {"from": "test", "to": "fix-loop", "when": {"output": "verdict", "op": "eq", "value": "fail"}},
+    {"from": "fix-loop", "to": "implement", "when": {"route": "retry"}},
+    {"from": "fix-loop", "to": "escalate", "when": {"route": "exhausted"}},
+    {"from": "escalate", "to": "implement", "when": {"output": "decision", "op": "eq", "value": "retry"}},
+    {"from": "review", "to": "open-pr", "when": {"output": "verdict", "op": "eq", "value": "pass"}},
+    {"from": "review", "to": "fix-loop", "when": {"output": "verdict", "op": "eq", "value": "fail"}},
+    {"from": "open-pr", "to": "follow-up", "bind": [{"output": "prUrl", "input": "prUrl"}]},
+    {"from": "follow-up", "to": "merge-approval", "when": {"output": "state", "op": "eq", "value": "ready"}}
+  ]
+}
