@@ -1,4 +1,8 @@
+import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
+
+const PANE = 'factory'
+const rowsAtom = atom({ plugin: 'factory-status', key: 'rows' } as const, [], { shape: 'rows-1' })
 
 // Reads the plain files a Folderfactory Run writes (runs/<ticket>/<run-id>/...), so it needs no server.
 // Where are the runs?  1. $FACTORY_RUNS_DIR  2. ./runs  3. ~/.factory/<project>/runs
@@ -110,9 +114,12 @@ function ago(iso: string): string {
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'factory', description: 'Show Folderfactory tickets and Run state' })
+    void $.ui.open({ id: PANE, title: 'Factory' })
     const tick = async () => {
       try {
-        const active = (await all($)).filter(r => !['succeeded', 'failed', 'aborted'].includes(r.status))
+        const rows = await all($)
+        await update($, rowsAtom, () => rows.slice(0, 30))
+        const active = rows.filter(r => !['succeeded', 'failed', 'aborted'].includes(r.status))
         if (active.length === 0) return void $.ui.status(undefined)
         const r = active[0]
         const more = active.length > 1 ? ` +${active.length - 1}` : ''
@@ -126,7 +133,29 @@ export const register: Register = on => {
     return next(e)
   })
 
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const { Box, Text } = $.ui.resolve(e)
+    const rows = await read($, rowsAtom)
+    if (rows.length === 0) return <Text dimColor>No Runs found.</Text>
+    const room = Math.max(1, Math.floor(((e.viewport?.rows ?? 24) - 2) / 2))
+    return (
+      <Box flexDirection="column">
+        {rows.slice(0, room).map(r => (
+          <Box flexDirection="column">
+            <Text bold={r.status === 'running' || r.status === 'waiting_gate'}>
+              {ICON[r.status] ?? ' '} {r.ticket} {r.status}
+            </Text>
+            <Text dimColor>
+              {'  '}{r.node}#{r.attempt} · {r.done} steps · ${r.cost.toFixed(2)} · {ago(r.updated)}
+            </Text>
+          </Box>
+        ))}
+      </Box>
+    )
+  })
+
   on('command.run', { command: 'factory' }, async $ => {
+    await $.ui.open({ id: PANE, title: 'Factory' })
     const rows = await all($)
     if (rows.length === 0) {
       return {

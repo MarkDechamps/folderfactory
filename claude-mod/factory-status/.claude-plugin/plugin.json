@@ -1,1 +1,1 @@
-{ "name": "factory-status", "version": "0.1.0", "description": "Shows Folderfactory ticket and Run state in Claude Code: /factory command and a live status-line entry." }
+{ "name": "factory-status", "version": "0.2.0", "description": "Shows Folderfactory ticket and Run state in Claude Code: /factory command, a live status-line entry and a side pane.", "types": "./types/index.d.ts" }
