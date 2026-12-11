@@ -107,13 +107,19 @@ function Runs() {
   if (runs.length === 0) return <p className="muted">No runs yet.</p>;
   return (
     <table>
-      <thead><tr><th>Ticket</th><th>Run</th><th>Status</th><th>Done</th><th>Updated</th></tr></thead>
+      <thead><tr><th>Ticket</th><th>Run</th><th>Status</th><th>Progress</th><th>Cost</th><th>Updated</th></tr></thead>
       <tbody>
         {runs.map((r) => (
           <tr key={r.ticket + r.runId} data-testid="run-row">
             <td>{r.ticket}</td><td>{r.runId}</td>
             <td><span className={`pill ${r.status}`} data-testid="run-status">{r.status}</span>{r.reason && <small className="muted"> {r.reason}</small>}</td>
-            <td>{r.completed.length}</td><td className="muted">{r.updatedAt?.replace("T", " ").slice(0, 19)}</td>
+            <td data-testid="run-progress">
+              <div className="phasebar">{r.progress.steps.map((st) => <span key={st.id} className={`seg ${st.state}`} title={`${st.id}: ${st.state}`} />)}</div>
+              <small>step {Math.min(r.progress.stepsDone + 1, r.progress.stepsTotal)} of {r.progress.stepsTotal}
+                {r.progress.current && <> · <b>{r.progress.current.node}</b> #{r.progress.current.attempt}{r.progress.current.failedAttempts > 0 && ` (${r.progress.current.failedAttempts} failed)`}</>}</small>
+              {r.progress.lastActivity && <small className="muted"> · {r.progress.lastActivity}</small>}
+            </td>
+            <td>${r.progress.costUsd.toFixed(2)}</td><td className="muted">{r.updatedAt?.replace("T", " ").slice(0, 19)}</td>
           </tr>
         ))}
       </tbody>

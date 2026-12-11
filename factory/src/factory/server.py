@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 import re
 import threading
 from pathlib import Path
@@ -71,6 +72,32 @@ class Answer(BaseModel):
     outputs: dict[str, Any] | None = None
 
 
+def _last_activity(log: Path) -> str | None:
+    """One-line description of the newest meaningful event in an agent log.jsonl."""
+    try:
+        with open(log, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 65536))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return None
+    for raw in reversed(lines):
+        try:
+            ev = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict) or ev.get("type") != "assistant":
+            continue
+        for part in reversed((ev.get("message") or {}).get("content") or []):
+            if part.get("type") == "tool_use":
+                inp = part.get("input") or {}
+                arg = inp.get("file_path") or inp.get("command") or inp.get("pattern") or ""
+                return f"{part.get('name')} {str(arg)[:80]}".strip()
+            if part.get("type") == "text" and part.get("text", "").strip():
+                return part["text"].strip().splitlines()[0][:100]
+    return None
+
+
 def _check(part: str) -> str:
     if not SAFE.match(part):
         raise HTTPException(400, "invalid identifier")
@@ -88,11 +115,37 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None) -> FastAP
         except RunNotFound:
             raise HTTPException(404, "run not found") from None
 
+    def progress(rec: RunRecord) -> dict:
+        nodes = [n["id"] for n in rec.flow()["nodes"]]
+        steps, current, cost, last = [], None, 0.0, None
+        for nid in nodes:
+            atts = rec.attempts(nid)
+            cost += sum(a.get("costUsd") or 0 for a in atts)
+            running = next((a for a in atts if a["status"] == "running"), None)
+            if running:
+                state = "running"
+                current = {"node": nid, "attempt": running["number"], "implementation": running.get("implementation"),
+                           "startedAt": running.get("startedAt"), "attempts": len(atts),
+                           "failedAttempts": sum(1 for a in atts if a["status"] == "failed")}
+                log = rec.dir / "nodes" / nid / str(running["number"]) / "log.jsonl"
+                if log.exists():
+                    last = _last_activity(log)
+                    current["lastActivityAt"] = datetime.fromtimestamp(log.stat().st_mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            elif atts and atts[-1]["status"] == "succeeded":
+                state = "succeeded"
+            elif atts:
+                state = atts[-1]["status"]
+            else:
+                state = "pending"
+            steps.append({"id": nid, "state": state, "attempts": len(atts)})
+        return {"steps": steps, "current": current, "costUsd": round(cost, 4), "lastActivity": last,
+                "stepsDone": sum(1 for s in steps if s["state"] == "succeeded"), "stepsTotal": len(steps)}
+
     def summary(rec: RunRecord) -> dict:
         r = rec.run
-        return {"ticket": r["ticket"], "runId": r["runId"], "status": r["status"], "flowRevision": r.get("flowRevision"),
+        return {"progress": progress(rec), **{"ticket": r["ticket"], "runId": r["runId"], "status": r["status"], "flowRevision": r.get("flowRevision"),
                 "completed": r.get("completed", []), "reason": r.get("reason"), "resumeAt": r.get("resumeAt"),
-                "updatedAt": r.get("updatedAt"), "createdAt": r.get("createdAt")}
+                "updatedAt": r.get("updatedAt"), "createdAt": r.get("createdAt")}}
 
     @app.get("/api/runs")
     def runs() -> list[dict]:

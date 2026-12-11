@@ -20,6 +20,14 @@ export type RunSummary = {
   reason: string | null;
   resumeAt: string | null;
   updatedAt: string;
+  progress: {
+    steps: { id: string; state: string; attempts: number }[];
+    current: { node: string; attempt: number; implementation: string | null; startedAt: string | null; failedAttempts: number; lastActivityAt?: string } | null;
+    costUsd: number;
+    lastActivity: string | null;
+    stepsDone: number;
+    stepsTotal: number;
+  };
 };
 
 async function json<T>(res: Response): Promise<T> {

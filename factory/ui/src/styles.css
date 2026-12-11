@@ -25,3 +25,9 @@ th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid #eceff3; 
 .pill.failed { background: #fee4e2; }
 .pill.waiting_input, .pill.waiting_gate { background: #fef0c7; }
 .pill.running { background: #d1e9ff; }
+
+.phasebar { display: flex; gap: 2px; margin-bottom: 2px; min-width: 160px; }
+.phasebar .seg { flex: 1; height: 6px; border-radius: 2px; background: #ddd; }
+.phasebar .seg.succeeded { background: #3a9d5d; }
+.phasebar .seg.running { background: #2f6fed; }
+.phasebar .seg.failed, .phasebar .seg.interrupted { background: #d64545; }

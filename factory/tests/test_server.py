@@ -119,3 +119,11 @@ def test_static_ui_is_served_when_built(tmp_path):
     (dist / "index.html").write_text("<html>ui</html>")
     client = TestClient(create_app(tmp_path / "r", Worker(tmp_path / "r", lambda: FakeAgent()), ui_dir=dist))
     assert "ui" in client.get("/").text
+
+
+def test_run_list_reports_progress(env):
+    client, worker, root, agent = env
+    run = client.get("/api/runs").json()[0]
+    pr = run["progress"]
+    assert [s["id"] for s in pr["steps"]] == ["grill", "approve", "build"]
+    assert pr["stepsDone"] == 0 and pr["stepsTotal"] == 3 and pr["current"] is None
