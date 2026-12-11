@@ -1,0 +1,7 @@
+# Runner image (spike): Playwright + Chromium, non-root.
+FROM mcr.microsoft.com/playwright:v1.49.1-noble
+WORKDIR /opt/pw
+RUN npm init -y >/dev/null && npm i --silent playwright@1.49.1
+COPY pw_test.js /opt/pw/pw_test.js
+ENV NODE_PATH=/opt/pw/node_modules HOME=/tmp
+USER pwuser

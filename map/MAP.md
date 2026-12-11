@@ -62,6 +62,7 @@ Demonstrated when, pointed at an existing Spring Boot repo with a few real ticke
 - [Spike 0: headless run, limit behaviour, resume and needs_input](tickets/19-spike0-headless-run-resume.md): confirmed live `rate_limit_event` utilization (both windows), resume across processes, typed `needs_input` via `--json-schema` (needs 4-6 turns), clean budget-exhausted stop, and a working base-URL model gateway (API-key mode); real subscription limit-hit shape still unobserved; headless runs load global hooks/skills, so containers need a clean Claude home.
 - [M1: Flow schema, validation, bundle manifest, Run record](tickets/20-m1-flow-schema-and-run-record.md): built and tested in `factory/` (44 tests incl. crash-at-every-write); cycles must pass through a loop node; `attempt.json` is truth and `run.json.completed` a cache the recovery pass must `reconcile()`.
 - [M2: Engine core with a fake agent](tickets/21-m2-engine-core.md): built and tested; frontier replayed from succeeded attempts, ordered implementation fallback on contract mismatch, loop limits, persist-and-exit Gates, lease + recovery, usage hook; crash at every write step and inside every node resumes to the same result (at-least-once node execution).
+- [Sandbox spikes](tickets/27-sandbox-spikes.md): proxy-only egress, gateway, Playwright and a filtering socket proxy with Testcontainers (Ryuk off) all verified on baseline Docker Desktop/WSL2; `sbx` unusable here (no `/dev/kvm`), so tier T1 is not available; see `research/sandbox-spikes.md`.
 
 ## Not yet specified
 
