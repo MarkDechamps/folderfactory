@@ -100,6 +100,12 @@ function Inbox() {
   );
 }
 
+function ago(iso?: string | null): string {
+  if (!iso) return "";
+  const sec = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000));
+  return sec < 90 ? `${sec}s` : sec < 5400 ? `${Math.round(sec / 60)}m` : `${(sec / 3600).toFixed(1)}h`;
+}
+
 function Runs() {
   const [runs, error] = usePoll<RunSummary[]>(getRuns);
   if (error) return <p className="error">Cannot load runs: {error}</p>;
@@ -116,10 +122,10 @@ function Runs() {
             <td data-testid="run-progress">
               <div className="phasebar">{r.progress.steps.map((st) => <span key={st.id} className={`seg ${st.state}`} title={`${st.id}: ${st.state}`} />)}</div>
               <small>step {Math.min(r.progress.stepsDone + 1, r.progress.stepsTotal)} of {r.progress.stepsTotal}
-                {r.progress.current && <> · <b>{r.progress.current.node}</b> #{r.progress.current.attempt}{r.progress.current.failedAttempts > 0 && ` (${r.progress.current.failedAttempts} failed)`}</>}</small>
+                {r.progress.current && <> · <b>{r.progress.current.node}</b> #{r.progress.current.attempt}{r.progress.current.failedAttempts > 0 && ` (${r.progress.current.failedAttempts} failed)`} · on node {ago(r.progress.current.startedAt)}{r.progress.current.lastActivityAt && ` · active ${ago(r.progress.current.lastActivityAt)} ago`}</>}</small>
               {r.progress.lastActivity && <small className="muted"> · {r.progress.lastActivity}</small>}
             </td>
-            <td>${r.progress.costUsd.toFixed(2)}</td><td className="muted">{r.updatedAt?.replace("T", " ").slice(0, 19)}</td>
+            <td>${r.progress.costUsd.toFixed(2)}</td><td className="muted">{ago(r.updatedAt)} ago</td>
           </tr>
         ))}
       </tbody>
