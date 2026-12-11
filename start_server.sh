@@ -6,6 +6,8 @@
 # FACTORY_GITHUB_TOKEN falls back to `gh auth token` when unset.
 #   FACTORY_GITHUB_TOKEN and FACTORY_CLAUDE_OAUTH_TOKEN (subscription mode) or FACTORY_ANTHROPIC_API_KEY (API mode)
 set -euo pipefail
+started=0
+trap 'rc=$?; if [ "$started" = 0 ] && [ "$rc" != 0 ]; then echo "Server not started." >&2; fi' EXIT
 restart=0
 if [ "${1:-}" = "--restart" ]; then restart=1; shift; fi
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -29,10 +31,36 @@ if [ -z "${FACTORY_GITHUB_TOKEN:-}" ] && command -v gh >/dev/null 2>&1; then
   fi
 fi
 if [ -z "${FACTORY_GITHUB_TOKEN:-}" ]; then
-  echo "FACTORY_GITHUB_TOKEN is not set and gh is not logged in. Export it, put it in ~/.factory/env, or run: gh auth login" >&2; exit 1
+  if [ ! -t 0 ]; then
+    echo "FACTORY_GITHUB_TOKEN is not set and gh is not logged in. Export it, or put it in ~/.factory/env." >&2; exit 1
+  fi
+  echo "No GitHub token found. Create a fine-grained token (Issues, Pull requests, Contents: read/write on the one repo) at:" >&2
+  echo "  https://github.com/settings/personal-access-tokens/new" >&2
+  read -r -s -p "Paste the token (input hidden, empty to cancel): " FACTORY_GITHUB_TOKEN; echo >&2
+  [ -n "$FACTORY_GITHUB_TOKEN" ] || { echo "No token given." >&2; exit 1; }
+  export FACTORY_GITHUB_TOKEN
+  read -r -p "Save it to ~/.factory/env for next time? [y/N] " save
+  if [ "$save" = y ] || [ "$save" = Y ]; then
+    mkdir -p "$HOME/.factory"; touch "$HOME/.factory/env"; chmod 600 "$HOME/.factory/env"
+    printf 'FACTORY_GITHUB_TOKEN=%s\n' "$FACTORY_GITHUB_TOKEN" >> "$HOME/.factory/env"
+    echo "Saved to ~/.factory/env." >&2
+  fi
 fi
 if [ -z "${FACTORY_CLAUDE_OAUTH_TOKEN:-}" ] && [ -z "${FACTORY_ANTHROPIC_API_KEY:-}" ]; then
-  echo "Set FACTORY_CLAUDE_OAUTH_TOKEN (subscription) or FACTORY_ANTHROPIC_API_KEY (API key)." >&2; exit 1
+  if [ ! -t 0 ]; then
+    echo "Set FACTORY_CLAUDE_OAUTH_TOKEN (subscription) or FACTORY_ANTHROPIC_API_KEY (API key)." >&2; exit 1
+  fi
+  echo "No Claude credential found. For a subscription, run 'claude setup-token' in another terminal and copy the token it prints." >&2
+  echo "(For an API key instead, export FACTORY_ANTHROPIC_API_KEY and rerun.)" >&2
+  read -r -s -p "Paste the OAuth token (input hidden, empty to cancel): " FACTORY_CLAUDE_OAUTH_TOKEN; echo >&2
+  [ -n "$FACTORY_CLAUDE_OAUTH_TOKEN" ] || { echo "No token given." >&2; exit 1; }
+  export FACTORY_CLAUDE_OAUTH_TOKEN
+  read -r -p "Save it to ~/.factory/env for next time? [y/N] " save
+  if [ "$save" = y ] || [ "$save" = Y ]; then
+    mkdir -p "$HOME/.factory"; touch "$HOME/.factory/env"; chmod 600 "$HOME/.factory/env"
+    printf 'FACTORY_CLAUDE_OAUTH_TOKEN=%s\n' "$FACTORY_CLAUDE_OAUTH_TOKEN" >> "$HOME/.factory/env"
+    echo "Saved to ~/.factory/env." >&2
+  fi
 fi
 [ -f "$project" ] || { echo "Project file not found: $project" >&2; exit 1; }
 
@@ -48,4 +76,19 @@ if [ -n "$pids" ]; then
   fi
 fi
 
-exec "$here/factory/.venv/bin/factory" start --project "$project" --port "$port"
+"$here/factory/.venv/bin/factory" start --project "$project" --port "$port" &
+srv=$!
+trap 'kill "$srv" 2>/dev/null' INT TERM
+for _ in $(seq 1 100); do
+  kill -0 "$srv" 2>/dev/null || break
+  if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
+    started=1
+    echo "Server started on http://localhost:$port (pid $srv). Ctrl-C to stop." >&2
+    break
+  fi
+  sleep 0.2
+done
+rc=0
+wait "$srv" || rc=$?
+[ "$started" = 1 ] && echo "Server stopped." >&2
+exit "$rc"
