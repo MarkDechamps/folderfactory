@@ -196,7 +196,7 @@ function Runs() {
     <table>
       <thead><tr><th>Ticket</th><th>Run</th><th>Status</th><th>Progress</th><th>Cost</th><th>Updated</th></tr></thead>
       <tbody>
-        {runs.map((r) => (
+        {runs.map((r) => r.progress ? (
           <tr key={r.ticket + r.runId} data-testid="run-row">
             <td>{r.ticket}</td><td>{r.runId}</td>
             <td><span className={`pill ${r.status}`} data-testid="run-status">{r.status}</span>{r.reason && <small className="muted"> {r.reason}</small>}</td>
@@ -207,6 +207,12 @@ function Runs() {
               {r.progress.lastActivity && <small className="muted"> · {r.progress.lastActivity}</small>}
             </td>
             <td>${r.progress.costUsd.toFixed(2)}</td><td className="muted">{ago(r.updatedAt)} ago</td>
+          </tr>
+        ) : (
+          <tr key={r.ticket + r.runId} data-testid="run-row">
+            <td>{r.ticket}</td><td>{r.runId}</td>
+            <td><span className={`pill ${r.status}`} data-testid="run-status">{r.status}</span></td>
+            <td colSpan={3} className="muted">Restart the factory server to see progress.</td>
           </tr>
         ))}
       </tbody>
