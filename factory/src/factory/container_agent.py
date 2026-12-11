@@ -104,8 +104,10 @@ class ContainerAgent:
                 return f"The human answered your questions:\n{pairs}\n\nContinue the task with these answers."
         return CONTINUE
 
-    def _fresh_prompt(self, node: dict, impl: dict, inputs: dict) -> str:
+    def _fresh_prompt(self, node: dict, impl: dict, inputs: dict, notes: str = "") -> str:
         parts = [impl["prompt"]]
+        if notes:
+            parts.append("Project notes:\n" + notes)
         if inputs:
             parts.append("Inputs (JSON):\n" + json.dumps(inputs, indent=2))
         if impl.get("skills") and self.skills_dir:
@@ -131,7 +133,8 @@ class ContainerAgent:
             if res.status == "error" and "No conversation found" in (res.error or ""):
                 res = None  # session is gone: fall back to a fresh session below
         if res is None:
-            prompt = self._fresh_prompt(node, impl, inputs)
+            notes = (run.get("inputs", {}).get("project") or {}).get("notes", "")
+            prompt = self._fresh_prompt(node, impl, inputs, notes)
             if session:
                 prompt += "\n\nNote: an earlier session on this task was lost; check the working tree for existing progress."
             res = self._once(node, impl, run, work, cfg, attempt, prompt=prompt, resume=None)

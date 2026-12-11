@@ -24,12 +24,14 @@ def _docker(*args: str, check: bool = True) -> str:
 
 
 class SandboxNet:
-    def __init__(self, name: str, *, image: str, api_key: str, upstream: str = "https://api.anthropic.com",
+    def __init__(self, name: str, *, image: str, api_key: str | None, upstream: str = "https://api.anthropic.com",
                  allow: list[str] | None = None, base_image: str = "python:3.12-alpine"):
         self.name = name
         self.net = f"fx-{name}"
         self.image, self.api_key, self.upstream = image, api_key, upstream
-        self.allow = allow or []
+        self.allow = list(allow or [])
+        if api_key is None:  # subscription mode: no gateway, the agent talks to the provider through the proxy
+            self.allow.append("api.anthropic.com")
         self.base_image = base_image
 
     def _run_container(self, role: str, script: str, env: dict[str, str]) -> None:
@@ -47,15 +49,24 @@ class SandboxNet:
         self.down()
         _docker("network", "create", "--internal", "--label", f"factory.net={self.name}", self.net)
         self._run_container("proxy", "proxy_server.py", {})
-        self._run_container("gateway", "gateway.py", {"UPSTREAM": self.upstream, "GATEWAY_API_KEY": self.api_key, "PORT": "8080",
-                                                        "PYTHONPATH": "/"})
+        if self.api_key is not None:
+            self._run_container("gateway", "gateway.py", {"UPSTREAM": self.upstream, "GATEWAY_API_KEY": self.api_key, "PORT": "8080",
+                                                            "PYTHONPATH": "/"})
         self._wait()
-        return Profile(name="agent", uid=os.getuid(), network=self.net, proxy=f"http://{self.net}-proxy:3128",
-                       gateway=f"http://{self.net}-gateway:8080")
+        return Profile(name="agent", uid=os.getuid(), network=self.net, proxy=self.proxy_url,
+                       gateway=f"http://{self.net}-gateway:8080" if self.api_key is not None else None)
+
+    @property
+    def proxy_url(self) -> str:
+        return f"http://{self.net}-proxy:3128"
+
+    def runner_profile(self) -> Profile:
+        """Test runners get the proxy only (package registries on the allowlist), never the gateway."""
+        return Profile(name="runner", uid=os.getuid(), network=self.net, proxy=self.proxy_url)
 
     def _wait(self) -> None:
         for _ in range(40):
-            if all("listening" in self._logs(r) for r in ("proxy", "gateway")):
+            if all("listening" in self._logs(r) for r in (["proxy", "gateway"] if self.api_key is not None else ["proxy"])):
                 return
             time.sleep(0.25)
         raise RuntimeError("sandbox network helpers did not start: " + self._logs("gateway")[-300:])

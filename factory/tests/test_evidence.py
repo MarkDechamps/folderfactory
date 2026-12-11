@@ -82,3 +82,13 @@ def test_write_bundle_files(tmp_path):
     before = (out / "comment.md").read_text()
     write_bundle(tmp_path / "evidence", run_id="run-7", ticket="gh-12", criteria=["AC-1", "AC-3"], junit_files=[junit])
     assert (out / "comment.md").read_text() == before
+
+
+def test_criterion_ids_are_normalised(tmp_path):
+    xml = '<testsuite><testcase classname="a.T" name="home page renders [AC4]"/><testcase classname="a.T" name="x"><properties><property name="tags" value="AC1"/></properties></testcase></testsuite>'
+    f = tmp_path / "t.xml"
+    f.write_text(xml)
+    cases = parse_junit(f)
+    assert [c.criteria for c in cases] == [["AC-4"], ["AC-1"]]
+    m = build_trace_matrix(["AC1", "AC-4", "AC9: something"], cases)
+    assert [(r["criterion"], r["verdict"]) for r in m["rows"]] == [("AC-1", "pass"), ("AC-4", "pass"), ("AC-9", "untested")]

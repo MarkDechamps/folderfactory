@@ -42,17 +42,21 @@ class UnsafeLocalRunner:
 class ContainerRunner:
     """Runs the test command in an ephemeral, non-root, network-less container with only the Workspace mounted."""
 
-    def __init__(self, image: str, profile: Profile | None = None, docker: str = "docker"):
+    def __init__(self, image: str, profile: Profile | None = None, docker: str = "docker",
+                 env: dict[str, str] | None = None, mounts: list[Mount] | None = None):
         self.image = image
         self.profile = profile or Profile(name="runner", uid=os.getuid(), network=None)
         self.docker = docker
+        self.env = env or {}
+        self.mounts = mounts or []
 
     def run(self, repo: Path, command: list[str], junit_glob: str, timeout: int = 900) -> RunnerResult:
         for old in repo.glob(junit_glob):
             old.unlink()
         name = f"fx-test-{os.getpid()}-{int(time.time() * 1000) % 10_000_000}"
         args = docker_run_args(name=name, run_id="runner", image=self.image, profile=self.profile,
-                               mounts=[Mount(repo, "/work", False)], env={"PYTHONDONTWRITEBYTECODE": "1"}, command=command, docker=self.docker)
+                               mounts=[Mount(repo, "/work", False), *self.mounts], env={"PYTHONDONTWRITEBYTECODE": "1", **self.env},
+                               command=command, docker=self.docker)
         try:
             r = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
         except subprocess.TimeoutExpired:

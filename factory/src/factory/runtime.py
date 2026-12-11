@@ -108,30 +108,58 @@ def doctor(project: Project, issue: int | None = None) -> list[Check]:
             out.append(Check(f"github issue {issue}", True))
         except GitHubError as e:
             out.append(Check(f"github issue {issue}", False, str(e)))
-    key = os.environ.get("FACTORY_ANTHROPIC_API_KEY")
-    out.append(Check("model credential", bool(key), "" if key else "FACTORY_ANTHROPIC_API_KEY is not set (the gateway holds it; agents never see it)"))
+    cred = model_credential()
+    out.append(Check("model credential", bool(cred),
+                     f"mode: {cred[0]}" + (" (token is exposed to the agent container)" if cred[0] == "oauth" else " (held by the gateway)")
+                     if cred else "set FACTORY_ANTHROPIC_API_KEY (gateway, recommended) or FACTORY_CLAUDE_OAUTH_TOKEN (subscription)"))
     return out
 
 
+def model_credential() -> tuple[str, str] | None:
+    """('api_key', key) uses the gateway (compliant path); ('oauth', token) passes a subscription token into the agent."""
+    if os.environ.get("FACTORY_ANTHROPIC_API_KEY"):
+        return "api_key", os.environ["FACTORY_ANTHROPIC_API_KEY"]
+    if os.environ.get("FACTORY_CLAUDE_OAUTH_TOKEN"):
+        return "oauth", os.environ["FACTORY_CLAUDE_OAUTH_TOKEN"]
+    return None
+
+
 def build_worker(project: Project):
-    """Assemble the real thing: sandbox network + gateway, container agents and runners, GitHub, built-ins."""
+    """Assemble the real thing: sandbox network (+ gateway), container agents and runners, GitHub, built-ins."""
     from .builtins import Builtins, ContainerRunner, Services
     from .container_agent import ContainerAgent, remove_leftovers
+    from .sandbox import Mount
     from .sandboxnet import SandboxNet
     from .server import Worker
     from .workspace import WorkspaceService
 
     gh = github_for(project)
-    key = os.environ.get("FACTORY_ANTHROPIC_API_KEY")
-    if not key:
-        raise RuntimeError("FACTORY_ANTHROPIC_API_KEY is not set")
+    cred = model_credential()
+    if not cred:
+        raise RuntimeError("no model credential: set FACTORY_ANTHROPIC_API_KEY (gateway) or FACTORY_CLAUDE_OAUTH_TOKEN (subscription)")
+    mode, secret = cred
     remove_leftovers()  # janitor: containers a dead engine left behind
-    net = SandboxNet(project.name.lower(), image=project.doc["agentImage"], api_key=key,
+    net = SandboxNet(project.name.lower(), image=project.doc["agentImage"], api_key=secret if mode == "api_key" else None,
                      allow=project.doc.get("allowDomains", []))
     profile = net.up()
-    services = Services(workspaces=WorkspaceService(project.data_dir), runner=ContainerRunner(project.doc["runnerImage"]),
+    build_env = dict(project.doc.get("buildEnv", {}))
+    build_mounts = []
+    for cache, cpath in project.doc.get("buildCaches", {}).items():
+        host = project.data_dir / "cache" / cache
+        host.mkdir(parents=True, exist_ok=True)
+        build_mounts.append(Mount(host, cpath, False))
+    runner_profile = None
+    if project.doc.get("runnerNetwork") == "proxy":
+        runner_profile = net.runner_profile()
+        host, port = net.proxy_url.split("//")[1].split(":")
+        build_env.setdefault("MAVEN_OPTS", f"-Dhttp.proxyHost={host} -Dhttp.proxyPort={port} -Dhttps.proxyHost={host} -Dhttps.proxyPort={port}")
+    services = Services(workspaces=WorkspaceService(project.data_dir),
+                        runner=ContainerRunner(project.doc["runnerImage"], profile=runner_profile, env=build_env, mounts=build_mounts),
                         github=gh, token=os.environ["FACTORY_GITHUB_TOKEN"])
-    agent = ContainerAgent(image=project.doc["agentImage"], profile=profile,
+    extra_env = dict(build_env)  # the agent builds and tests with the same tools, caches and proxy as the runner
+    if mode == "oauth":
+        extra_env["CLAUDE_CODE_OAUTH_TOKEN"] = secret
+    agent = ContainerAgent(image=project.doc["agentImage"], profile=profile, extra_env=extra_env, extra_mounts=list(build_mounts),
                            skills_dir=(project.bundle_dir / "skills") if (project.bundle_dir / "skills").exists() else None)
     worker = Worker(project.runs_dir, lambda: agent, builtins=Builtins(services))
     return worker, net.down

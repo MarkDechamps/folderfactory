@@ -74,6 +74,7 @@ def test_enqueue_without_a_token_or_unknown_issue_is_a_clear_error(tmp_path, fak
 def test_doctor_reports_each_prerequisite(tmp_path, fake, monkeypatch):
     monkeypatch.setenv("FACTORY_GITHUB_TOKEN", "tok")
     monkeypatch.delenv("FACTORY_ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("FACTORY_CLAUDE_OAUTH_TOKEN", raising=False)
     proj = load_project(write_project(tmp_path, fake))
     checks = {c.name: c for c in doctor(proj, issue=1)}
     assert checks["bundle"].ok and checks["github token"].ok and checks["github issue 1"].ok
@@ -81,6 +82,10 @@ def test_doctor_reports_each_prerequisite(tmp_path, fake, monkeypatch):
     assert checks["docker"].ok  # this machine has Docker running during the test run, or the check says why not
     monkeypatch.setenv("FACTORY_ANTHROPIC_API_KEY", "sk-x")
     assert {c.name: c for c in doctor(proj, issue=1)}["model credential"].ok
+    monkeypatch.delenv("FACTORY_ANTHROPIC_API_KEY")
+    monkeypatch.setenv("FACTORY_CLAUDE_OAUTH_TOKEN", "oat-x")
+    c = {c.name: c for c in doctor(proj, issue=1)}["model credential"]
+    assert c.ok and "exposed to the agent" in c.detail
 
 
 def test_build_worker_assembles_the_sandbox_and_tears_it_down(tmp_path, fake, monkeypatch):
@@ -92,6 +97,7 @@ def test_build_worker_assembles_the_sandbox_and_tears_it_down(tmp_path, fake, mo
         pytest.skip("needs Docker and the fx-agent image")
     monkeypatch.setenv("FACTORY_GITHUB_TOKEN", "tok")
     monkeypatch.setenv("FACTORY_ANTHROPIC_API_KEY", "sk-test-not-real")
+    monkeypatch.delenv("FACTORY_CLAUDE_OAUTH_TOKEN", raising=False)
     proj = load_project(write_project(tmp_path, fake, name="smoke"))
     worker, teardown = build_worker(proj)
     try:
@@ -103,3 +109,29 @@ def test_build_worker_assembles_the_sandbox_and_tears_it_down(tmp_path, fake, mo
         teardown()
     nets = subprocess.run(["docker", "network", "ls", "--format", "{{.Name}}"], capture_output=True, text=True).stdout.split()
     assert "fx-smoke" not in nets
+
+
+def test_oauth_mode_has_no_gateway_and_passes_the_token_to_the_agent_only(tmp_path, fake, monkeypatch):
+    import subprocess
+
+    from factory.runtime import build_worker
+
+    if subprocess.run(["docker", "image", "inspect", "fx-agent:spike"], capture_output=True).returncode != 0:
+        pytest.skip("needs Docker and the fx-agent image")
+    monkeypatch.setenv("FACTORY_GITHUB_TOKEN", "tok")
+    monkeypatch.delenv("FACTORY_ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("FACTORY_CLAUDE_OAUTH_TOKEN", "oat-test-not-real")
+    proj = load_project(write_project(tmp_path, fake, name="smokeo", runnerNetwork="proxy", buildCaches={"m2": "/cache/m2"}))
+    worker, teardown = build_worker(proj)
+    try:
+        agent = worker.make_agent()
+        assert agent.profile.gateway is None and agent.profile.proxy.endswith(":3128")
+        assert agent.extra_env["CLAUDE_CODE_OAUTH_TOKEN"] == "oat-test-not-real" and "MAVEN_OPTS" in agent.extra_env
+        assert [m.container for m in agent.extra_mounts] == ["/cache/m2"]
+        runner = worker.builtins.s.runner
+        assert runner.profile.network == "fx-smokeo" and "oat-test" not in repr(runner.env)  # the runner never sees the model token
+        assert "MAVEN_OPTS" in runner.env and (proj.data_dir / "cache" / "m2").is_dir()
+        names = subprocess.run(["docker", "ps", "--format", "{{.Names}}"], capture_output=True, text=True).stdout.split()
+        assert "fx-smokeo-proxy" in names and "fx-smokeo-gateway" not in names
+    finally:
+        teardown()

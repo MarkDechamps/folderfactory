@@ -9,7 +9,12 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
 
-CRITERION = re.compile(r"\bAC-\d+\b")
+CRITERION = re.compile(r"\bAC-?(\d+)\b")
+
+
+def canon(ids) -> list[str]:
+    """Normalise criterion ids: AC1, AC-1 and ac-1 all mean AC-1."""
+    return [f"AC-{n}" for n in ids]
 MARKER_RE = re.compile(r"<!-- factory:evidence run=([\w.-]+) -->")
 COMMENT_LIMIT = 65_536  # GitHub issue comment limit (UNVERIFIED in research; used as the cap)
 
@@ -34,9 +39,9 @@ def parse_junit(path: Path) -> list[Case]:
             if el is not None:
                 status, message = st, el.get("message", "") or (el.text or "").strip()[:200]
                 break
-        tags = set(CRITERION.findall(name))
+        tags = set(canon(CRITERION.findall(name)))
         for prop in tc.iter("property"):
-            tags.update(CRITERION.findall(prop.get("value", "")))
+            tags.update(canon(CRITERION.findall(prop.get("value", ""))))
         cases.append(Case(cls, name, status, sorted(tags), message))
     return cases
 
@@ -44,6 +49,7 @@ def parse_junit(path: Path) -> list[Case]:
 def build_trace_matrix(criteria: list[str], cases: list[Case]) -> dict:
     rows = []
     counts = {"pass": 0, "fail": 0, "unproven": 0, "untested": 0}
+    criteria = [canon(CRITERION.findall(c))[0] if CRITERION.search(c) else c for c in criteria]
     for crit in criteria:
         tests = [c for c in cases if crit in c.criteria]
         if not tests:
