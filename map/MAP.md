@@ -64,6 +64,7 @@ Demonstrated when, pointed at an existing Spring Boot repo with a few real ticke
 - [M2: Engine core with a fake agent](tickets/21-m2-engine-core.md): built and tested; frontier replayed from succeeded attempts, ordered implementation fallback on contract mismatch, loop limits, persist-and-exit Gates, lease + recovery, usage hook; crash at every write step and inside every node resumes to the same result (at-least-once node execution).
 - [Sandbox spikes](tickets/27-sandbox-spikes.md): proxy-only egress, gateway, Playwright and a filtering socket proxy with Testcontainers (Ryuk off) all verified on baseline Docker Desktop/WSL2; `sbx` unusable here (no `/dev/kvm`), so tier T1 is not available; see `research/sandbox-spikes.md`.
 - [M3: Container agent adapter and model gateway](tickets/22-m3-container-agent-adapter.md): built and tested with a fake `claude` in real containers (hardened non-root, no credentials, typed turn result, `needs_input` round trip, limit pause, SIGKILL then same-session resume) plus a key-injecting gateway; real-model check waits on a credential decision.
+- [M4: Workspace service, GitHub adapter, evidence bundle](tickets/23-m4-workspace-github-evidence.md): built and tested against local stand-ins (alternates clones, git hygiene, idempotent PR and marker comment, JUnit trace matrix); the real-GitHub check needs a throwaway repo and token from the owner.
 
 ## Not yet specified
 

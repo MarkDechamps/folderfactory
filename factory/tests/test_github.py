@@ -1,0 +1,106 @@
+import pytest
+
+from factory.github import GitHub, GitHubError
+
+from fake_github import FakeGitHub
+
+
+@pytest.fixture
+def gh():
+    fake = FakeGitHub()
+    client = GitHub("o/r", token="tok-123", api=fake.url, retries=2, backoff=0.0)
+    yield client, fake
+    fake.stop()
+
+
+def test_token_is_sent_as_bearer(gh):
+    client, fake = gh
+    fake.add_issue(1)
+    client.get_issue(1)
+    assert fake.requests[0][3] == "Bearer tok-123"
+
+
+def test_list_ready_issues_by_label_and_pagination(gh):
+    client, fake = gh
+    for n in range(1, 8):
+        fake.add_issue(n, labels=["factory:ready"] if n % 2 else [])
+    got = client.list_issues("factory:ready", per_page=2)
+    assert [i["number"] for i in got] == [1, 3, 5, 7]
+
+
+def test_claim_swaps_labels_idempotently(gh):
+    client, fake = gh
+    fake.add_issue(5, labels=["factory:ready"])
+    client.claim(5)
+    client.claim(5)
+    names = [l["name"] for l in fake.issues[5]["labels"]]
+    assert names == ["factory:claimed"]
+
+
+def test_evidence_comment_is_created_once_and_updated_in_place(gh):
+    client, fake = gh
+    fake.add_issue(9)
+    body1 = "<!-- factory:evidence run=run-7 -->\nfirst"
+    cid1 = client.upsert_marker_comment(9, "run-7", body1)
+    body2 = "<!-- factory:evidence run=run-7 -->\nsecond"
+    cid2 = client.upsert_marker_comment(9, "run-7", body2)
+    assert cid1 == cid2 and len(fake.issues[9]["comments"]) == 1
+    assert fake.issues[9]["comments"][0]["body"] == body2
+    client.upsert_marker_comment(9, "run-8", "<!-- factory:evidence run=run-8 -->\nother run")
+    assert len(fake.issues[9]["comments"]) == 2  # a different Run gets its own comment
+
+
+def test_marker_found_beyond_the_first_page_of_comments(gh):
+    client, fake = gh
+    fake.add_issue(3)
+    for i in range(130):
+        fake.issues[3]["comments"].append({"id": 1 + i, "body": f"noise {i}"})
+    fake.issues[3]["comments"].append({"id": 9999, "body": "<!-- factory:evidence run=r -->\nold"})
+    assert client.upsert_marker_comment(3, "r", "<!-- factory:evidence run=r -->\nnew") == 9999
+    assert len(fake.issues[3]["comments"]) == 131
+
+
+def test_open_pr_is_idempotent_for_the_same_branch(gh):
+    client, fake = gh
+    a = client.open_pr(head="factory/gh-1-x", base="main", title="T", body="B")
+    b = client.open_pr(head="factory/gh-1-x", base="main", title="T2", body="B2")
+    assert a["number"] == b["number"] and len(fake.prs) == 1
+    assert fake.prs[1]["body"] == "B2"  # refreshed, not duplicated
+
+
+def test_checks_summary(gh):
+    client, fake = gh
+    pr = client.open_pr(head="b", base="main", title="T", body="B")
+    fake.checks[pr["head"]["sha"]] = [
+        {"name": "build", "status": "completed", "conclusion": "success"},
+        {"name": "lint", "status": "in_progress", "conclusion": None},
+    ]
+    s = client.checks(pr["number"])
+    assert s["state"] == "pending" and s["total"] == 2
+    fake.checks[pr["head"]["sha"]][1].update(status="completed", conclusion="failure")
+    s = client.checks(pr["number"])
+    assert s["state"] == "failure" and s["failed"] == ["lint"]
+    fake.checks[pr["head"]["sha"]][1].update(conclusion="success")
+    assert client.checks(pr["number"])["state"] == "success"
+
+
+def test_transient_server_errors_are_retried(gh):
+    client, fake = gh
+    fake.add_issue(1)
+    fake.fail_next = [502, 503]
+    assert client.get_issue(1)["number"] == 1
+
+
+def test_permission_or_missing_is_a_clear_error(gh):
+    client, fake = gh
+    with pytest.raises(GitHubError, match="404"):
+        client.get_issue(404)
+
+
+def test_preflight_reports_missing_access(gh):
+    client, fake = gh
+    fake.add_issue(1)
+    ok = client.preflight(1)
+    assert ok == {"read": True, "comment": None}  # comment right unverified until first write
+    bad = GitHub("o/r", token="t", api=fake.url, retries=0, backoff=0.0).preflight(999)
+    assert bad["read"] is False and bad["comment"] is None

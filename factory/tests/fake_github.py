@@ -1,0 +1,128 @@
+"""A tiny in-memory GitHub REST API for adapter tests."""
+
+import json
+import re
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+class FakeGitHub:
+    def __init__(self):
+        self.issues = {}  # number -> {title, body, labels:[names], state, comments:[{id, body}]}
+        self.prs = {}
+        self.checks = {}  # sha -> list of check-run dicts
+        self.next_id = 1000
+        self.requests = []
+        self.fail_next: list[int] = []
+        fake = self
+
+        class H(BaseHTTPRequestHandler):
+            def _do(self):
+                n = int(self.headers.get("content-length", 0))
+                body = json.loads(self.rfile.read(n) or b"null")
+                fake.requests.append((self.command, self.path, body, self.headers.get("authorization")))
+                if fake.fail_next:
+                    code = fake.fail_next.pop(0)
+                    return self._send(code, {"message": "boom"})
+                status, out = fake.route(self.command, self.path, body)
+                self._send(status, out)
+
+            do_GET = do_POST = do_PATCH = do_DELETE = do_PUT = _do
+
+            def _send(self, status, out):
+                data = json.dumps(out).encode()
+                self.send_response(status)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *a):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def stop(self):
+        self.server.shutdown()
+
+    def add_issue(self, number, title="t", body="", labels=()):
+        self.issues[number] = {"number": number, "title": title, "body": body, "state": "open",
+                               "labels": [{"name": l} for l in labels], "comments": []}
+
+    def route(self, method, path, body):
+        path, _, query = path.partition("?")
+        q = dict(p.split("=", 1) for p in query.split("&") if "=" in p)
+        m = re.fullmatch(r"/repos/([^/]+)/([^/]+)/(.*)", path)
+        if not m:
+            return 404, {"message": "no"}
+        rest = m.group(3)
+        if method == "GET" and rest == "issues":
+            want = q.get("labels", "").split(",") if q.get("labels") else []
+            items = [i for i in self.issues.values() if i["state"] == q.get("state", "open")
+                     and all(w in [l["name"] for l in i["labels"]] for w in want)]
+            page = int(q.get("page", "1"))
+            per = int(q.get("per_page", "30"))
+            return 200, [{k: v for k, v in i.items() if k != "comments"} for i in items[(page - 1) * per: page * per]]
+        m2 = re.fullmatch(r"issues/(\d+)", rest)
+        if m2 and method == "GET":
+            i = self.issues.get(int(m2.group(1)))
+            return (200, {k: v for k, v in i.items() if k != "comments"}) if i else (404, {"message": "Not Found"})
+        m2 = re.fullmatch(r"issues/(\d+)/comments", rest)
+        if m2:
+            i = self.issues.get(int(m2.group(1)))
+            if not i:
+                return 404, {"message": "Not Found"}
+            if method == "GET":
+                page = int(q.get("page", "1")); per = int(q.get("per_page", "30"))
+                return 200, i["comments"][(page - 1) * per: page * per]
+            if method == "POST":
+                self.next_id += 1
+                c = {"id": self.next_id, "body": body["body"]}
+                i["comments"].append(c)
+                return 201, c
+        m2 = re.fullmatch(r"issues/comments/(\d+)", rest)
+        if m2 and method == "PATCH":
+            for i in self.issues.values():
+                for c in i["comments"]:
+                    if c["id"] == int(m2.group(1)):
+                        c["body"] = body["body"]
+                        return 200, c
+            return 404, {"message": "Not Found"}
+        m2 = re.fullmatch(r"issues/(\d+)/labels", rest)
+        if m2 and method == "POST":
+            i = self.issues[int(m2.group(1))]
+            for l in body["labels"]:
+                if l not in [x["name"] for x in i["labels"]]:
+                    i["labels"].append({"name": l})
+            return 200, i["labels"]
+        m2 = re.fullmatch(r"issues/(\d+)/labels/([^/]+)", rest)
+        if m2 and method == "DELETE":
+            i = self.issues[int(m2.group(1))]
+            i["labels"] = [x for x in i["labels"] if x["name"] != m2.group(2)]
+            return 200, i["labels"]
+        if rest == "pulls" and method == "POST":
+            self.next_id += 1
+            n = len(self.prs) + 1
+            pr = {"number": n, "html_url": f"https://example/pr/{n}", "title": body["title"], "body": body["body"],
+                  "head": {"ref": body["head"], "sha": "abc" + str(n)}, "base": {"ref": body["base"]}, "state": "open",
+                  "mergeable": True, "mergeable_state": "clean", "merged": False}
+            self.prs[n] = pr
+            self.issues.setdefault(n, {"number": n, "title": pr["title"], "body": "", "state": "open", "labels": [], "comments": []})
+            return 201, pr
+        if rest == "pulls" and method == "GET":
+            head = q.get("head", "").split(":")[-1]
+            return 200, [p for p in self.prs.values() if not head or p["head"]["ref"] == head]
+        m2 = re.fullmatch(r"pulls/(\d+)", rest)
+        if m2 and method == "GET":
+            p = self.prs.get(int(m2.group(1)))
+            return (200, p) if p else (404, {"message": "Not Found"})
+        if m2 and method == "PATCH":
+            self.prs[int(m2.group(1))].update(body)
+            return 200, self.prs[int(m2.group(1))]
+        m2 = re.fullmatch(r"commits/([^/]+)/check-runs", rest)
+        if m2 and method == "GET":
+            runs = self.checks.get(m2.group(1), [])
+            return 200, {"total_count": len(runs), "check_runs": runs}
+        return 404, {"message": f"unhandled {method} {path}"}
