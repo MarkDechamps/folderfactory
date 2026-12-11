@@ -236,3 +236,11 @@ def test_suggestions_reach_the_inbox_padded_to_the_questions(tmp_path):
     worker.tick()
     item = client.get("/api/inbox").json()[0]
     assert item["suggestions"] == [{"answer": "postgres", "why": "already in the pom", "options": []}, {"answer": "", "why": "", "options": []}]
+
+
+def test_proof_rows_read_the_evidence_trace_and_tolerate_its_absence(tmp_path):
+    from factory.server import proof_rows
+    (tmp_path / "trace.json").write_text(json.dumps({"rows": [{"criterion": "AC-1", "verdict": "pass", "tests": [{"name": "a"}, {"name": "b"}]}]}))
+    assert proof_rows({"verify": {"evidence": str(tmp_path)}}) == [{"criterion": "AC-1", "verdict": "pass", "tests": 2}]
+    assert proof_rows({"verify": {"evidence": str(tmp_path / "nope")}}) is None
+    assert proof_rows({}) is None

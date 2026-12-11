@@ -9,6 +9,8 @@ export type InboxItem = {
   suggestions?: { answer: string; why: string; options?: string[] }[] | null;
   ticketTitle?: string | null;
   ticketUrl?: string | null;
+  proof?: { criterion: string; verdict: string; tests: number }[] | null;
+  costUsd?: number | null;
   outputs: Record<string, { enum?: string[]; type?: string }> | null;
   summary: string | null;
   createdAt: string;

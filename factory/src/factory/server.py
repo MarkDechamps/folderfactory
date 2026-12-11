@@ -73,6 +73,18 @@ class Answer(BaseModel):
     outputs: dict[str, Any] | None = None
 
 
+def proof_rows(outputs: dict[str, dict]) -> list[dict] | None:
+    """Per Acceptance criterion: verdict and number of tests, read from the evidence bundle the verify step wrote."""
+    ev = (outputs.get("verify") or {}).get("evidence")
+    if not isinstance(ev, str):
+        return None
+    try:
+        rows = json.loads((Path(ev) / "trace.json").read_text("utf-8"))["rows"]
+        return [{"criterion": r["criterion"], "verdict": r["verdict"], "tests": len(r.get("tests", []))} for r in rows]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def _last_activity(log: Path) -> str | None:
     """One-line description of the newest meaningful event in an agent log.jsonl."""
     try:
@@ -318,7 +330,8 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None, intake: A
                 items.append({"ticketTitle": title, "ticketUrl": url, "ticket": rec.run["ticket"], "runId": rec.run["runId"], "gateId": g["id"], "kind": g.get("kind", "gate"),
                               "node": g["node"], "question": g.get("question"), "questions": g.get("questions"), "suggestions": g.get("suggestions"),
                               "outputs": g.get("outputs"), "summary": g.get("summary"), "createdAt": g.get("createdAt"),
-                              "context": context,
+                              "context": context, "proof": proof_rows(context["lastOutputs"]) if context and "merge" in g["node"] else None,
+                              "costUsd": progress(rec)["costUsd"] if context and "merge" in g["node"] else None,
                               "merge": merge_check(context["lastOutputs"]) if context and "merge" in json.dumps(g.get("outputs") or {}) else None})
         return sorted(items, key=lambda i: i["createdAt"] or "")
 

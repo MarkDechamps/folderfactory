@@ -200,6 +200,60 @@ function QuestionCard({ item, done }: { item: InboxItem; done: () => void }) {
   );
 }
 
+// First two sentences, the rest behind "Read more".
+function Clamp({ text }: { text: string }) {
+  const m = /^((?:[^.!?]+[.!?]+\s+){2})([\s\S]+)$/.exec(text);
+  return m ? <><Inline text={m[1].trim()} /><details><summary>Read more</summary><Inline text={m[2]} /></details></> : <Inline text={text} />;
+}
+
+type Findings = { severity?: string; summary?: string; file?: string; line?: number }[];
+
+function Check({ ok, title, children }: { ok: boolean | null; title: string; children?: React.ReactNode }) {
+  return (
+    <li className={`check ${ok === null ? "info" : ok ? "ok" : "bad"}`}>
+      <span className="mark">{ok === null ? "•" : ok ? "✓" : "✗"}</span>
+      <div><b>{title}</b>{children && <div className="detail">{children}</div>}</div>
+    </li>
+  );
+}
+
+// "Ready to merge?": what was checked, in plain words. Everything comes from outputs the run already has.
+function MergeSummary({ item }: { item: InboxItem }) {
+  const last = item.context?.lastOutputs ?? {};
+  const verify = last.verify as { verdict?: string; report?: { total?: number; failed?: number; errors?: number; skipped?: number } } | undefined;
+  const review = last.review as { verdict?: string; reason?: string; findings?: Findings } | undefined;
+  const guard = last.guard as { verdict?: string; reason?: string } | undefined;
+  const follow = last["follow-up"] as { state?: string; reason?: string } | undefined;
+  const text: Record<string, string> = {};
+  for (const a of ((last.grill?.acceptanceCriteria as string[] | undefined) ?? [])) { const m = ID_RE.exec(a); if (m) text[m[1]] = m[2]; }
+  const proof = item.proof ?? [];
+  const proven = proof.filter((r) => r.verdict === "pass").length;
+  const findings = review?.findings ?? [];
+  const r = verify?.report;
+  return (
+    <div className="mergesum" data-testid="merge-summary">
+      <ul className="checks">
+        {verify && <Check ok={verify.verdict === "pass"} title={verify.verdict === "pass" ? "All tests pass" : "Some tests fail"}>
+          {r && `${r.total ?? 0} tests ran, ${r.failed ?? 0} failed${r.errors ? `, ${r.errors} errors` : ""}${r.skipped ? `, ${r.skipped} skipped` : ""}.`}</Check>}
+        {proof.length > 0 && <Check ok={proven === proof.length} title={`${proven} of ${proof.length} acceptance criteria are proven by a test`}>
+          <details><summary>Show each criterion</summary>
+            <ul className="crit">{proof.map((p) => <li key={p.criterion} className={p.verdict === "pass" ? "ok" : "bad"}>
+              <span className="mark">{p.verdict === "pass" ? "✓" : "✗"}</span> <b>{p.criterion}</b> {text[p.criterion] && <Inline text={text[p.criterion]} />} <span className="muted">({p.tests} {p.tests === 1 ? "test" : "tests"})</span></li>)}</ul></details></Check>}
+        {guard && <Check ok={guard.verdict === "pass"} title={guard.verdict === "pass" ? "The tests were not weakened to make them pass" : "The tests were changed after they were written"}>
+          {guard.verdict !== "pass" && guard.reason}</Check>}
+        {review && <Check ok={review.verdict === "pass"} title={review.verdict === "pass" ? "A second AI reviewed the change and found no real problems" : "The second AI review found problems"}>
+          {review.reason && <Clamp text={review.reason} />}
+          {findings.length > 0 && <details><summary>{findings.length} {findings.length === 1 ? "remark" : "remarks"}</summary>
+            <ul className="crit">{findings.map((f, i) => <li key={i}><b>{f.severity ?? "note"}</b> <Inline text={f.summary ?? ""} />{f.file && <span className="muted"> ({f.file}{f.line ? `:${f.line}` : ""})</span>}</li>)}</ul></details>}
+        </Check>}
+        {follow && <Check ok={follow.state === "ready"} title={follow.state === "ready" ? "GitHub checks on the pull request pass" : "GitHub checks need attention"}>
+          {follow.state !== "ready" && follow.reason}</Check>}
+        {item.costUsd != null && <Check ok={null} title={`Cost of this run: $${item.costUsd.toFixed(2)}`} />}
+      </ul>
+    </div>
+  );
+}
+
 // The plan agent writes "## In short" for people and "## Details" for engineers.
 function PlanView({ plan, assumptions }: { plan: string; assumptions: string[] }) {
   const m = /^([\s\S]*?)\n?##\s*Details\s*\n([\s\S]*)$/i.exec(plan) ?? /^([^\n]+(?:\n(?!\n)[^\n]+)*)\n\n([\s\S]+)$/.exec(plan);
@@ -249,6 +303,7 @@ function GateCard({ item, done }: { item: InboxItem; done: () => void }) {
           <pre>{draft.body}</pre>
         </div>
       )}
+      {item.node.includes("merge") && item.context && <MergeSummary item={item} />}
       {prUrl && (
         <p className="prlinks">
           <a className="btn" href={prUrl + "/files"} target="_blank" rel="noopener noreferrer" data-testid="pr-code-link">View code changes ↗</a>

@@ -128,3 +128,16 @@ button.secondary { background: #fff; color: #1c2230; border: 1px solid #c3c9d3; 
 .plan ul { margin: 4px 0 0; padding-left: 20px; line-height: 1.5; }
 .plan details { margin-top: 10px; }
 textarea.note { margin: 6px 0 4px; }
+
+.checks { list-style: none; margin: 8px 0 12px; padding: 0; display: grid; gap: 8px; }
+.check { display: flex; gap: 10px; align-items: flex-start; border: 1px solid #e1e5ec; border-radius: 8px; padding: 8px 12px; background: #fff; }
+.check .mark { font-weight: 700; width: 18px; text-align: center; }
+.check.ok { border-left: 4px solid #3a9d5d; }
+.check.ok .mark { color: #3a9d5d; }
+.check.bad { border-left: 4px solid #d64545; background: #fff6f5; }
+.check.bad .mark { color: #d64545; }
+.check.info { border-left: 4px solid #98a2b3; }
+.check .detail { color: #475467; margin-top: 2px; line-height: 1.45; }
+.crit { list-style: none; padding: 0; margin: 6px 0 0; display: grid; gap: 4px; }
+.crit li.ok .mark { color: #3a9d5d; }
+.crit li.bad .mark { color: #d64545; }
