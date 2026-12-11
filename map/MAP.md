@@ -65,6 +65,7 @@ Demonstrated when, pointed at an existing Spring Boot repo with a few real ticke
 - [Sandbox spikes](tickets/27-sandbox-spikes.md): proxy-only egress, gateway, Playwright and a filtering socket proxy with Testcontainers (Ryuk off) all verified on baseline Docker Desktop/WSL2; `sbx` unusable here (no `/dev/kvm`), so tier T1 is not available; see `research/sandbox-spikes.md`.
 - [M3: Container agent adapter and model gateway](tickets/22-m3-container-agent-adapter.md): built and tested with a fake `claude` in real containers (hardened non-root, no credentials, typed turn result, `needs_input` round trip, limit pause, SIGKILL then same-session resume) plus a key-injecting gateway; real-model check waits on a credential decision.
 - [M4: Workspace service, GitHub adapter, evidence bundle](tickets/23-m4-workspace-github-evidence.md): built and tested against local stand-ins (alternates clones, git hygiene, idempotent PR and marker comment, JUnit trace matrix); the real-GitHub check needs a throwaway repo and token from the owner.
+- [M5: Web inbox for questions and Gates](tickets/24-m5-web-inbox.md): built; FastAPI inbox/run API plus a worker that resumes answered Runs, a React inbox and run list, and a real-browser Playwright test of question, answer, Gate approval and success; no auth yet (localhost only).
 
 ## Not yet specified
 

@@ -1,0 +1,27 @@
+:root { font-family: system-ui, sans-serif; color: #1c2230; background: #f5f6f8; }
+body { margin: 0; }
+main { max-width: 860px; margin: 0 auto; padding: 24px 16px; }
+h1 { font-size: 22px; margin: 0 0 12px; }
+nav { display: flex; gap: 8px; margin-bottom: 16px; }
+nav button { background: #fff; border: 1px solid #d5d9e0; color: #1c2230; padding: 8px 14px; border-radius: 8px; cursor: pointer; }
+nav button.active { background: #1c2230; color: #fff; border-color: #1c2230; }
+.badge { background: #d6336c; color: #fff; border-radius: 10px; padding: 1px 7px; margin-left: 8px; font-size: 12px; }
+.cards { display: grid; gap: 12px; }
+.card { background: #fff; border: 1px solid #d5d9e0; border-radius: 10px; padding: 16px; }
+.card header { margin-bottom: 8px; }
+.field { display: block; margin: 10px 0; }
+.field span { display: block; margin-bottom: 4px; font-weight: 600; }
+textarea { width: 100%; box-sizing: border-box; border: 1px solid #c3c9d3; border-radius: 6px; padding: 8px; font: inherit; }
+button { background: #2b6cb0; color: #fff; border: 0; padding: 8px 16px; border-radius: 6px; cursor: pointer; font: inherit; }
+button:disabled { opacity: .5; cursor: default; }
+.choices { display: flex; gap: 8px; margin-top: 8px; }
+.muted { color: #667085; }
+.error { color: #b42318; }
+pre { background: #f0f2f5; padding: 8px; border-radius: 6px; overflow: auto; font-size: 12px; }
+table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 10px; overflow: hidden; }
+th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid #eceff3; }
+.pill { padding: 2px 8px; border-radius: 10px; background: #e4e7ec; font-size: 12px; }
+.pill.succeeded, .pill.proven { background: #d1fadf; }
+.pill.failed { background: #fee4e2; }
+.pill.waiting_input, .pill.waiting_gate { background: #fef0c7; }
+.pill.running { background: #d1e9ff; }

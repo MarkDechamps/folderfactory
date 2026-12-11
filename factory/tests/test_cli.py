@@ -1,0 +1,27 @@
+import json
+from pathlib import Path
+
+from factory.cli import main
+
+DEMO = Path(__file__).parent.parent / "examples" / "demo-bundle"
+
+
+def test_validate_demo_bundle(capsys):
+    assert main(["validate", str(DEMO)]) == 0
+    assert "ok" in capsys.readouterr().out
+
+
+def test_validate_flow_file_reports_errors(tmp_path, capsys):
+    f = tmp_path / "flow.json"
+    f.write_text(json.dumps({"schemaVersion": 1, "revision": 1, "name": "x", "nodes": [{"id": "a", "kind": "script", "implementations": [{"type": "script", "command": ["true"]}]}],
+                             "edges": [{"from": "a", "to": "ghost"}]}))
+    assert main(["validate", str(f)]) == 1
+    assert "ghost" in capsys.readouterr().out
+
+
+def test_validate_missing_path(capsys):
+    assert main(["validate", "/nonexistent/x"]) == 2
+
+
+def test_start_requires_an_agent_choice(capsys):
+    assert main(["start", "--root", "/tmp/x-unused", "--check"]) == 0  # --check: parse and exit, for tests
