@@ -32,9 +32,24 @@ th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid #eceff3; 
 .phasebar .seg.running { background: #2f6fed; }
 .phasebar .seg.failed, .phasebar .seg.interrupted { background: #d64545; }
 
-.pack .step { border: 1px solid #ddd; border-radius: 6px; margin: 4px 0; padding: 4px 8px; }
-.pack .step summary { cursor: pointer; font-weight: 600; }
-.vobj { margin: 4px 0; } .vobj > div { display: grid; grid-template-columns: 9rem 1fr; gap: 8px; padding: 2px 0; }
-.vobj dt { color: #666; } .vobj dd { margin: 0; }
+.pack .packbar { display: flex; gap: 12px; justify-content: flex-end; margin: 4px 0; }
+button.link { background: none; border: none; color: #2f6fed; cursor: pointer; padding: 0; font-size: 0.85rem; }
+.pack .step { border: 1px solid #ddd; border-radius: 6px; margin: 4px 0; padding: 6px 10px; }
+.pack .step summary { cursor: pointer; display: flex; gap: 12px; align-items: baseline; }
+.pack .stepname { font-weight: 600; min-width: 7rem; }
+.pack .digest { font-size: 0.85rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pack .step[open] .digest { display: none; }
+.pack .step[open] > summary { margin-bottom: 8px; }
+.vobj { display: flex; flex-direction: column; gap: 6px; }
+.vobj .row { display: grid; grid-template-columns: 8rem 1fr; gap: 8px; }
+.vobj .key { color: #666; font-size: 0.85rem; text-transform: none; }
+.vobj .block > .key { display: block; margin-bottom: 3px; font-weight: 600; }
+.vobj .nest { padding-left: 12px; border-left: 2px solid #eee; }
+.val, .idtext, .text { overflow-wrap: anywhere; }
+code.path { background: #f0f0f0; padding: 1px 5px; border-radius: 3px; font-size: 0.85rem; }
+code { background: #f0f0f0; padding: 0 4px; border-radius: 3px; }
+.idlist { display: flex; flex-direction: column; gap: 6px; }
+.idrow { display: grid; grid-template-columns: 4rem 1fr; gap: 8px; align-items: baseline; }
+.chip { background: #e6edff; color: #2f4fb0; border-radius: 10px; padding: 1px 8px; font-size: 0.75rem; font-weight: 600; text-align: center; }
 .vlist { margin: 0; padding-left: 1.2rem; }
 .text { white-space: pre-wrap; background: #f6f6f6; border-radius: 4px; padding: 6px 8px; }

@@ -15,28 +15,67 @@ function usePoll<T>(load: () => Promise<T>, ms = 2000): [T | null, string | null
   return [data, error, refresh];
 }
 
+function Inline({ text }: { text: string }) {
+  return <>{text.split(/(`[^`]+`)/g).map((p, i) => (p.startsWith("`") && p.endsWith("`") && p.length > 2 ? <code key={i}>{p.slice(1, -1)}</code> : <span key={i}>{p}</span>))}</>;
+}
+
+const ID_RE = /^([A-Z]{1,6}-\d+)[:.]\s+([\s\S]*)$/;
+const isScalar = (v: unknown) => v === null || typeof v !== "object";
+const isPath = (v: string) => /^(\/|~\/|\.\/)[^\s]*$/.test(v);
+
+function digest(v: unknown): string {
+  if (Array.isArray(v)) return `${v.length} ${v.length === 1 ? "item" : "items"}`;
+  if (v && typeof v === "object") return Object.keys(v).join(", ");
+  if (typeof v === "string") return v.length > 60 ? v.slice(0, 57) + "…" : v;
+  return String(v);
+}
+
 function Value({ v }: { v: unknown }) {
   if (v === null || v === undefined) return <span className="muted">—</span>;
   if (typeof v === "boolean" || typeof v === "number") return <code>{String(v)}</code>;
-  if (typeof v === "string") return v.includes("\n") || v.length > 120 ? <div className="text">{v}</div> : <span>{v}</span>;
+  if (typeof v === "string") {
+    if (isPath(v)) return <code className="path">{v}</code>;
+    const m = ID_RE.exec(v);
+    if (m) return <div className="idrow"><span className="chip">{m[1]}</span><span className="idtext"><Inline text={m[2]} /></span></div>;
+    return v.includes("\n") || v.length > 120 ? <div className="text"><Inline text={v} /></div> : <Inline text={v} />;
+  }
   if (Array.isArray(v)) {
     if (v.length === 0) return <span className="muted">none</span>;
+    if (v.every((x) => typeof x === "string" && ID_RE.test(x))) return <div className="idlist">{v.map((x, i) => <Value key={i} v={x} />)}</div>;
     return <ul className="vlist">{v.map((x, i) => <li key={i}><Value v={x} /></li>)}</ul>;
   }
   const entries = Object.entries(v as Record<string, unknown>);
   if (entries.length === 0) return <span className="muted">empty</span>;
-  return <dl className="vobj">{entries.map(([k, x]) => <div key={k}><dt>{k}</dt><dd><Value v={x} /></dd></div>)}</dl>;
+  return (
+    <div className="vobj">
+      {entries.map(([k, x]) => isScalar(x)
+        ? <div key={k} className="row"><span className="key">{k}</span><span className="val"><Value v={x} /></span></div>
+        : <div key={k} className="block"><span className="key">{k}</span><div className="nest"><Value v={x} /></div></div>)}
+    </div>
+  );
 }
 
 function ReviewPack({ completed, outputs }: { completed: string[]; outputs: Record<string, Record<string, unknown>> }) {
+  const [open, setOpen] = useState<boolean | null>(null);
   return (
     <div className="pack">
-      {completed.map((n) => (
-        <details key={n} className="step" data-testid="pack-step">
-          <summary>{n}</summary>
-          <Value v={outputs[n] ?? {}} />
-        </details>
-      ))}
+      <div className="packbar">
+        <button className="link" onClick={() => setOpen(true)}>Expand all</button>
+        <button className="link" onClick={() => setOpen(false)}>Collapse all</button>
+      </div>
+      {completed.map((n) => {
+        const out = outputs[n] ?? {};
+        const ports = Object.entries(out);
+        return (
+          <details key={n + String(open)} className="step" data-testid="pack-step" open={open ?? false}>
+            <summary>
+              <span className="stepname">{n}</span>
+              <span className="muted digest">{ports.map(([k, x]) => `${k}: ${digest(x)}`).join(" · ") || "no outputs"}</span>
+            </summary>
+            <Value v={out} />
+          </details>
+        );
+      })}
     </div>
   );
 }
