@@ -75,6 +75,22 @@
       }
     },
     {
+      "id": "escalate-red",
+      "use": "approval",
+      "title": "Escalate (tests)",
+      "settings": {
+        "question": "The tests could not be shown to fail for the right reasons after several attempts. Retry writing them, or abort?"
+      },
+      "outputs": {
+        "decision": {
+          "enum": [
+            "retry",
+            "abort"
+          ]
+        }
+      }
+    },
+    {
       "id": "review",
       "use": "review",
       "implementations": [
@@ -195,7 +211,7 @@
     },
     {
       "from": "red-loop",
-      "to": "escalate",
+      "to": "escalate-red",
       "when": {
         "route": "exhausted"
       }
@@ -331,6 +347,15 @@
     {
       "from": "merge",
       "to": "retro"
+    },
+    {
+      "from": "escalate-red",
+      "to": "test-first",
+      "when": {
+        "output": "decision",
+        "op": "eq",
+        "value": "retry"
+      }
     }
   ]
 }

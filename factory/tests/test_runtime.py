@@ -130,7 +130,7 @@ def test_oauth_mode_has_no_gateway_and_passes_the_token_to_the_agent_only(tmp_pa
         assert [m.container for m in agent.extra_mounts] == ["/cache/m2"]
         runner = worker.builtins.s.runner
         assert runner.profile.network == "fx-smokeo" and "oat-test" not in repr(runner.env)  # the runner never sees the model token
-        assert "MAVEN_OPTS" in runner.env and (proj.data_dir / "cache" / "m2").is_dir()
+        assert runner.env["MAVEN_ARGS"] == "-s /cache/mavenhome/settings.xml" and "fx-smokeo-proxy" in (proj.data_dir / "cache/mvn/mavenhome/settings.xml").read_text() and (proj.data_dir / "cache" / "m2").is_dir()
         names = subprocess.run(["docker", "ps", "--format", "{{.Names}}"], capture_output=True, text=True).stdout.split()
         assert "fx-smokeo-proxy" in names and "fx-smokeo-gateway" not in names
     finally:

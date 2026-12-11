@@ -7,6 +7,7 @@ from JUnit results by script, never from an agent's opinion (ticket 04).
 from __future__ import annotations
 
 import json
+import re
 import os
 import subprocess
 import time
@@ -85,6 +86,16 @@ def _summary(cases) -> dict:
             "errors": sum(c.status == "error" for c in cases), "skipped": sum(c.status == "skipped" for c in cases)}
 
 
+_TEST_DIRS = {"test", "tests", "__tests__", "e2e", "spec", "specs", "it", "integration-test"}
+_TEST_NAME = re.compile(r"(^test_|_test\.|Tests?\.|IT\.|ITCase\.|\.test\.|\.spec\.|^conftest\.py$)")
+
+
+def is_test_path(path: str) -> bool:
+    """Tests are guarded after the red check; build files (pom.xml, package.json...) are not: the implementation needs them."""
+    parts = path.split("/")
+    return any(p.lower() in _TEST_DIRS for p in parts[:-1]) or bool(_TEST_NAME.search(parts[-1]))
+
+
 class Builtins:
     def __init__(self, services: Services):
         self.s = services
@@ -154,7 +165,7 @@ class Builtins:
     def test_guard(self, rec, inputs, params) -> dict:
         ws, red = inputs["workspace"], inputs["redSha"]
         repo = Path(ws["repo"])
-        protected = _git(repo, "diff", "--name-only", f"origin/{ws['base']}..{red}").splitlines()
+        protected = [f for f in _git(repo, "diff", "--name-only", f"origin/{ws['base']}..{red}").splitlines() if is_test_path(f)]
         changed = _git(repo, "diff", "--name-status", f"{red}..HEAD", "--", *protected).splitlines() if protected else []
         return {"verdict": "fail" if changed else "pass",
                 "reason": ("acceptance tests were changed after the red check: " + ", ".join(c.replace("\t", " ") for c in changed)) if changed else ""}

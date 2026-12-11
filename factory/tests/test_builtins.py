@@ -208,3 +208,20 @@ def test_unknown_builtin_is_a_clear_error(env):
     call, *_ = env
     with pytest.raises(KeyError, match="no-such"):
         call("no-such-builtin")
+
+
+def test_is_test_path_guards_tests_but_not_build_files():
+    from factory.builtins import is_test_path
+
+    for p in ["test_calc.py", "tests/helpers.py", "webapp/src/test/java/a/FooTest.java", "web/HomePageIT.java", "ui/e2e/inbox.js", "src/a.spec.ts", "conftest.py"]:
+        assert is_test_path(p), p
+    for p in ["webapp/pom.xml", "package.json", "src/main/java/a/Foo.java", "calc.py", "src/Contest.java", "README.md"]:
+        assert not is_test_path(p), p
+
+
+def test_guard_ignores_build_file_changes(env):
+    call, rec, *_ = env
+    ws, repo, red = make_green(call, rec)
+    (repo / "pom.xml").write_text("<project/>")
+    commit_all(repo, "build file")
+    assert call("test-guard", {"workspace": ws, "redSha": red})["verdict"] == "pass"

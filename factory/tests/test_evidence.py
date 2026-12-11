@@ -92,3 +92,11 @@ def test_criterion_ids_are_normalised(tmp_path):
     assert [c.criteria for c in cases] == [["AC-4"], ["AC-1"]]
     m = build_trace_matrix(["AC1", "AC-4", "AC9: something"], cases)
     assert [(r["criterion"], r["verdict"]) for r in m["rows"]] == [("AC-1", "pass"), ("AC-4", "pass"), ("AC-9", "untested")]
+
+
+def test_criterion_id_found_in_junit_method_names(tmp_path):
+    xml = ('<testsuite><testcase classname="a.T" name="AC_1_buildIsolation()"/><testcase classname="a.T" name="home_AC4_title"/>'
+           '<testcase classname="a.T" name="AC-12: long"/><testcase classname="a.T" name="MAC1x"/></testsuite>')
+    f = tmp_path / "t.xml"
+    f.write_text(xml)
+    assert [c.criteria for c in parse_junit(f)] == [["AC-1"], ["AC-4"], ["AC-12"], []]

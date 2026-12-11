@@ -18,24 +18,29 @@ PROTOCOL = """You are running unattended inside a sandbox for the factory engine
 Work in /work. When you are finished, your final message must be the structured turn result:
 - status "done" with `outputs` containing every declared output port (JSON values matching the port types);
 - status "needs_input" with `questions` (short, specific) only if you genuinely cannot proceed without a human;
-- status "blocked" with a `summary` if the task is impossible as specified.
+- status "blocked" with `turnSummary` explaining why if the task is impossible as specified.
+`turnSummary` is a short free-text account of what you did. Declared output ports go only inside `outputs`, even when a
+port has the same name as an envelope field.
 Do not guess answers to open questions: ask them."""
 
 CONTINUE = "Continue from where you stopped. First verify the state of the working tree, then finish the task."
 
 
 def turn_schema(node: dict) -> dict:
+    """Envelope schema. The API refuses anyOf at the top level, so ``outputs`` is simply always required
+    (``{}`` when not done) and the engine checks that every declared port is present."""
     ports = node.get("outputs", {})
+    props = {k: (v if isinstance(v, dict) else {}) for k, v in ports.items()}
     return {
         "type": "object",
         "properties": {
             "status": {"enum": ["done", "needs_input", "blocked"]},
-            "outputs": {"type": "object", "properties": {k: (v if isinstance(v, dict) else {}) for k, v in ports.items()},
-                        "required": list(ports)},
+            "outputs": {"type": "object", "properties": props,
+                        "description": "When status is done: one value for EVERY output port (" + ", ".join(ports) + "). Otherwise {}."},
             "questions": {"type": "array", "items": {"type": "string"}},
-            "summary": {"type": "string"},
+            "turnSummary": {"type": "string"},
         },
-        "required": ["status"],
+        "required": ["status", "outputs"],
     }
 
 

@@ -115,6 +115,11 @@ def doctor(project: Project, issue: int | None = None) -> list[Check]:
     return out
 
 
+def maven_proxy_settings(host: str, port: int) -> str:
+    one = "<proxy><id>{i}</id><active>true</active><protocol>{p}</protocol><host>%s</host><port>%d</port></proxy>" % (host, port)
+    return "<settings><proxies>" + one.format(i="factory-http", p="http") + one.format(i="factory-https", p="https") + "</proxies></settings>\n"
+
+
 def model_credential() -> tuple[str, str] | None:
     """('api_key', key) uses the gateway (compliant path); ('oauth', token) passes a subscription token into the agent."""
     if os.environ.get("FACTORY_ANTHROPIC_API_KEY"):
@@ -153,6 +158,11 @@ def build_worker(project: Project):
         runner_profile = net.runner_profile()
         host, port = net.proxy_url.split("//")[1].split(":")
         build_env.setdefault("MAVEN_OPTS", f"-Dhttp.proxyHost={host} -Dhttp.proxyPort={port} -Dhttps.proxyHost={host} -Dhttps.proxyPort={port}")
+        # Maven's resolver ignores the JVM proxy properties; only a settings.xml proxy works on an internal network.
+        mh = project.data_dir / "cache" / "mvn" / "mavenhome"
+        mh.mkdir(parents=True, exist_ok=True)
+        (mh / "settings.xml").write_text(maven_proxy_settings(host, int(port)))
+        build_env.setdefault("MAVEN_ARGS", "-s /cache/mavenhome/settings.xml")
     services = Services(workspaces=WorkspaceService(project.data_dir),
                         runner=ContainerRunner(project.doc["runnerImage"], profile=runner_profile, env=build_env, mounts=build_mounts),
                         github=gh, token=os.environ["FACTORY_GITHUB_TOKEN"])

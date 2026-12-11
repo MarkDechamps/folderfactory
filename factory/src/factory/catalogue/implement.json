@@ -27,7 +27,7 @@
   "implementations": [
     {
       "type": "agent",
-      "prompt": "Make the failing acceptance tests pass with the smallest clean change. Never edit, delete, skip or weaken the acceptance tests. If `reason` is given, the previous attempt failed for that reason: fix it. Commit your work.",
+      "prompt": "Make the failing acceptance tests pass with the smallest clean change. Never edit, delete, skip or weaken the acceptance tests (test files); build files and CI configuration may be changed. If `reason` is given, the previous attempt was rejected for that reason: fix exactly that, verify it, and never answer 'nothing to change' unless you can show the defect does not exist. Commit your work.",
       "maxTurns": 60,
       "maxBudgetUsd": 5
     }

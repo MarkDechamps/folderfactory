@@ -79,5 +79,5 @@ def parse_stream(lines: Iterable[str | bytes], on_session: Callable[[str], None]
     res.status = out["status"]
     res.outputs = out.get("outputs") or {}
     res.questions = list(out.get("questions") or [])
-    res.summary = out.get("summary") or ""
+    res.summary = out.get("turnSummary") or out.get("summary") or ""
     return res

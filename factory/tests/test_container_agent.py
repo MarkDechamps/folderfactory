@@ -165,5 +165,6 @@ def test_kill_the_engine_then_resume_the_same_session(tmp_path):
 
 def test_turn_schema_lists_declared_ports():
     s = turn_schema({"outputs": {"a": {"type": "string"}, "b": {"type": "integer"}}})
-    assert s["properties"]["outputs"]["required"] == ["a", "b"]
+    assert s["required"] == ["status", "outputs"] and "anyOf" not in s  # the API refuses combinators at the top level
+    assert "a, b" in s["properties"]["outputs"]["description"]
     assert s["properties"]["outputs"]["properties"]["b"] == {"type": "integer"}

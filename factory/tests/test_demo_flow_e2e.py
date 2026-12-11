@@ -51,7 +51,8 @@ class ScriptedAgent:
             commit_all(repo, f"feat: implement add (try {n})")
             return AgentResult({"summary": f"try {n}"})
         if nid == "review":
-            return AgentResult({"verdict": self.reviews.pop(0) if self.reviews else "pass", "findings": []})
+            v = self.reviews.pop(0) if self.reviews else "pass"
+            return AgentResult({"verdict": v, "findings": [], "reason": "" if v == "pass" else "fix the thing the reviewer found"})
         raise AssertionError(f"unexpected agent node {nid}")
 
 
@@ -147,3 +148,4 @@ def test_review_failure_loops_back_to_implement(world):
     rec = drive(rec, agent, services)
     assert rec.run["status"] == "succeeded"
     assert names(rec).count("review") == 2
+    assert agent.calls["implement"][-1]["reason"] == "fix the thing the reviewer found"  # the reviewer's brief reaches the fixer

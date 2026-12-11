@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
 
-CRITERION = re.compile(r"\bAC-?(\d+)\b")
+CRITERION = re.compile(r"(?<![A-Za-z0-9])AC[-_]?(\d+)(?!\d)")
 
 
 def canon(ids) -> list[str]:
