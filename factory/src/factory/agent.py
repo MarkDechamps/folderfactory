@@ -1,0 +1,37 @@
+"""Types shared by agent adapters (fake, container) and the engine."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+
+@dataclass
+class AgentResult:
+    outputs: dict[str, Any]
+    cost_usd: float = 0.0
+    session_id: str | None = None
+    summary: str = ""
+
+
+class AgentError(Exception):
+    """The agent could not complete the Node; counts as a failed attempt."""
+
+
+class NeedsInput(Exception):
+    """The agent needs answers from a human; the Run waits (``waiting_input``)."""
+
+    def __init__(self, questions: list[str], session_id: str | None = None, summary: str = ""):
+        super().__init__("needs input: " + "; ".join(questions))
+        self.questions = questions
+        self.session_id = session_id
+        self.summary = summary
+
+
+class UsageLimited(Exception):
+    """A usage window is exhausted; the Run pauses (``paused_limit``) and does not burn a retry."""
+
+    def __init__(self, resume_at: str | None, session_id: str | None = None):
+        super().__init__(f"usage limit reached (resumes {resume_at})")
+        self.resume_at = resume_at
+        self.session_id = session_id

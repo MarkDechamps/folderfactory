@@ -320,3 +320,62 @@ def test_recover_requeues_crashed_runs_only(tmp_path):
     assert RunRecord.load(waiting.dir).run["status"] == "waiting_gate"
     assert RunRecord.load(live.dir).run["status"] == "running"
     lease.release()
+
+
+# -- needs_input and usage limits (M3) ------------------------------------------
+
+from factory.agent import NeedsInput, UsageLimited
+from factory.engine import answer_input
+
+
+def ask_flow():
+    return flow(
+        [node("a", impls=[agent_impl()], outputs={"x": S}), node("b", impls=[emit(y="1")])],
+        [{"from": "a", "to": "b"}],
+    )
+
+
+def test_needs_input_waits_then_resumes_after_answer(tmp_path):
+    agent = FakeAgent({"a": [NeedsInput(["Which db?", "Which port?"], session_id="sess-1"), {"x": "done"}]})
+    rec = make(tmp_path, ask_flow())
+    assert Engine(agent).run(rec) == "waiting_input"
+    rec = RunRecord.load(rec.dir)
+    assert rec.run["status"] == "waiting_input"
+    gate = json.loads((rec.dir / "gates" / "a-1-in1.json").read_text())
+    assert gate["kind"] == "input" and gate["questions"] == ["Which db?", "Which port?"] and gate["status"] == "open"
+    att = rec.attempts("a")[0]
+    assert att["status"] == "interrupted" and att["sessionId"] == "sess-1" and att["inputGate"] == "a-1-in1"
+    # still waiting: running again must not call the agent
+    assert Engine(agent).run(rec) == "waiting_input" and agent.calls("a") == 1
+    with pytest.raises(ValueError):
+        answer_input(rec, "a-1-in1", ["only one"])
+    answer_input(rec, "a-1-in1", ["postgres", "5432"])
+    assert RunRecord.load(rec.dir).run["status"] == "queued"
+    assert Engine(agent).run(RunRecord.load(rec.dir)) == "succeeded"
+    assert agent.calls("a") == 2
+    # the interrupted attempt did not count as a failure: implementation 0 ran again
+    atts = RunRecord.load(rec.dir).attempts("a")
+    assert [(x["status"], x["implIndex"]) for x in atts] == [("interrupted", 0), ("succeeded", 0)]
+
+
+def test_second_round_of_questions_gets_its_own_gate(tmp_path):
+    agent = FakeAgent({"a": [NeedsInput(["q1"]), NeedsInput(["q2"]), {"x": "ok"}]})
+    rec = make(tmp_path, ask_flow())
+    assert Engine(agent).run(rec) == "waiting_input"
+    answer_input(RunRecord.load(rec.dir), "a-1-in1", ["a1"])
+    assert Engine(agent).run(RunRecord.load(rec.dir)) == "waiting_input"
+    assert (rec.dir / "gates" / "a-1-in2.json").exists()
+    answer_input(RunRecord.load(rec.dir), "a-1-in2", ["a2"])
+    assert Engine(agent).run(RunRecord.load(rec.dir)) == "succeeded"
+
+
+def test_usage_limited_pauses_without_burning_a_retry(tmp_path):
+    agent = FakeAgent({"a": [UsageLimited("2099-01-01T00:00:00Z", session_id="s9"), {"x": "ok"}]})
+    rec = make(tmp_path, ask_flow())
+    assert Engine(agent).run(rec) == "paused_limit"
+    rec = RunRecord.load(rec.dir)
+    assert rec.run["resumeAt"] == "2099-01-01T00:00:00Z"
+    att = rec.attempts("a")[0]
+    assert att["status"] == "interrupted" and att["sessionId"] == "s9" and att["reason"] == "usage_limit"
+    assert Engine(agent).run(rec) == "succeeded"
+    assert [(x["status"], x["implIndex"]) for x in RunRecord.load(rec.dir).attempts("a")] == [("interrupted", 0), ("succeeded", 0)]

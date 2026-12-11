@@ -29,6 +29,7 @@ from typing import Any, Callable
 
 from jsonschema import Draft202012Validator
 
+from .agent import NeedsInput, UsageLimited
 from .flow import validate_flow
 from .runrecord import Attempt, RunRecord, list_runs, now
 
@@ -260,6 +261,31 @@ def answer_gate(rec: RunRecord, gate_id: str, outputs: dict) -> None:
         rec.set_status("queued")
 
 
+def answer_input(rec: RunRecord, gate_id: str, answers: list[str]) -> None:
+    """Answer the questions of an agent that needs input; the Run is re-queued."""
+    path = _gate_path(rec, gate_id)
+    gate = json.loads(path.read_text("utf-8"))
+    if gate.get("kind") != "input":
+        raise ValueError(f"{gate_id} is not an input request")
+    if len(answers) != len(gate["questions"]):
+        raise ValueError(f"expected {len(gate['questions'])} answers, got {len(answers)}")
+    gate.update({"status": "answered", "answers": answers, "answeredAt": now()})
+    rec.fs.atomic_write(path, (json.dumps(gate, indent=2, sort_keys=True) + "\n").encode())
+    rec._append_event("input.answered", {"gate": gate_id})
+    if rec.run["status"] == "waiting_input":
+        rec.set_status("queued")
+
+
+def _open_input_gate(rec: RunRecord, nid: str, activation: int) -> str | None:
+    d = rec.dir / "gates"
+    if not d.exists():
+        return None
+    for p in sorted(d.glob(f"{nid}-{activation}-in*.json")):
+        if json.loads(p.read_text("utf-8")).get("status") == "open":
+            return p.stem
+    return None
+
+
 # -- engine --------------------------------------------------------------------
 
 
@@ -348,6 +374,11 @@ class Engine:
             if errs:
                 return self._fail(rec, f"node {nid!r} input {port!r} invalid: {errs[0].message}")
 
+        open_gate = _open_input_gate(rec, nid, activation)
+        if open_gate:
+            rec.set_status("waiting_input", gate=open_gate)
+            return "waiting_input"
+
         impls = node["implementations"]
         idx = st.failed_in_activation.get(nid, 0)
         if idx >= len(impls):
@@ -377,6 +408,13 @@ class Engine:
             problem = check_outputs(node, outputs)
             if problem:
                 raise ImplError(problem)
+        except NeedsInput as e:
+            return self._wait_for_input(rec, att, nid, activation, e)
+        except UsageLimited as e:
+            rec.finish_attempt(att, "interrupted", reason="usage_limit",
+                               **({"session_id": e.session_id} if e.session_id else {}))
+            rec.set_status("paused_limit", resumeAt=e.resume_at)
+            return "paused_limit"
         except Exception as e:  # a failing implementation; BaseException (a kill) propagates
             extra = {"cost_usd": cost} if cost is not None else {}
             rec.finish_attempt(att, "failed", error=str(e), **extra)
@@ -388,6 +426,20 @@ class Engine:
             extra["session_id"] = session
         rec.finish_attempt(att, "succeeded", outputs=outputs, **extra)
         return None
+
+    def _wait_for_input(self, rec: RunRecord, att: Attempt, nid: str, activation: int, e: NeedsInput) -> str:
+        d = rec.dir / "gates"
+        rec.fs.mkdir(d)
+        k = len(list(d.glob(f"{nid}-{activation}-in*.json"))) + 1
+        gid = f"{nid}-{activation}-in{k}"
+        doc = {"id": gid, "kind": "input", "node": nid, "activation": activation, "status": "open",
+               "questions": e.questions, "summary": e.summary, "createdAt": now()}
+        # attempt first (carries the session), then the gate file, then the status: each step is resumable
+        extra = {"session_id": e.session_id} if e.session_id else {}
+        rec.finish_attempt(att, "interrupted", reason="needs_input", input_gate=gid, **extra)
+        rec.fs.atomic_write(_gate_path(rec, gid), (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode())
+        rec.set_status("waiting_input", gate=gid)
+        return "waiting_input"
 
     def _gate(self, rec: RunRecord, node: dict, activation: int) -> str | None:
         nid = node["id"]

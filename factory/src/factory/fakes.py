@@ -3,26 +3,16 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any
 
-
-@dataclass
-class AgentResult:
-    outputs: dict[str, Any]
-    cost_usd: float = 0.0
-    session_id: str | None = None
+from .agent import AgentError, AgentResult, NeedsInput, UsageLimited  # noqa: F401  (re-exported)
 
 
 class Fail:
-    """A scripted agent failure (raised as an exception by FakeAgent)."""
+    """A scripted agent failure (raised as an AgentError by FakeAgent)."""
 
     def __init__(self, message: str):
         self.message = message
-
-
-class AgentError(Exception):
-    pass
 
 
 class FakeAgent:
@@ -54,6 +44,8 @@ class FakeAgent:
             item = queue.pop(0) if queue else {}
         if isinstance(item, Fail):
             raise AgentError(item.message)
+        if isinstance(item, Exception):
+            raise item
         if callable(item):
             item = item(inputs)
         return AgentResult(dict(item), cost_usd=self.cost, session_id=f"fake-{nid}-{self._calls[nid]}")
