@@ -6,6 +6,7 @@ import json
 from datetime import datetime, timezone
 import re
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -159,6 +160,41 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None) -> FastAP
         return {**summary(rec), "events": rec.events()[-200:], "attempts": attempts,
                 "nodes": [{"id": n["id"], "kind": n["kind"]} for n in rec.flow()["nodes"]]}
 
+    pr_cache: dict[tuple, tuple[float, dict]] = {}
+
+    def merge_check(outputs: dict) -> dict | None:
+        """Can the PR of this gate be merged right now? None when the Run has no PR or no GitHub access."""
+        pr = next((o for o in outputs.values() if isinstance(o, dict) and "prNumber" in o and "headSha" in o), None)
+        github = getattr(getattr(getattr(worker, "builtins", None), "s", None), "github", None)
+        if not pr or github is None:
+            return None
+        key = (pr["prNumber"], pr["headSha"])
+        hit = pr_cache.get(key)
+        if hit and time.monotonic() - hit[0] < 15:
+            return hit[1]
+        try:
+            d = github.get_pr(pr["prNumber"])
+            if d.get("merged"):
+                res = {"ok": False, "reason": "This pull request is already merged."}
+            elif d.get("state") != "open":
+                res = {"ok": False, "reason": "This pull request is closed."}
+            elif d.get("draft"):
+                res = {"ok": False, "reason": "This pull request is a draft."}
+            elif d["head"]["sha"] != pr["headSha"]:
+                res = {"ok": False, "reason": "The branch changed after the Run opened the pull request."}
+            elif d.get("mergeable") is None:
+                res = {"ok": False, "reason": "GitHub is still checking whether it can merge. Reload in a moment."}
+            elif d.get("mergeable") is False or d.get("mergeable_state") == "dirty":
+                res = {"ok": False, "reason": "There are merge conflicts with the base branch."}
+            elif d.get("mergeable_state") in ("blocked", "behind"):
+                res = {"ok": False, "reason": f"GitHub blocks the merge ({d.get('mergeable_state')}): required checks or reviews are missing."}
+            else:
+                res = {"ok": True, "reason": None}
+        except Exception as e:  # noqa: BLE001 - GitHub down must not break the inbox
+            return {"ok": False, "reason": f"Cannot ask GitHub: {e}"}
+        pr_cache[key] = (time.monotonic(), res)
+        return res
+
     @app.get("/api/inbox")
     def inbox() -> list[dict]:
         items = []
@@ -180,7 +216,8 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None) -> FastAP
                 items.append({"ticket": rec.run["ticket"], "runId": rec.run["runId"], "gateId": g["id"], "kind": g.get("kind", "gate"),
                               "node": g["node"], "question": g.get("question"), "questions": g.get("questions"),
                               "outputs": g.get("outputs"), "summary": g.get("summary"), "createdAt": g.get("createdAt"),
-                              "context": context})
+                              "context": context,
+                              "merge": merge_check(context["lastOutputs"]) if context and "merge" in json.dumps(g.get("outputs") or {}) else None})
         return sorted(items, key=lambda i: i["createdAt"] or "")
 
     @app.post("/api/inbox/{ticket}/{run_id}/{gate_id}/answer")

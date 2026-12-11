@@ -148,7 +148,8 @@ function GateCard({ item, done }: { item: InboxItem; done: () => void }) {
       {error && <p className="error" role="alert">{error}</p>}
       {choice ? (
         <div className="choices">
-          {choice[1].enum!.map((opt) => (
+          {item.merge && !item.merge.ok && <p className="error" data-testid="cannot-merge">Cannot merge: {item.merge.reason}</p>}
+          {choice[1].enum!.filter((opt) => opt !== "merge" || !item.merge || item.merge.ok).map((opt) => (
             <button key={opt} data-testid={`choice-${opt}`} disabled={busy} onClick={() => send({ [choice[0]]: opt })}>{opt}</button>
           ))}
         </div>

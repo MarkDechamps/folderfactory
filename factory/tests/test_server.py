@@ -127,3 +127,40 @@ def test_run_list_reports_progress(env):
     pr = run["progress"]
     assert [s["id"] for s in pr["steps"]] == ["grill", "approve", "build"]
     assert pr["stepsDone"] == 0 and pr["stepsTotal"] == 3 and pr["current"] is None
+
+
+class _Gh:
+    def __init__(self, **pr):
+        self.pr = {"state": "open", "draft": False, "mergeable": True, "mergeable_state": "clean", "head": {"sha": "abc"}, **pr}
+
+    def get_pr(self, number):
+        return self.pr
+
+
+class _B:
+    def __init__(self, gh):
+        self.s = type("S", (), {"github": gh})()
+
+
+def _merge_gate_client(tmp_path, gh):
+    f = flow(
+        [node("open-pr", impls=[emit(done="1")], outputs={"prNumber": {"type": "integer"}, "headSha": S}),
+         node("approve", "gate", outputs={"decision": {"enum": ["merge", "hold"]}}, settings={"question": "Merge this PR?"})],
+        [{"from": "open-pr", "to": "approve"}],
+    )
+    root = tmp_path / "runs"
+    rec = RunRecord.create(root, ticket="gh-1", run_id="r1", flow=f, fs=Fs(fsync=False))
+    worker = Worker(root, lambda: FakeAgent(), builtins=_B(gh))
+    a = rec.start_attempt("open-pr", implementation="script")
+    rec.finish_attempt(a, "succeeded", outputs={"prNumber": 7, "headSha": "abc"})
+    worker.tick()
+    return TestClient(create_app(root, worker))
+
+
+def test_merge_is_offered_only_when_github_says_the_pr_can_merge(tmp_path):
+    ok = _merge_gate_client(tmp_path / "a", _Gh()).get("/api/inbox").json()
+    assert ok[0]["merge"] == {"ok": True, "reason": None}
+    bad = _merge_gate_client(tmp_path / "b", _Gh(mergeable=False, mergeable_state="dirty")).get("/api/inbox").json()
+    assert bad[0]["merge"]["ok"] is False and "conflicts" in bad[0]["merge"]["reason"]
+    moved = _merge_gate_client(tmp_path / "c", _Gh(head={"sha": "zzz"})).get("/api/inbox").json()
+    assert moved[0]["merge"]["ok"] is False

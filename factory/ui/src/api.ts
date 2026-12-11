@@ -9,6 +9,7 @@ export type InboxItem = {
   outputs: Record<string, { enum?: string[]; type?: string }> | null;
   summary: string | null;
   createdAt: string;
+  merge: { ok: boolean; reason: string | null } | null;
   context: { completed: string[]; lastOutputs: Record<string, Record<string, unknown>> } | null;
 };
 
