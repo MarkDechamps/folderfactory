@@ -136,7 +136,7 @@ function GateCard({ item, done }: { item: InboxItem; done: () => void }) {
       {prUrl && (
         <p className="prlinks">
           <a className="btn" href={prUrl + "/files"} target="_blank" rel="noopener noreferrer" data-testid="pr-code-link">View code changes ↗</a>
-          <a href={prUrl} target="_blank" rel="noopener noreferrer" data-testid="pr-link">Open pull request ↗</a>
+          <a className="btn secondary" href={prUrl} target="_blank" rel="noopener noreferrer" data-testid="pr-link">Open pull request ↗</a>
         </p>
       )}
       {item.context && (

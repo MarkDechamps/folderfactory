@@ -56,3 +56,4 @@ code { background: #f0f0f0; padding: 0 4px; border-radius: 3px; }
 
 .prlinks { display: flex; gap: 16px; align-items: center; margin: 8px 0; }
 a.btn { background: #2f6fed; color: #fff; padding: 5px 12px; border-radius: 5px; text-decoration: none; }
+a.btn.secondary { background: #fff; color: #2f6fed; border: 1px solid #2f6fed; }
