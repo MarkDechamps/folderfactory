@@ -50,3 +50,18 @@ export const answer = (item: InboxItem, payload: { answers?: string[]; outputs?:
     headers: { "content-type": "application/json" },
     body: JSON.stringify(payload),
   }).then((r) => json<{ status: string }>(r));
+
+export type Issue = {
+  number: number;
+  title: string;
+  url: string;
+  createdAt: string | null;
+  labels: { name: string; color: string }[];
+  held: boolean;
+  run: { ticket: string; runId: string; status: string } | null;
+  runs: { ticket: string; runId: string; status: string }[];
+};
+
+export const getIssues = () => fetch("/api/issues").then((r) => json<Issue[]>(r));
+export const pickIssue = (n: number) =>
+  fetch(`/api/issues/${n}/pick`, { method: "POST" }).then((r) => json<{ ticket: string; runId: string }>(r));

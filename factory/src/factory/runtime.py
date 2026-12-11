@@ -74,6 +74,22 @@ def enqueue(project: Project, issue: int, run_id: str | None = None) -> Path:
     return rec.dir
 
 
+class GithubIntake:
+    """What the web UI's Issues tab uses: list the project's open issues, pick one up (queue a Run for it)."""
+
+    def __init__(self, project: Project):
+        self.project = project
+        self.gh = github_for(project)
+
+    def list(self) -> list[dict]:
+        return [{"number": i["number"], "title": i["title"], "url": i["html_url"], "createdAt": i.get("created_at"),
+                 "labels": [{"name": l["name"], "color": l.get("color") or "ededed"} for l in i.get("labels", [])]}
+                for i in self.gh.list_open_issues()]
+
+    def pick(self, number: int) -> Path:
+        return enqueue(self.project, number)
+
+
 @dataclass
 class Check:
     name: str

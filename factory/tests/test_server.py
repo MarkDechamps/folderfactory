@@ -175,3 +175,38 @@ def test_run_summary_links_the_ticket_to_its_github_issue(env):
     assert run["ticketUrl"] == "https://github.com/o/r/issues/7" and run["ticketTitle"] == "Do it"
     plain = next(r for r in client.get("/api/runs").json() if r["ticket"] != "gh-7")
     assert plain["ticketUrl"] is None
+
+
+class _Intake:
+    def __init__(self, root):
+        self.root, self.picked = root, []
+
+    def list(self):
+        return [{"number": 1, "title": "One", "url": "u1", "createdAt": None, "labels": [{"name": "enhancement", "color": "a2eeef"}]},
+                {"number": 2, "title": "Two", "url": "u2", "createdAt": None, "labels": [{"name": "factory:hold", "color": "000000"}]},
+                {"number": 12, "title": "Twelve", "url": "u12", "createdAt": None, "labels": []}]
+
+    def pick(self, number):
+        self.picked.append(number)
+        return RunRecord.create(self.root, ticket=f"gh-{number}", run_id="rnew", flow=ask_flow(), fs=Fs(fsync=False)).dir
+
+
+def test_issues_tab_lists_labels_and_picks_up_once(tmp_path):
+    root = tmp_path / "runs"
+    RunRecord.create(root, ticket="gh-12", run_id="r1", flow=ask_flow(), fs=Fs(fsync=False))
+    intake = _Intake(root)
+    client = TestClient(create_app(root, Worker(root, lambda: FakeAgent()), intake=intake))
+    items = {i["number"]: i for i in client.get("/api/issues").json()}
+    assert items[1]["labels"][0]["name"] == "enhancement" and items[1]["run"] is None and not items[1]["held"]
+    assert items[2]["held"] and items[12]["run"]["runId"] == "r1"
+    assert client.post("/api/issues/2/pick").status_code == 409      # held
+    assert client.post("/api/issues/12/pick").status_code == 409     # already has a Run
+    assert client.post("/api/issues/99/pick").status_code == 404     # not open
+    assert client.post("/api/issues/1/pick").json() == {"ticket": "gh-1", "runId": "rnew"}
+    assert client.post("/api/issues/1/pick").status_code == 409      # double click
+    assert intake.picked == [1]
+
+
+def test_issues_need_a_github_project(tmp_path):
+    client = TestClient(create_app(tmp_path / "r", Worker(tmp_path / "r", lambda: FakeAgent())))
+    assert client.get("/api/issues").status_code == 501

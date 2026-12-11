@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { answer, getInbox, getRuns, InboxItem, RunSummary } from "./api";
+import { answer, getInbox, getIssues, getRuns, InboxItem, Issue, pickIssue, RunSummary } from "./api";
 
 function usePoll<T>(load: () => Promise<T>, ms = 2000): [T | null, string | null, () => void] {
   const [data, setData] = useState<T | null>(null);
@@ -241,6 +241,44 @@ function Ticket({ r }: { r: RunSummary }) {
     : <>{r.ticket}{r.ticketTitle ? `: ${r.ticketTitle}` : ""}</>;
 }
 
+function Issues() {
+  const [issues, error, refresh] = usePoll<Issue[]>(getIssues, 15000);
+  const [busy, setBusy] = useState<number | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [q, setQ] = useState("");
+  if (error) return <p className="error">Cannot load issues: {error}</p>;
+  if (!issues) return <p className="muted">Loading…</p>;
+  const shown = issues.filter((i) => `${i.number} ${i.title} ${i.labels.map((l) => l.name).join(" ")}`.toLowerCase().includes(q.toLowerCase()));
+  const pick = async (i: Issue) => {
+    setBusy(i.number); setMsg(null);
+    try { const r = await pickIssue(i.number); setMsg(`Picked up #${i.number}: Run ${r.runId} is queued. Watch it on the Board; questions arrive in the Inbox.`); }
+    catch (e) { setMsg((e as Error).message); }
+    setBusy(null); refresh();
+  };
+  return (
+    <div>
+      <input className="filter" placeholder="Filter by number, title or label" value={q} onChange={(e) => setQ(e.target.value)} />
+      {msg && <p className="notice" data-testid="issues-msg">{msg}</p>}
+      <table>
+        <thead><tr><th>#</th><th>Issue</th><th>Labels</th><th>Factory</th><th></th></tr></thead>
+        <tbody>
+          {shown.map((i) => (
+            <tr key={i.number} className={i.held ? "held" : ""} data-testid="issue-row">
+              <td><a className="ticketlink" href={i.url} target="_blank" rel="noopener noreferrer">#{i.number}</a></td>
+              <td>{i.title}</td>
+              <td>{i.labels.map((l) => <span key={l.name} className="label" style={{ borderColor: `#${l.color}`, background: `#${l.color}33` }}>{l.name}</span>)}</td>
+              <td>{i.run ? <span className={`pill ${i.run.status}`}>{i.run.status}</span> : i.held ? <span className="muted">on hold</span> : <span className="muted">not started</span>}</td>
+              <td>{!i.run && !i.held && <button disabled={busy === i.number} onClick={() => pick(i)} data-testid={`pick-${i.number}`}>
+                {busy === i.number ? "Picking up…" : i.runs.length ? "Pick up again" : "Pick up"}</button>}</td>
+            </tr>
+          ))}
+          {shown.length === 0 && <tr><td colSpan={5} className="muted">No open issues match.</td></tr>}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 function Board() {
   const [runs, error] = usePoll<RunSummary[]>(getRuns, 1500);
   if (error) return <p className="error">Cannot load runs: {error}</p>;
@@ -311,10 +349,10 @@ function Runs() {
 }
 
 export function App() {
-  const [tab, setTab] = useState<"inbox" | "runs" | "board">("inbox");
+  const [tab, setTab] = useState<"inbox" | "runs" | "board" | "issues">("inbox");
   const [inbox] = usePoll(getInbox, 3000);
   return (
-    <main className={tab === "board" ? "wide" : ""}>
+    <main className={tab === "board" || tab === "issues" ? "wide" : ""}>
       <h1>Factory</h1>
       <nav>
         <button className={tab === "inbox" ? "active" : ""} onClick={() => setTab("inbox")} data-testid="tab-inbox">
@@ -322,8 +360,9 @@ export function App() {
         </button>
         <button className={tab === "runs" ? "active" : ""} onClick={() => setTab("runs")} data-testid="tab-runs">Runs</button>
         <button className={tab === "board" ? "active" : ""} onClick={() => setTab("board")} data-testid="tab-board">Board</button>
+        <button className={tab === "issues" ? "active" : ""} onClick={() => setTab("issues")} data-testid="tab-issues">Issues</button>
       </nav>
-      {tab === "inbox" ? <Inbox /> : tab === "board" ? <Board /> : <Runs />}
+      {tab === "inbox" ? <Inbox /> : tab === "board" ? <Board /> : tab === "issues" ? <Issues /> : <Runs />}
     </main>
   );
 }

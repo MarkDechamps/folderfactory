@@ -76,6 +76,10 @@ class GitHub:
     def list_issues(self, label: str, per_page: int = 100) -> list[dict]:
         return self._paged(f"issues?state=open&labels={label}", per_page)
 
+    def list_open_issues(self) -> list[dict]:
+        """Every open issue (GitHub lists pull requests here too; those are dropped)."""
+        return [i for i in self._paged("issues?state=open") if "pull_request" not in i]
+
     def claim(self, number: int, ready: str = "factory:ready", claimed: str = "factory:claimed") -> None:
         self._call("POST", f"issues/{number}/labels", {"labels": [claimed]})
         try:

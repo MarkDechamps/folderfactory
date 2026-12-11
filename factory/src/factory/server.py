@@ -105,7 +105,7 @@ def _check(part: str) -> str:
     return part
 
 
-def create_app(root: Path, worker: Worker, ui_dir: Path | None = None) -> FastAPI:
+def create_app(root: Path, worker: Worker, ui_dir: Path | None = None, intake: Any = None) -> FastAPI:
     root = Path(root)
     app = FastAPI(title="factory")
 
@@ -194,6 +194,56 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None) -> FastAP
         attempts = {n: rec.attempts(n) for n in [nd["id"] for nd in rec.flow()["nodes"]] if rec.attempts(n)}
         return {**summary(rec), "events": rec.events()[-200:], "attempts": attempts,
                 "nodes": [{"id": n["id"], "kind": n["kind"]} for n in rec.flow()["nodes"]]}
+
+    HOLD_LABEL = "factory:hold"
+    issue_cache: dict[str, Any] = {"at": 0.0, "items": []}
+    pick_lock = threading.Lock()
+
+    def runs_by_issue() -> dict[int, list[dict]]:
+        out: dict[int, list[dict]] = {}
+        for d in list_runs(root):
+            r = RunRecord.load(d).run
+            m = re.fullmatch(r"gh-(\d+)", r.get("ticket", ""))
+            if m:
+                out.setdefault(int(m[1]), []).append({"ticket": r["ticket"], "runId": r["runId"], "status": r["status"], "updatedAt": r.get("updatedAt")})
+        return out
+
+    def blocking(runs: list[dict]) -> dict | None:
+        """A Run that makes picking the issue up again pointless: anything not failed or aborted."""
+        live = [r for r in runs if r["status"] not in ("failed", "aborted")]
+        return max(live, key=lambda r: r["updatedAt"] or "") if live else None
+
+    @app.get("/api/issues")
+    def issues(refresh: bool = False) -> list[dict]:
+        if intake is None:
+            raise HTTPException(501, "this server was started without a GitHub project, so it cannot list issues")
+        if refresh or time.monotonic() - issue_cache["at"] > 15:
+            try:
+                issue_cache.update(items=intake.list(), at=time.monotonic())
+            except Exception as e:
+                raise HTTPException(502, f"cannot read issues from GitHub: {e}") from None
+        runs = runs_by_issue()
+        return [{**i, "held": any(l["name"] == HOLD_LABEL for l in i["labels"]), "runs": runs.get(i["number"], []),
+                 "run": blocking(runs.get(i["number"], []))} for i in issue_cache["items"]]
+
+    @app.post("/api/issues/{number}/pick")
+    def pick_issue(number: int) -> dict:
+        if intake is None:
+            raise HTTPException(501, "this server was started without a GitHub project")
+        with pick_lock:
+            item = next((i for i in issues(refresh=True) if i["number"] == number), None)
+            if item is None:
+                raise HTTPException(404, f"issue {number} is not open")
+            if item["held"]:
+                raise HTTPException(409, f"issue {number} is labelled {HOLD_LABEL}; remove the label first")
+            if item["run"]:
+                raise HTTPException(409, f"issue {number} already has Run {item['run']['runId']} ({item['run']['status']})")
+            try:
+                d = Path(intake.pick(number))
+            except Exception as e:
+                raise HTTPException(502, str(e)) from None
+        issue_cache["at"] = 0.0
+        return {"ticket": f"gh-{number}", "runId": d.name}
 
     pr_cache: dict[tuple, tuple[float, dict]] = {}
 

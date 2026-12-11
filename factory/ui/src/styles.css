@@ -91,3 +91,8 @@ main.wide { max-width: 1280px; }
 a.ticketlink { color: #1c2230; text-decoration: none; border-bottom: 1px dotted #667085; }
 a.ticketlink:hover { color: #2f6fed; border-bottom-color: #2f6fed; }
 .bcard header b { min-width: 0; overflow-wrap: anywhere; }
+
+.filter { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid #c3c9d3; border-radius: 6px; margin-bottom: 10px; font: inherit; }
+.label { display: inline-block; border: 1px solid; border-radius: 10px; padding: 0 8px; margin: 0 4px 2px 0; font-size: 12px; }
+tr.held td { opacity: .55; }
+.notice { background: #d1fadf; border-radius: 6px; padding: 8px 12px; }

@@ -47,7 +47,7 @@ def _enqueue(args: argparse.Namespace) -> int:
 def _start_project(args: argparse.Namespace) -> int:
     import uvicorn
 
-    from .runtime import build_worker, load_project
+    from .runtime import GithubIntake, build_worker, load_project
     from .server import create_app
 
     project = load_project(args.project)
@@ -56,7 +56,7 @@ def _start_project(args: argparse.Namespace) -> int:
     ui = Path(__file__).resolve().parents[2] / "ui" / "dist"
     print(f"factory: project {project.name}, runs in {project.runs_dir}, http://{args.host}:{args.port}", flush=True)
     try:
-        uvicorn.run(create_app(project.runs_dir, worker, ui_dir=ui), host=args.host, port=args.port, log_level="warning")
+        uvicorn.run(create_app(project.runs_dir, worker, ui_dir=ui, intake=GithubIntake(project)), host=args.host, port=args.port, log_level="warning")
     finally:
         worker.stop()
         teardown()
