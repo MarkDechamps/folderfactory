@@ -13,6 +13,7 @@ class TurnResult:
     status: str  # done | needs_input | blocked | error
     outputs: dict[str, Any] = field(default_factory=dict)
     questions: list[str] = field(default_factory=list)
+    suggestions: list[dict] = field(default_factory=list)
     summary: str = ""
     session_id: str | None = None
     cost_usd: float = 0.0
@@ -79,5 +80,7 @@ def parse_stream(lines: Iterable[str | bytes], on_session: Callable[[str], None]
     res.status = out["status"]
     res.outputs = out.get("outputs") or {}
     res.questions = list(out.get("questions") or [])
+    res.suggestions = [{"answer": str(s.get("answer") or ""), "why": str(s.get("why") or "")} if isinstance(s, dict) else {"answer": "", "why": ""}
+                       for s in (out.get("suggestions") or [])]
     res.summary = out.get("turnSummary") or out.get("summary") or ""
     return res

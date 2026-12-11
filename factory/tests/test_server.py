@@ -224,3 +224,15 @@ def test_tech_debt_scan_starts_one_run_at_a_time(tmp_path):
     assert client.post("/api/tech-debt").status_code == 409
     bare = TestClient(create_app(tmp_path / "r2", Worker(tmp_path / "r2", lambda: FakeAgent())))
     assert bare.post("/api/tech-debt").status_code == 501
+
+
+def test_suggestions_reach_the_inbox_padded_to_the_questions(tmp_path):
+    root = tmp_path / "runs"
+    agent = FakeAgent({"grill": [NeedsInput(["Which database?", "Which port?"], session_id="s1",
+                                            suggestions=[{"answer": "postgres", "why": "already in the pom"}])]})
+    RunRecord.create(root, ticket="gh-12", run_id="r1", flow=ask_flow(), fs=Fs(fsync=False))
+    worker = Worker(root, lambda: agent)
+    client = TestClient(create_app(root, worker))
+    worker.tick()
+    item = client.get("/api/inbox").json()[0]
+    assert item["suggestions"] == [{"answer": "postgres", "why": "already in the pom"}, {"answer": "", "why": ""}]

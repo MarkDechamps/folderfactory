@@ -100,3 +100,7 @@ tr.held td { opacity: .55; }
 .draft { background: #f8f9fb; border: 1px solid #d5d9e0; border-radius: 8px; padding: 4px 14px 10px; margin: 8px 0 12px; }
 .draft h4 { margin: 10px 0 6px; font-size: 16px; }
 .draft pre { white-space: pre-wrap; background: transparent; padding: 0; font: inherit; font-size: 14px; line-height: 1.45; max-height: 420px; overflow: auto; }
+.suggestion { display: flex; gap: 10px; align-items: flex-start; justify-content: space-between; background: #eef4ff; border: 1px solid #c7d7fe; border-radius: 6px; padding: 6px 10px; margin-bottom: 6px; font-weight: 400; }
+.suggestion > span { flex: 1; }
+.field .suggestion span { display: inline; margin: 0; font-weight: 400; }
+button.secondary { background: #fff; color: #1c2230; border: 1px solid #c3c9d3; white-space: nowrap; }

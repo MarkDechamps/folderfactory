@@ -315,7 +315,7 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None, intake: A
                     st = replay(rec.flow(), rec)
                     context = {"completed": rec.run.get("completed", []), "lastOutputs": st.outputs}
                 items.append({"ticket": rec.run["ticket"], "runId": rec.run["runId"], "gateId": g["id"], "kind": g.get("kind", "gate"),
-                              "node": g["node"], "question": g.get("question"), "questions": g.get("questions"),
+                              "node": g["node"], "question": g.get("question"), "questions": g.get("questions"), "suggestions": g.get("suggestions"),
                               "outputs": g.get("outputs"), "summary": g.get("summary"), "createdAt": g.get("createdAt"),
                               "context": context,
                               "merge": merge_check(context["lastOutputs"]) if context and "merge" in json.dumps(g.get("outputs") or {}) else None})

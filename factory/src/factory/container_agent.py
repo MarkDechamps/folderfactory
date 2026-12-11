@@ -17,11 +17,15 @@ from .stream import TurnResult, parse_stream
 PROTOCOL = """You are running unattended inside a sandbox for the factory engine. Nobody can answer plain-text questions.
 Work in /work. When you are finished, your final message must be the structured turn result:
 - status "done" with `outputs` containing every declared output port (JSON values matching the port types);
-- status "needs_input" with `questions` (short, specific) only if you genuinely cannot proceed without a human;
+- status "needs_input" with `questions` (short, specific) only if you genuinely cannot proceed without a human. For EVERY
+  question also give, at the same index in `suggestions`, the answer you would pick yourself as `answer` and one sentence
+  `why`, grounded in the code base, its conventions and the ticket. The human will accept or edit it. Use an empty `answer`
+  only when you have no basis at all for a suggestion;
 - status "blocked" with `turnSummary` explaining why if the task is impossible as specified.
 `turnSummary` is a short free-text account of what you did. Declared output ports go only inside `outputs`, even when a
 port has the same name as an envelope field.
-Do not guess answers to open questions: ask them."""
+Do not guess answers to open questions: ask them.
+Write every question, suggestion and `why` so a busy person understands it at first read: start with one short sentence of context (what you found, and why you need to know); then ask one thing. Use Simplified Technical English (ASD-STE100): short sentences, simple words, active voice, one idea per sentence. Use the exact terms of the project's GLOSSARY.md (follow GLOSSARY-MAP.md to the right one if the repo has several); do not invent new names for known things."""
 
 CONTINUE = "Continue from where you stopped. First verify the state of the working tree, then finish the task."
 
@@ -38,6 +42,9 @@ def turn_schema(node: dict) -> dict:
             "outputs": {"type": "object", "properties": props,
                         "description": "When status is done: one value for EVERY output port (" + ", ".join(ports) + "). Otherwise {}."},
             "questions": {"type": "array", "items": {"type": "string"}},
+            "suggestions": {"type": "array", "description": "One per question, same order: your proposed answer to it.",
+                            "items": {"type": "object", "properties": {"answer": {"type": "string"}, "why": {"type": "string"}},
+                                      "required": ["answer", "why"]}},
             "turnSummary": {"type": "string"},
         },
         "required": ["status", "outputs"],
@@ -216,7 +223,7 @@ class ContainerAgent:
         if res.status == "done":
             return AgentResult(outputs=res.outputs, cost_usd=res.cost_usd, session_id=res.session_id, summary=res.summary)
         if res.status == "needs_input":
-            raise NeedsInput(res.questions or ["(the agent asked for input without questions)"], res.session_id, res.summary)
+            raise NeedsInput(res.questions or ["(the agent asked for input without questions)"], res.session_id, res.summary, res.suggestions)
         if res.status == "blocked":
             raise AgentError(f"blocked: {res.summary}")
         if res.limited:

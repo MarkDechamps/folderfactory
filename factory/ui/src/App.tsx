@@ -105,6 +105,9 @@ function QuestionCard({ item, done }: { item: InboxItem; done: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const ready = values.every((v) => v.trim() !== "");
+  const sug = (i: number) => (item.suggestions?.[i]?.answer ? item.suggestions[i] : null);
+  const use = (i: number) => setValues((vs) => vs.map((v, j) => (j === i ? sug(i)!.answer : v)));
+  const anySuggestion = questions.some((_, i) => sug(i));
   const send = async () => {
     setBusy(true);
     try { await answer(item, { answers: values }); setError(null); done(); }
@@ -116,12 +119,23 @@ function QuestionCard({ item, done }: { item: InboxItem; done: () => void }) {
       {questions.map((q, i) => (
         <label key={i} className="field">
           <span>{q}</span>
+          {sug(i) && (
+            <span className="suggestion" data-testid={`suggestion-${i}`}>
+              <span><b>Suggested:</b> {sug(i)!.answer}{sug(i)!.why && <span className="muted"> — {sug(i)!.why}</span>}</span>
+              <button type="button" className="secondary" disabled={values[i] === sug(i)!.answer} onClick={() => use(i)} data-testid={`use-suggestion-${i}`}>
+                {values[i] === sug(i)!.answer ? "Used" : "Use suggestion"}</button>
+            </span>
+          )}
           <textarea data-testid={`answer-${i}`} value={values[i]} rows={2}
             onChange={(e) => setValues(values.map((v, j) => (j === i ? e.target.value : v)))} />
         </label>
       ))}
       {error && <p className="error" role="alert">{error}</p>}
-      <button data-testid="send-answers" disabled={!ready || busy} onClick={send}>Send answers</button>
+      <div className="choices">
+        {anySuggestion && <button type="button" className="secondary" disabled={busy} data-testid="accept-all"
+          onClick={() => setValues((vs) => vs.map((v, i) => (sug(i) && v.trim() === "" ? sug(i)!.answer : v)))}>Accept all suggestions</button>}
+        <button data-testid="send-answers" disabled={!ready || busy} onClick={send}>Send answers</button>
+      </div>
     </>
   );
 }

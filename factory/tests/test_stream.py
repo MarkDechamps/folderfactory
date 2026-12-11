@@ -73,3 +73,10 @@ def test_rejected_rate_limit_marks_limited_with_reset():
 def test_garbage_lines_are_skipped():
     r = parse_stream(["not json", ""] + lines(INIT, result(structured_output={"status": "done", "outputs": {}})))
     assert r.status == "done"
+
+
+def test_needs_input_carries_a_suggestion_per_question():
+    out = {"status": "needs_input", "outputs": {}, "questions": ["Which db?", "Which port?"],
+           "suggestions": [{"answer": "postgres", "why": "pom.xml already has it"}]}
+    r = parse_stream(lines(INIT, result(structured_output=out)))
+    assert r.status == "needs_input" and r.suggestions == [{"answer": "postgres", "why": "pom.xml already has it"}]

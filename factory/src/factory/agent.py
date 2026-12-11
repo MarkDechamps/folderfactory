@@ -21,9 +21,13 @@ class AgentError(Exception):
 class NeedsInput(Exception):
     """The agent needs answers from a human; the Run waits (``waiting_input``)."""
 
-    def __init__(self, questions: list[str], session_id: str | None = None, summary: str = ""):
+    def __init__(self, questions: list[str], session_id: str | None = None, summary: str = "",
+                 suggestions: list[dict] | None = None):
         super().__init__("needs input: " + "; ".join(questions))
         self.questions = questions
+        # one {"answer", "why"} per question (empty answer = no suggestion); the human accepts or edits them
+        self.suggestions = [(suggestions[i] if suggestions and i < len(suggestions) else None) or {"answer": "", "why": ""}
+                            for i in range(len(questions))]
         self.session_id = session_id
         self.summary = summary
 

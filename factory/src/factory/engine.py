@@ -478,7 +478,7 @@ class Engine:
         k = len(list(d.glob(f"{nid}-{activation}-in*.json"))) + 1
         gid = f"{nid}-{activation}-in{k}"
         doc = {"id": gid, "kind": "input", "node": nid, "activation": activation, "status": "open",
-               "questions": e.questions, "summary": e.summary, "createdAt": now()}
+               "questions": e.questions, "suggestions": e.suggestions, "summary": e.summary, "createdAt": now()}
         # attempt first (carries the session), then the gate file, then the status: each step is resumable
         extra = {"session_id": e.session_id} if e.session_id else {}
         rec.finish_attempt(att, "interrupted", reason="needs_input", input_gate=gid, **extra)
