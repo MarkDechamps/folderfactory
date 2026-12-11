@@ -21,6 +21,7 @@ function Inline({ text }: { text: string }) {
 
 const ID_RE = /^([A-Z]{1,6}-\d+)[:.]\s+([\s\S]*)$/;
 const isScalar = (v: unknown) => v === null || typeof v !== "object";
+const isUrl = (v: string) => /^https?:\/\/\S+$/.test(v);
 const isPath = (v: string) => /^(\/|~\/|\.\/)[^\s]*$/.test(v);
 
 function digest(v: unknown): string {
@@ -34,6 +35,7 @@ function Value({ v }: { v: unknown }) {
   if (v === null || v === undefined) return <span className="muted">—</span>;
   if (typeof v === "boolean" || typeof v === "number") return <code>{String(v)}</code>;
   if (typeof v === "string") {
+    if (isUrl(v)) return <a href={v} target="_blank" rel="noopener noreferrer">{v} ↗</a>;
     if (isPath(v)) return <code className="path">{v}</code>;
     const m = ID_RE.exec(v);
     if (m) return <div className="idrow"><span className="chip">{m[1]}</span><span className="idtext"><Inline text={m[2]} /></span></div>;
@@ -53,6 +55,14 @@ function Value({ v }: { v: unknown }) {
         : <div key={k} className="block"><span className="key">{k}</span><div className="nest"><Value v={x} /></div></div>)}
     </div>
   );
+}
+
+function findPrUrl(outputs: Record<string, Record<string, unknown>>): string | null {
+  for (const out of Object.values(outputs)) {
+    const u = out?.prUrl;
+    if (typeof u === "string" && isUrl(u)) return u;
+  }
+  return null;
 }
 
 function ReviewPack({ completed, outputs }: { completed: string[]; outputs: Record<string, Record<string, unknown>> }) {
@@ -119,9 +129,16 @@ function GateCard({ item, done }: { item: InboxItem; done: () => void }) {
     catch (e) { setError((e as Error).message); setBusy(false); }
   };
   const last = item.context?.lastOutputs ?? {};
+  const prUrl = findPrUrl(last);
   return (
     <>
       <p className="gate-question">{item.question}</p>
+      {prUrl && (
+        <p className="prlinks">
+          <a className="btn" href={prUrl + "/files"} target="_blank" rel="noopener noreferrer" data-testid="pr-code-link">View code changes ↗</a>
+          <a href={prUrl} target="_blank" rel="noopener noreferrer" data-testid="pr-link">Open pull request ↗</a>
+        </p>
+      )}
       {item.context && (
         <details>
           <summary>Review pack: {item.context.completed.length} {item.context.completed.length === 1 ? "step" : "steps"} done</summary>
