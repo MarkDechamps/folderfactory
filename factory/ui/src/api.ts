@@ -15,6 +15,8 @@ export type InboxItem = {
 
 export type RunSummary = {
   ticket: string;
+  ticketTitle?: string | null;
+  ticketUrl?: string | null;
   runId: string;
   status: string;
   completed: string[];
@@ -22,12 +24,14 @@ export type RunSummary = {
   resumeAt: string | null;
   updatedAt: string;
   progress: {
-    steps: { id: string; state: string; attempts: number }[];
+    steps: { id: string; state: string; attempts: number; reason?: string; title?: string; kind?: string; about?: string }[];
     current: { node: string; attempt: number; implementation: string | null; startedAt: string | null; failedAttempts: number; lastActivityAt?: string } | null;
+    at?: string | null;
     costUsd: number;
     lastActivity: string | null;
     stepsDone: number;
     stepsTotal: number;
+    stepsSkipped?: number;
   };
 };
 

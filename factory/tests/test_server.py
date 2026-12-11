@@ -164,3 +164,14 @@ def test_merge_is_offered_only_when_github_says_the_pr_can_merge(tmp_path):
     assert bad[0]["merge"]["ok"] is False and "conflicts" in bad[0]["merge"]["reason"]
     moved = _merge_gate_client(tmp_path / "c", _Gh(head={"sha": "zzz"})).get("/api/inbox").json()
     assert moved[0]["merge"]["ok"] is False
+
+
+def test_run_summary_links_the_ticket_to_its_github_issue(env):
+    client, worker, root, agent = env
+    from factory.runrecord import RunRecord, Fs
+    rec = RunRecord.create(root, ticket="gh-7", run_id="r7", flow=ask_flow(), fs=Fs(fsync=False),
+                           inputs={"ticket": {"title": "Do it"}, "project": {"repos": {"app": {"url": "https://github.com/o/r.git", "role": "change"}}}})
+    run = next(r for r in client.get("/api/runs").json() if r["ticket"] == "gh-7")
+    assert run["ticketUrl"] == "https://github.com/o/r/issues/7" and run["ticketTitle"] == "Do it"
+    plain = next(r for r in client.get("/api/runs").json() if r["ticket"] != "gh-7")
+    assert plain["ticketUrl"] is None

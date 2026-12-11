@@ -199,6 +199,43 @@ def replay(flow: dict, rec: RunRecord) -> State:
     return st
 
 
+def _describe(edge: dict, st: State, skipped: set[str]) -> str:
+    cond, src = edge.get("when"), edge["from"]
+    if cond is None:
+        text = f"after {src}"
+    elif "route" in cond:
+        text = f"when {src} routes {cond['route']}"
+    else:
+        sym = {"eq": "=", "ne": "!=", "lt": "<", "lte": "<=", "gt": ">", "gte": ">=", "in": "in", "exists": "exists"}[cond["op"]]
+        text = f"when {src} {cond['output']} {sym} {cond.get('value')}".replace(" exists None", " exists")
+        if src in st.succeeded:
+            got = st.outputs[src].get(cond["output"], "missing")
+            text += f" (it was {got})"
+    if src in skipped:
+        text += " (which was skipped)"
+    return text
+
+
+def skipped_nodes(flow: dict, st: State) -> dict[str, str]:
+    """Nodes this Run did not run and will not run, with why: their edges did not fire, or only skipped nodes lead to them.
+
+    Everything else without an attempt is just ahead. Walk every edge forward from the frontier: a retry can still send the
+    Run through any of them."""
+    order = [n["id"] for n in flow["nodes"]]
+    out_edges: dict[str, list[dict]] = {n: [] for n in order}
+    for e in flow["edges"]:
+        out_edges[e["from"]].append(e)
+    reach, todo = set(), list(st.pending)
+    while todo:
+        n = todo.pop()
+        if n in reach:
+            continue
+        reach.add(n)
+        todo += [e["to"] for e in out_edges[n]]  # a node reached again re-runs, so its old outputs rule nothing out
+    skipped = {n for n in order if n not in reach and n not in st.succeeded}
+    return {n: "it only runs " + "; or ".join(_describe(e, st, skipped) for e in flow["edges"] if e["to"] == n) for n in order if n in skipped}
+
+
 # -- script execution ----------------------------------------------------------
 
 

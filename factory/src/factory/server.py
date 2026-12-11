@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .engine import Engine, LeaseHeld, answer_gate, answer_input, recover, replay
+from .engine import Engine, LeaseHeld, answer_gate, answer_input, recover, replay, skipped_nodes
 from .runrecord import RunNotFound, RunRecord, list_runs
 
 SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -116,8 +116,27 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None) -> FastAP
         except RunNotFound:
             raise HTTPException(404, "run not found") from None
 
+    def about(node: dict) -> str:
+        impl = (node.get("implementations") or [{}])[0]
+        kind = node.get("kind")
+        if kind == "gate":
+            return (node.get("settings") or {}).get("question") or "Waits for a human decision."
+        if kind == "loop":
+            return f"Sends the Run back for another try, up to {node.get('maxAttempts', '?')} times, then escalates."
+        if impl.get("prompt"):
+            first = re.split(r"(?<=[.!?])\s", impl["prompt"].strip(), maxsplit=1)[0]
+            return first if len(first) <= 160 else first[:157] + "..."
+        return f"Runs {impl['name']}." if impl.get("name") else ""
+
     def progress(rec: RunRecord) -> dict:
-        nodes = [n["id"] for n in rec.flow()["nodes"]]
+        flow = rec.flow()
+        nodes = [n["id"] for n in flow["nodes"]]
+        meta = {n["id"]: {"title": n.get("title") or n["id"], "kind": n.get("kind"), "about": about(n)} for n in flow["nodes"]}
+        try:
+            frontier = replay(flow, rec)
+            skipped = skipped_nodes(flow, frontier)
+        except Exception:  # a broken record must not take the run list down
+            frontier, skipped = None, {}
         steps, current, cost, last = [], None, 0.0, None
         for nid in nodes:
             atts = rec.attempts(nid)
@@ -136,15 +155,31 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None) -> FastAP
                 state = "succeeded"
             elif atts:
                 state = atts[-1]["status"]
+            elif nid in skipped:
+                state = "skipped"
             else:
                 state = "pending"
-            steps.append({"id": nid, "state": state, "attempts": len(atts)})
-        return {"steps": steps, "current": current, "costUsd": round(cost, 4), "lastActivity": last,
-                "stepsDone": sum(1 for s in steps if s["state"] == "succeeded"), "stepsTotal": len(steps)}
+            steps.append({"id": nid, "state": state, "attempts": len(atts), **meta[nid], **({"reason": skipped[nid]} if state == "skipped" and not atts else {})})
+        at = current["node"] if current else (frontier.pending[0] if frontier and frontier.pending else None)
+        return {"steps": steps, "current": current, "at": at, "costUsd": round(cost, 4), "lastActivity": last,
+                "stepsDone": sum(1 for s in steps if s["state"] == "succeeded"),
+                "stepsSkipped": sum(1 for s in steps if s["state"] == "skipped"),
+                "stepsTotal": sum(1 for s in steps if s["state"] != "skipped")}
+
+    def ticket_link(r: dict) -> tuple[str | None, str | None]:
+        """Title and GitHub issue URL of the ticket, from the inputs the Run was started with."""
+        inputs = r.get("inputs") or {}
+        title = (inputs.get("ticket") or {}).get("title")
+        m = re.fullmatch(r"gh-(\d+)", r.get("ticket", ""))
+        repos = ((inputs.get("project") or {}).get("repos") or {}).values()
+        repo = next((x.get("url", "") for x in repos if x.get("role", "change") == "change"), "")
+        g = re.fullmatch(r"https://github\.com/([^/]+/[^/]+?)(?:\.git)?/?", repo)
+        return title, (f"https://github.com/{g[1]}/issues/{m[1]}" if m and g else None)
 
     def summary(rec: RunRecord) -> dict:
         r = rec.run
-        return {"progress": progress(rec), **{"ticket": r["ticket"], "runId": r["runId"], "status": r["status"], "flowRevision": r.get("flowRevision"),
+        title, url = ticket_link(r)
+        return {"progress": progress(rec), "ticketTitle": title, "ticketUrl": url, **{"ticket": r["ticket"], "runId": r["runId"], "status": r["status"], "flowRevision": r.get("flowRevision"),
                 "completed": r.get("completed", []), "reason": r.get("reason"), "resumeAt": r.get("resumeAt"),
                 "updatedAt": r.get("updatedAt"), "createdAt": r.get("createdAt")}}
 

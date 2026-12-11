@@ -188,6 +188,94 @@ function ago(iso?: string | null): string {
   return sec < 90 ? `${sec}s` : sec < 5400 ? `${Math.round(sec / 60)}m` : `${(sec / 3600).toFixed(1)}h`;
 }
 
+type Step = { id: string; state: string; attempts: number; reason?: string; title?: string; kind?: string; about?: string };
+
+const VERDICT: Record<string, [string, string]> = {
+  succeeded: ["Success", "ok"], running: ["Running now", "run"], failed: ["Failed", "bad"], interrupted: ["Interrupted", "bad"],
+  pending: ["Not reached yet", "wait"], skipped: ["Not necessary here", "skip"],
+};
+
+function StepBox({ st }: { st: Step }) {
+  const [at, setAt] = useState<{ x: number; y: number } | null>(null);
+  const [label, tone] = VERDICT[st.state] ?? [st.state, "wait"];
+  const detail = st.state === "skipped" ? st.reason : st.state === "succeeded" && st.attempts > 1 ? `after ${st.attempts} attempts`
+    : st.state === "running" ? `attempt ${st.attempts}` : null;
+  return (
+    <span className="segwrap"
+      onMouseEnter={(e) => { const r = e.currentTarget.getBoundingClientRect(); setAt({ x: r.left + r.width / 2, y: r.bottom }); }}
+      onMouseLeave={() => setAt(null)}>
+      <span className={`seg ${st.state}`} />
+      {at && (
+        <div className="tip" style={{ left: Math.min(Math.max(at.x, 150), window.innerWidth - 150), top: at.y + 8 }}>
+          <b>{st.title ?? st.id}</b>{st.kind && <span className="muted"> · {st.kind}</span>}
+          {st.about && <div className="tipabout">{st.about}</div>}
+          <div className={`tipstatus ${tone}`}>{label}{detail ? `: ${detail}` : ""}</div>
+        </div>
+      )}
+    </span>
+  );
+}
+
+// Board columns. Nodes the table does not know (a customised flow) join the phase of the node before them.
+const PHASES: [string, string[]][] = [
+  ["Clarify", ["setup", "grill"]],
+  ["Plan", ["plan", "plan-approval", "plan-loop"]],
+  ["Test first", ["test-first", "red-check", "red-loop", "escalate-red"]],
+  ["Build", ["implement", "verify", "guard", "fix-loop", "escalate"]],
+  ["Review", ["review"]],
+  ["Ship", ["open-pr", "follow-up", "followup-loop", "merge-approval", "merge", "retro"]],
+];
+
+function phaseOf(steps: Step[], nodeId: string): string {
+  let last = PHASES[0][0];
+  for (const st of steps) {
+    last = PHASES.find(([, ids]) => ids.includes(st.id))?.[0] ?? last;
+    if (st.id === nodeId) return last;
+  }
+  return last;
+}
+
+function Ticket({ r }: { r: RunSummary }) {
+  return r.ticketUrl
+    ? <a className="ticketlink" href={r.ticketUrl} target="_blank" rel="noopener noreferrer" title="Open the ticket on GitHub">{r.ticket}{r.ticketTitle ? `: ${r.ticketTitle}` : ""}</a>
+    : <>{r.ticket}{r.ticketTitle ? `: ${r.ticketTitle}` : ""}</>;
+}
+
+function Board() {
+  const [runs, error] = usePoll<RunSummary[]>(getRuns, 1500);
+  if (error) return <p className="error">Cannot load runs: {error}</p>;
+  if (!runs) return <p className="muted">Loading…</p>;
+  const finished = (r: RunSummary) => ["succeeded", "aborted"].includes(r.status);
+  const cols: [string, RunSummary[]][] = [...PHASES.map(([n]) => n), "Done"].map((name) => [name, runs.filter((r) => {
+    if (!r.progress) return false;
+    if (finished(r)) return name === "Done";
+    return name === phaseOf(r.progress.steps, r.progress.at ?? r.progress.steps.find((s) => s.state !== "succeeded" && s.state !== "skipped")?.id ?? "")
+  })]);
+  return (
+    <div className="board" data-testid="board">
+      {cols.map(([name, list]) => (
+        <section key={name} className="col">
+          <h3>{name} <span className="count">{list.length}</span></h3>
+          {list.map((r) => {
+            const p = r.progress!;
+            const node = p.steps.find((s) => s.id === p.at);
+            return (
+              <article key={r.ticket + r.runId + name} className={`bcard ${r.status}`} data-testid="board-card">
+                <header><b><Ticket r={r} /></b><span className={`pill ${r.status}`}>{r.status}</span></header>
+                {node && !finished(r) && <div className="bnode">{node.title && node.title !== node.id ? `${node.title} · ${node.id}` : node.id}{p.current && <span className="muted"> #{p.current.attempt}</span>}</div>}
+                {r.status === "waiting_gate" && <div className="needs">Waiting for you</div>}
+                {r.reason && r.status !== "running" && <small className="muted">{r.reason}</small>}
+                <div className="phasebar">{p.steps.map((st) => <StepBox key={st.id} st={st} />)}</div>
+                <small className="muted">${p.costUsd.toFixed(2)} · {ago(r.updatedAt)} ago{p.lastActivity ? ` · ${p.lastActivity}` : ""}</small>
+              </article>
+            );
+          })}
+        </section>
+      ))}
+    </div>
+  );
+}
+
 function Runs() {
   const [runs, error] = usePoll<RunSummary[]>(getRuns);
   if (error) return <p className="error">Cannot load runs: {error}</p>;
@@ -199,11 +287,12 @@ function Runs() {
       <tbody>
         {runs.map((r) => r.progress ? (
           <tr key={r.ticket + r.runId} data-testid="run-row">
-            <td>{r.ticket}</td><td>{r.runId}</td>
+            <td><Ticket r={r} /></td><td>{r.runId}</td>
             <td><span className={`pill ${r.status}`} data-testid="run-status">{r.status}</span>{r.reason && <small className="muted"> {r.reason}</small>}</td>
             <td data-testid="run-progress">
-              <div className="phasebar">{r.progress.steps.map((st) => <span key={st.id} className={`seg ${st.state}`} title={`${st.id}: ${st.state}`} />)}</div>
+              <div className="phasebar">{r.progress.steps.map((st) => <StepBox key={st.id} st={st} />)}</div>
               <small>step {Math.min(r.progress.stepsDone + 1, r.progress.stepsTotal)} of {r.progress.stepsTotal}
+                {!!r.progress.stepsSkipped && <> · {r.progress.stepsSkipped} not needed (hover the boxes)</>}
                 {r.progress.current && <> · <b>{r.progress.current.node}</b> #{r.progress.current.attempt}{r.progress.current.failedAttempts > 0 && ` (${r.progress.current.failedAttempts} failed)`} · on node {ago(r.progress.current.startedAt)}{r.progress.current.lastActivityAt && ` · active ${ago(r.progress.current.lastActivityAt)} ago`}</>}</small>
               {r.progress.lastActivity && <small className="muted"> · {r.progress.lastActivity}</small>}
             </td>
@@ -222,18 +311,19 @@ function Runs() {
 }
 
 export function App() {
-  const [tab, setTab] = useState<"inbox" | "runs">("inbox");
+  const [tab, setTab] = useState<"inbox" | "runs" | "board">("inbox");
   const [inbox] = usePoll(getInbox, 3000);
   return (
-    <main>
+    <main className={tab === "board" ? "wide" : ""}>
       <h1>Factory</h1>
       <nav>
         <button className={tab === "inbox" ? "active" : ""} onClick={() => setTab("inbox")} data-testid="tab-inbox">
           Inbox{inbox && inbox.length > 0 ? <span className="badge" data-testid="inbox-count">{inbox.length}</span> : null}
         </button>
         <button className={tab === "runs" ? "active" : ""} onClick={() => setTab("runs")} data-testid="tab-runs">Runs</button>
+        <button className={tab === "board" ? "active" : ""} onClick={() => setTab("board")} data-testid="tab-board">Board</button>
       </nav>
-      {tab === "inbox" ? <Inbox /> : <Runs />}
+      {tab === "inbox" ? <Inbox /> : tab === "board" ? <Board /> : <Runs />}
     </main>
   );
 }
