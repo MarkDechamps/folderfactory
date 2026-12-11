@@ -1,0 +1,6 @@
+{
+  "extraKnownMarketplaces": {
+    "folderfactory": { "source": { "source": "directory", "path": "." } }
+  },
+  "enabledPlugins": { "factory-status@folderfactory": true }
+}

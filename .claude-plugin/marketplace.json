@@ -1,0 +1,7 @@
+{
+  "name": "folderfactory",
+  "owner": { "name": "Folderfactory" },
+  "plugins": [
+    { "name": "factory-status", "source": "./claude-mod/factory-status", "description": "Shows Folderfactory ticket and Run state: /factory command and a live status-line entry." }
+  ]
+}
