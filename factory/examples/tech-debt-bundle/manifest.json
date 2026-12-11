@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "name": "tech-debt-scout",
+  "bundleVersion": "0.1.0",
+  "description": "Looks through the code base for one small piece of tech debt and, after your approval, files it as a GitHub issue that an AI agent can pick up without further questions.",
+  "flow": "flow.json",
+  "flowSchemaVersion": 1,
+  "parameters": [],
+  "skills": []
+}

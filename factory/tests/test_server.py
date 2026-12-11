@@ -210,3 +210,17 @@ def test_issues_tab_lists_labels_and_picks_up_once(tmp_path):
 def test_issues_need_a_github_project(tmp_path):
     client = TestClient(create_app(tmp_path / "r", Worker(tmp_path / "r", lambda: FakeAgent())))
     assert client.get("/api/issues").status_code == 501
+
+
+def test_tech_debt_scan_starts_one_run_at_a_time(tmp_path):
+    root = tmp_path / "runs"
+
+    class Scout(_Intake):
+        def scout(self):
+            return RunRecord.create(self.root, ticket="debt-1", run_id="rs", flow=ask_flow(), fs=Fs(fsync=False)).dir
+
+    client = TestClient(create_app(root, Worker(root, lambda: FakeAgent()), intake=Scout(root)))
+    assert client.post("/api/tech-debt").json() == {"ticket": "debt-1", "runId": "rs"}
+    assert client.post("/api/tech-debt").status_code == 409
+    bare = TestClient(create_app(tmp_path / "r2", Worker(tmp_path / "r2", lambda: FakeAgent())))
+    assert bare.post("/api/tech-debt").status_code == 501

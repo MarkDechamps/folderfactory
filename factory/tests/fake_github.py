@@ -65,6 +65,10 @@ class FakeGitHub:
             page = int(q.get("page", "1"))
             per = int(q.get("per_page", "30"))
             return 200, [{k: v for k, v in i.items() if k != "comments"} for i in items[(page - 1) * per: page * per]]
+        if method == "POST" and rest == "issues":
+            n = max(self.issues, default=0) + 1
+            self.add_issue(n, body["title"], body.get("body", ""), body.get("labels", []))
+            return 201, {**{k: v for k, v in self.issues[n].items() if k != "comments"}, "html_url": f"https://example/issues/{n}"}
         m2 = re.fullmatch(r"issues/(\d+)", rest)
         if m2 and method == "GET":
             i = self.issues.get(int(m2.group(1)))

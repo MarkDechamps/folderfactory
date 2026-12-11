@@ -102,7 +102,7 @@ class Builtins:
         self._table: dict[str, Callable] = {
             "setup-workspace": self.setup_workspace, "red-check": self.red_check, "run-tests": self.run_tests,
             "test-guard": self.test_guard, "open-pr": self.open_pr, "follow-up": self.follow_up, "merge": self.merge,
-            "retro-enqueue": self.retro_enqueue,
+            "retro-enqueue": self.retro_enqueue, "list-issues": self.list_issues, "create-issue": self.create_issue,
         }
 
     def run(self, name: str, rec, attempt, inputs: dict, params: dict) -> dict:
@@ -204,6 +204,18 @@ class Builtins:
     def merge(self, rec, inputs, params) -> dict:
         self.s.github.merge_pr(inputs["prNumber"], inputs["headSha"], params.get("method", "squash"))
         return {"merged": True}
+
+    # -- tech debt scout ------------------------------------------------------------
+
+    def list_issues(self, rec, inputs, params) -> dict:
+        issues = self.s.github.list_open_issues()[: params.get("max", 100)]
+        return {"existingIssues": [f"#{i['number']} {i['title']}" for i in issues]}
+
+    def create_issue(self, rec, inputs, params) -> dict:
+        gh, title = self.s.github, inputs["title"].strip()
+        same = next((i for i in gh.list_open_issues() if i["title"].strip().lower() == title.lower()), None)
+        issue = same or gh.create_issue(title, inputs["body"], sorted({*params.get("labels", []), *inputs.get("labels", [])}))
+        return {"issueNumber": issue["number"], "issueUrl": issue.get("html_url", "")}
 
     def retro_enqueue(self, rec, inputs, params) -> dict:
         q = rec.dir / "retro-queue.json"

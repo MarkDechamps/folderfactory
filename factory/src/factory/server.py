@@ -245,6 +245,22 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None, intake: A
         issue_cache["at"] = 0.0
         return {"ticket": f"gh-{number}", "runId": d.name}
 
+    @app.post("/api/tech-debt")
+    def scout_tech_debt() -> dict:
+        """Start the tech-debt scout. The drafted issue arrives as a Gate in the inbox; nothing is created on GitHub until it is approved."""
+        if intake is None or not hasattr(intake, "scout"):
+            raise HTTPException(501, "this server was started without a GitHub project")
+        with pick_lock:
+            for d in list_runs(root):
+                r = RunRecord.load(d).run
+                if r.get("ticket", "").startswith("debt-") and r["status"] not in ("succeeded", "failed", "aborted"):
+                    raise HTTPException(409, f"a scan is already in progress ({r['runId']}, {r['status']}); answer or finish it first")
+            try:
+                d = Path(intake.scout())
+            except Exception as e:
+                raise HTTPException(502, str(e)) from None
+        return {"ticket": d.parent.name, "runId": d.name}
+
     pr_cache: dict[tuple, tuple[float, dict]] = {}
 
     def merge_check(outputs: dict) -> dict | None:

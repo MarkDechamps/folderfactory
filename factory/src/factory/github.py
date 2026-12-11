@@ -76,6 +76,9 @@ class GitHub:
     def list_issues(self, label: str, per_page: int = 100) -> list[dict]:
         return self._paged(f"issues?state=open&labels={label}", per_page)
 
+    def create_issue(self, title: str, body: str, labels: list[str]) -> dict:
+        return self._call("POST", "issues", {"title": title, "body": body, "labels": labels})
+
     def list_open_issues(self) -> list[dict]:
         """Every open issue (GitHub lists pull requests here too; those are dropped)."""
         return [i for i in self._paged("issues?state=open") if "pull_request" not in i]

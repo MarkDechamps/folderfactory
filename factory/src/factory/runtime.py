@@ -37,6 +37,13 @@ class Project:
     def bundle_dir(self) -> Path:
         return (self.path.parent / self.doc["bundle"]).resolve()
 
+    @property
+    def tech_debt_bundle_dir(self) -> Path:
+        """The scout flow: the project's own `techDebtBundle` if set, else the one shipped with the factory."""
+        if "techDebtBundle" in self.doc:
+            return (self.path.parent / self.doc["techDebtBundle"]).resolve()
+        return Path(__file__).resolve().parents[2] / "examples" / "tech-debt-bundle"
+
     def public_inputs(self) -> dict:
         """What goes into a Run record: project facts only, never credentials."""
         keep = ("repos", "testCommand", "junitGlob", "baseBranch")
@@ -74,6 +81,16 @@ def enqueue(project: Project, issue: int, run_id: str | None = None) -> Path:
     return rec.dir
 
 
+def enqueue_tech_debt(project: Project) -> Path:
+    """Queue a Run of the tech-debt scout flow; it ends at a Gate where a human approves the drafted issue."""
+    flow = instantiate_bundle(project.tech_debt_bundle_dir)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    ticket = {"id": f"debt-{stamp}", "number": 0, "title": "Tech debt scan", "body": ""}
+    rec = RunRecord.create(project.runs_dir, ticket=ticket["id"], run_id=f"run-{stamp}", flow=flow, fs=Fs(),
+                           inputs={"ticket": ticket, "project": project.public_inputs()})
+    return rec.dir
+
+
 class GithubIntake:
     """What the web UI's Issues tab uses: list the project's open issues, pick one up (queue a Run for it)."""
 
@@ -88,6 +105,9 @@ class GithubIntake:
 
     def pick(self, number: int) -> Path:
         return enqueue(self.project, number)
+
+    def scout(self) -> Path:
+        return enqueue_tech_debt(self.project)
 
 
 @dataclass

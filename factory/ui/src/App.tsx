@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { answer, getInbox, getIssues, getRuns, InboxItem, Issue, pickIssue, RunSummary } from "./api";
+import { answer, getInbox, getIssues, getRuns, InboxItem, Issue, pickIssue, RunSummary, scoutTechDebt } from "./api";
 
 function usePoll<T>(load: () => Promise<T>, ms = 2000): [T | null, string | null, () => void] {
   const [data, setData] = useState<T | null>(null);
@@ -61,6 +61,15 @@ function findPrUrl(outputs: Record<string, Record<string, unknown>>): string | n
   for (const out of Object.values(outputs)) {
     const u = out?.prUrl;
     if (typeof u === "string" && isUrl(u)) return u;
+  }
+  return null;
+}
+
+function findDraft(outputs: Record<string, Record<string, unknown>>): { title: string; body: string; labels: string[] } | null {
+  for (const out of Object.values(outputs)) {
+    if (typeof out?.title === "string" && typeof out?.body === "string") {
+      return { title: out.title, body: out.body, labels: Array.isArray(out.labels) ? (out.labels as string[]) : [] };
+    }
   }
   return null;
 }
@@ -130,9 +139,17 @@ function GateCard({ item, done }: { item: InboxItem; done: () => void }) {
   };
   const last = item.context?.lastOutputs ?? {};
   const prUrl = findPrUrl(last);
+  const draft = findDraft(last);
   return (
     <>
       <p className="gate-question">{item.question}</p>
+      {draft && (
+        <div className="draft" data-testid="issue-draft">
+          <h4>{draft.title}</h4>
+          {draft.labels.length > 0 && <p>{draft.labels.map((l) => <span key={l} className="label">{l}</span>)}</p>}
+          <pre>{draft.body}</pre>
+        </div>
+      )}
       {prUrl && (
         <p className="prlinks">
           <a className="btn" href={prUrl + "/files"} target="_blank" rel="noopener noreferrer" data-testid="pr-code-link">View code changes ↗</a>
@@ -218,12 +235,12 @@ function StepBox({ st }: { st: Step }) {
 
 // Board columns. Nodes the table does not know (a customised flow) join the phase of the node before them.
 const PHASES: [string, string[]][] = [
-  ["Clarify", ["setup", "grill"]],
+  ["Clarify", ["setup", "grill", "list-issues", "scout", "approve-issue"]],
   ["Plan", ["plan", "plan-approval", "plan-loop"]],
   ["Test first", ["test-first", "red-check", "red-loop", "escalate-red"]],
   ["Build", ["implement", "verify", "guard", "fix-loop", "escalate"]],
   ["Review", ["review"]],
-  ["Ship", ["open-pr", "follow-up", "followup-loop", "merge-approval", "merge", "retro"]],
+  ["Ship", ["open-pr", "follow-up", "followup-loop", "merge-approval", "merge", "retro", "create-issue"]],
 ];
 
 function phaseOf(steps: Step[], nodeId: string): string {
@@ -246,6 +263,12 @@ function Issues() {
   const [busy, setBusy] = useState<number | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [q, setQ] = useState("");
+  const scout = async () => {
+    setBusy(-1); setMsg(null);
+    try { await scoutTechDebt(); setMsg("Scanning the code base for tech debt. This takes a few minutes; the drafted issue will appear in your Inbox for approval. Nothing is created on GitHub until you approve it."); }
+    catch (e) { setMsg((e as Error).message); }
+    setBusy(null);
+  };
   if (error) return <p className="error">Cannot load issues: {error}</p>;
   if (!issues) return <p className="muted">Loading…</p>;
   const shown = issues.filter((i) => `${i.number} ${i.title} ${i.labels.map((l) => l.name).join(" ")}`.toLowerCase().includes(q.toLowerCase()));
@@ -257,7 +280,11 @@ function Issues() {
   };
   return (
     <div>
-      <input className="filter" placeholder="Filter by number, title or label" value={q} onChange={(e) => setQ(e.target.value)} />
+      <div className="toolbar">
+        <input className="filter" placeholder="Filter by number, title or label" value={q} onChange={(e) => setQ(e.target.value)} />
+        <button disabled={busy === -1} onClick={scout} data-testid="scout-debt" title="An agent reads the code base, finds one small piece of tech debt and drafts an issue for you to approve">
+          {busy === -1 ? "Starting…" : "Create tech debt issue"}</button>
+      </div>
       {msg && <p className="notice" data-testid="issues-msg">{msg}</p>}
       <table>
         <thead><tr><th>#</th><th>Issue</th><th>Labels</th><th>Factory</th><th></th></tr></thead>

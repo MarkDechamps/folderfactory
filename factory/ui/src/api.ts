@@ -65,3 +65,5 @@ export type Issue = {
 export const getIssues = () => fetch("/api/issues").then((r) => json<Issue[]>(r));
 export const pickIssue = (n: number) =>
   fetch(`/api/issues/${n}/pick`, { method: "POST" }).then((r) => json<{ ticket: string; runId: string }>(r));
+export const scoutTechDebt = () =>
+  fetch("/api/tech-debt", { method: "POST" }).then((r) => json<{ ticket: string; runId: string }>(r));
