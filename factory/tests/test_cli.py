@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+import sys
+sys.path.insert(0, str(Path(__file__).parent))
 from factory.cli import main
 
 DEMO = Path(__file__).parent.parent / "examples" / "demo-bundle"
@@ -25,3 +27,24 @@ def test_validate_missing_path(capsys):
 
 def test_start_requires_an_agent_choice(capsys):
     assert main(["start", "--root", "/tmp/x-unused", "--check"]) == 0  # --check: parse and exit, for tests
+
+
+def test_doctor_and_enqueue_commands(tmp_path, capsys, monkeypatch):
+    from fake_github import FakeGitHub
+    from test_runtime import write_project
+
+    fake = FakeGitHub()
+    fake.add_issue(1, "Walking skeleton", labels=["factory:ready"])
+    try:
+        monkeypatch.setenv("FACTORY_GITHUB_TOKEN", "tok")
+        monkeypatch.delenv("FACTORY_ANTHROPIC_API_KEY", raising=False)
+        proj = write_project(tmp_path, fake)
+        assert main(["doctor", "--project", str(proj), "--issue", "1"]) == 1  # no model credential yet
+        out = capsys.readouterr().out
+        assert "ok   bundle" in out and "FAIL model credential" in out and "ok   github issue 1" in out
+        assert main(["enqueue", "--project", str(proj), "--issue", "1"]) == 0
+        assert "queued" in capsys.readouterr().out
+        assert main(["enqueue", "--project", str(proj), "--issue", "99"]) == 1
+        assert "404" in capsys.readouterr().out
+    finally:
+        fake.stop()

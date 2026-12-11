@@ -84,3 +84,14 @@ class Gateway:
         finally:
             conn.close()
             h.close_connection = True
+
+
+if __name__ == "__main__":  # container entrypoint: UPSTREAM, GATEWAY_API_KEY, PORT
+    import os
+    import time
+
+    gw = Gateway(os.environ["UPSTREAM"], os.environ["GATEWAY_API_KEY"], host="0.0.0.0", port=int(os.environ.get("PORT", "8080")))
+    gw.start()
+    print("gateway listening", gw.port, flush=True)
+    while True:
+        time.sleep(3600)

@@ -1,0 +1,15 @@
+{
+  "name": "arbiter",
+  "github": "OWNER/REPO",
+  "bundle": "demo-bundle",
+  "baseBranch": "main",
+  "repos": {
+    "app": { "url": "https://github.com/OWNER/REPO.git", "role": "change" }
+  },
+  "testCommand": ["mvn", "-B", "verify"],
+  "junitGlob": "target/surefire-reports/TEST-*.xml",
+  "agentImage": "fx-agent:spike",
+  "runnerImage": "REPLACE-with-a-maven-jdk-image-that-has-your-dependencies-warmed",
+  "dataDir": "~/.factory/arbiter",
+  "allowDomains": ["repo.maven.apache.org"]
+}

@@ -22,8 +22,8 @@ SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 class Worker:
     """Runs every queued Run, one at a time. ``tick()`` is the unit of work (also used by tests)."""
 
-    def __init__(self, root: Path, make_agent: Callable[[], Any], interval: float = 2.0):
-        self.root, self.make_agent, self.interval = Path(root), make_agent, interval
+    def __init__(self, root: Path, make_agent: Callable[[], Any], interval: float = 2.0, builtins: Any = None):
+        self.root, self.make_agent, self.interval, self.builtins = Path(root), make_agent, interval, builtins
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -35,7 +35,7 @@ class Worker:
             if rec.run["status"] != "queued":
                 continue
             try:
-                Engine(self.make_agent()).run(rec)
+                Engine(self.make_agent(), builtins=self.builtins).run(rec)
                 done += 1
             except LeaseHeld:
                 continue
