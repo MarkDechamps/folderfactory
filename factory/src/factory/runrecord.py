@@ -23,7 +23,7 @@ SCHEMA_VERSION = 1
 
 RUN_STATES = {
     "queued", "running", "waiting_gate", "waiting_input", "paused_limit", "paused_manual",
-    "retrying", "failed", "following_up", "proven", "reverted", "cancelled",
+    "retrying", "failed", "succeeded", "following_up", "proven", "reverted", "cancelled",
 }
 ATTEMPT_STATES = {"pending", "running", "succeeded", "failed", "skipped", "interrupted"}
 
@@ -39,8 +39,9 @@ def now() -> str:
 class Fs:
     """Filesystem primitives with a fault-injection hook called before each step."""
 
-    def __init__(self, hook: Callable[[str, Path], None] | None = None):
+    def __init__(self, hook: Callable[[str, Path], None] | None = None, fsync: bool = True):
         self.hook = hook or (lambda step, path: None)
+        self.fsync = fsync  # tests may skip the (slow) syscalls; hook points stay identical
 
     def mkdir(self, path: Path) -> None:
         self.hook("mkdir", path)
@@ -57,15 +58,17 @@ class Fs:
             f.write(data[half:])
             f.flush()
             self.hook("fsync", path)
-            os.fsync(f.fileno())
+            if self.fsync:
+                os.fsync(f.fileno())
         self.hook("rename", path)
         os.replace(tmp, path)
         self.hook("fsync-dir", path)
-        fd = os.open(path.parent, os.O_RDONLY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        if self.fsync:
+            fd = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
 
     def append(self, path: Path, data: bytes) -> None:
         half = len(data) // 2
@@ -77,13 +80,15 @@ class Fs:
             f.write(data[half:])
             f.flush()
             self.hook("fsync", path)
-            os.fsync(f.fileno())
+            if self.fsync:
+                os.fsync(f.fileno())
 
     def truncate(self, path: Path, size: int) -> None:
         self.hook("truncate", path)
         with open(path, "r+b") as f:
             f.truncate(size)
-            os.fsync(f.fileno())
+            if self.fsync:
+                os.fsync(f.fileno())
 
 
 def _json_bytes(obj: Any) -> bytes:
@@ -126,7 +131,7 @@ class RunRecord:
 
     @classmethod
     def create(cls, root: Path, *, ticket: str, run_id: str, flow: dict, fs: Fs | None = None,
-               workspace: str | None = None) -> "RunRecord":
+               workspace: str | None = None, inputs: dict | None = None) -> "RunRecord":
         fs = fs or Fs()
         d = Path(root) / ticket / run_id
         fs.mkdir(d)
@@ -138,6 +143,7 @@ class RunRecord:
             "ticket": ticket,
             "flowRevision": flow.get("revision"),
             "workspace": workspace,
+            "inputs": inputs or {},
             "status": "queued",
             "completed": [],
             "createdAt": now(),
@@ -156,6 +162,9 @@ class RunRecord:
             raise RunNotFound(str(d))
         run = json.loads(p.read_text("utf-8"))
         return cls(d, run, fs or Fs())
+
+    def flow(self) -> dict:
+        return json.loads((self.dir / "flow.snapshot.json").read_text("utf-8"))
 
     # -- events -------------------------------------------------------------
 
@@ -326,3 +335,11 @@ class RunRecord:
 def _camel(key: str) -> str:
     head, *rest = key.split("_")
     return head + "".join(w.title() for w in rest)
+
+
+def list_runs(root: Path) -> list[Path]:
+    """Directories of all Runs (with a run.json) under ``root/<ticket>/<run-id>``."""
+    root = Path(root)
+    if not root.exists():
+        return []
+    return sorted(p.parent for p in root.glob("*/*/run.json"))

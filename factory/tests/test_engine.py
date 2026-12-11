@@ -1,0 +1,322 @@
+import json
+import time
+from pathlib import Path
+
+import pytest
+
+from factory.engine import Engine, LeaseHeld, Lease, answer_gate, recover
+from factory.fakes import FakeAgent, Fail
+from factory.runrecord import Fs, RunRecord
+
+from helpers import PY, agent_impl, emit, flow, node, script_impl, ECHO_INPUTS
+
+S = {"type": "string"}
+
+
+def make(tmp_path, f, inputs=None, **kw):
+    return RunRecord.create(tmp_path, ticket="t1", run_id="r1", flow=f, inputs=inputs, fs=Fs(fsync=False), **kw)
+
+
+def order(rec):
+    """(node, activation) of succeeded attempts in finish order."""
+    atts = []
+    for nd in (rec.dir / "nodes").iterdir():
+        atts += [a for a in rec.attempts(nd.name) if a["status"] == "succeeded"]
+    atts.sort(key=lambda a: (a["finishedAt"], a["node"]))
+    return [(a["node"], a["activation"]) for a in atts]
+
+
+def test_linear_script_flow_passes_values_along_edges(tmp_path):
+    f = flow(
+        [
+            node("a", impls=[emit(x="hello")], outputs={"x": S}),
+            node("b", impls=[ECHO_INPUTS], inputs={"y": S}, outputs={"seen": {"type": "object"}}),
+        ],
+        [{"from": "a", "to": "b", "bind": [{"output": "x", "input": "y"}]}],
+    )
+    rec = make(tmp_path, f)
+    assert Engine(FakeAgent()).run(rec) == "succeeded"
+    again = RunRecord.load(rec.dir)
+    assert again.run["status"] == "succeeded"
+    assert again.read_outputs("b", 1)["seen"] == {"y": "hello"}
+    assert order(again) == [("a", 1), ("b", 1)]
+
+
+def test_run_inputs_feed_entry_node(tmp_path):
+    f = flow([node("a", impls=[ECHO_INPUTS], inputs={"ticket": {"type": "object"}}, outputs={"seen": {"type": "object"}})], [])
+    rec = make(tmp_path, f, inputs={"ticket": {"id": 7}})
+    assert Engine(FakeAgent()).run(rec) == "succeeded"
+    assert rec.read_outputs("a", 1)["seen"] == {"ticket": {"id": 7}}
+
+
+def test_unbound_input_is_filled_by_port_name_from_upstream(tmp_path):
+    f = flow(
+        [
+            node("a", impls=[emit(plan="P")], outputs={"plan": S}),
+            node("m", impls=[emit(k="1")], outputs={"k": S}),
+            node("b", impls=[ECHO_INPUTS], inputs={"plan": S}, outputs={"seen": {"type": "object"}}),
+        ],
+        [{"from": "a", "to": "m"}, {"from": "m", "to": "b"}],
+    )
+    rec = make(tmp_path, f)
+    Engine(FakeAgent()).run(rec)
+    assert rec.read_outputs("b", 1)["seen"] == {"plan": "P"}
+
+
+def test_invalid_flow_fails_run_before_executing(tmp_path):
+    f = flow([node("a", impls=[emit(x="1")])], [{"from": "a", "to": "ghost"}])
+    rec = make(tmp_path, f)
+    assert Engine(FakeAgent()).run(rec) == "failed"
+    assert "ghost" in rec.run["reason"] and rec.attempts("a") == []
+
+
+def test_missing_input_fails_run(tmp_path):
+    f = flow([node("a", impls=[ECHO_INPUTS], inputs={"need": S}, outputs={"seen": {"type": "object"}})], [])
+    rec = make(tmp_path, f)
+    assert Engine(FakeAgent()).run(rec) == "failed"
+    assert "need" in rec.run["reason"]
+
+
+def test_branch_follows_matching_condition(tmp_path):
+    f = flow(
+        [
+            node("a", impls=[emit(verdict="fail")], outputs={"verdict": S}),
+            node("ok", impls=[emit(done="1")]),
+            node("bad", impls=[emit(done="1")]),
+        ],
+        [
+            {"from": "a", "to": "ok", "when": {"output": "verdict", "op": "eq", "value": "pass"}},
+            {"from": "a", "to": "bad", "when": {"output": "verdict", "op": "eq", "value": "fail"}},
+        ],
+    )
+    rec = make(tmp_path, f)
+    assert Engine(FakeAgent()).run(rec) == "succeeded"
+    assert [n for n, _ in order(rec)] == ["a", "bad"]
+
+
+def test_no_matching_edge_fails_run(tmp_path):
+    f = flow(
+        [node("a", impls=[emit(verdict="maybe")], outputs={"verdict": S}), node("b", impls=[emit(x="1")])],
+        [{"from": "a", "to": "b", "when": {"output": "verdict", "op": "eq", "value": "pass"}}],
+    )
+    rec = make(tmp_path, f)
+    assert Engine(FakeAgent()).run(rec) == "failed"
+    assert "no edge" in rec.run["reason"]
+
+
+def test_route_output_selects_edge(tmp_path):
+    f = flow(
+        [node("a", impls=[emit(route="left")]), node("l", impls=[emit(x="1")]), node("r", impls=[emit(x="1")])],
+        [{"from": "a", "to": "l", "when": {"route": "left"}}, {"from": "a", "to": "r", "when": {"route": "right"}}],
+    )
+    rec = make(tmp_path, f)
+    Engine(FakeAgent()).run(rec)
+    assert [n for n, _ in order(rec)] == ["a", "l"]
+
+
+def loop_flow(limit=2):
+    return flow(
+        [
+            node("start", impls=[emit(x="1")]),
+            node("work", impls=[emit(verdict="fail")], outputs={"verdict": S}),
+            node("loop", "loop", maxAttempts=limit),
+            node("giveup", impls=[emit(x="1")]),
+        ],
+        [
+            {"from": "start", "to": "work"},
+            {"from": "work", "to": "loop", "when": {"output": "verdict", "op": "eq", "value": "fail"}},
+            {"from": "loop", "to": "work", "when": {"route": "retry"}},
+            {"from": "loop", "to": "giveup", "when": {"route": "exhausted"}},
+        ],
+    )
+
+
+def test_loop_terminates_at_its_limit(tmp_path):
+    rec = make(tmp_path, loop_flow(2))
+    assert Engine(FakeAgent()).run(rec) == "succeeded"
+    names = [n for n, _ in order(rec)]
+    assert names == ["start", "work", "loop", "work", "loop", "work", "loop", "giveup"]
+    assert names.count("work") == 3  # first pass plus two retries
+    assert rec.read_outputs("loop", 3)["route"] == "exhausted"
+
+
+def test_loop_with_agent_that_eventually_passes(tmp_path):
+    f = flow(
+        [
+            node("start", impls=[emit(x="1")]),
+            node("work", impls=[agent_impl()], outputs={"verdict": S}),
+            node("loop", "loop", maxAttempts=5),
+            node("done", impls=[emit(x="1")]),
+        ],
+        [
+            {"from": "start", "to": "work"},
+            {"from": "work", "to": "loop", "when": {"output": "verdict", "op": "eq", "value": "fail"}},
+            {"from": "loop", "to": "work", "when": {"route": "retry"}},
+            {"from": "work", "to": "done", "when": {"output": "verdict", "op": "eq", "value": "pass"}},
+        ],
+    )
+    agent = FakeAgent({"work": [{"verdict": "fail"}, {"verdict": "fail"}, {"verdict": "pass"}]})
+    rec = make(tmp_path, f)
+    assert Engine(agent).run(rec) == "succeeded"
+    assert agent.calls("work") == 3
+
+
+def test_script_falls_back_to_agent_on_contract_mismatch(tmp_path):
+    f = flow(
+        [node("a", impls=[emit(wrong="1"), agent_impl()], outputs={"x": S})],
+        [],
+    )
+    agent = FakeAgent({"a": [{"x": "from-agent"}]})
+    rec = make(tmp_path, f)
+    assert Engine(agent).run(rec) == "succeeded"
+    atts = rec.attempts("a")
+    assert [(a["implementation"], a["status"]) for a in atts] == [("script", "failed"), ("agent", "succeeded")]
+    assert "contract" in atts[0]["error"]
+    assert rec.read_outputs("a", 2) == {"x": "from-agent"}
+
+
+def test_wrong_output_type_is_a_contract_mismatch(tmp_path):
+    f = flow([node("a", impls=[emit(x=5), agent_impl()], outputs={"x": S})], [])
+    agent = FakeAgent({"a": [{"x": "ok"}]})
+    rec = make(tmp_path, f)
+    assert Engine(agent).run(rec) == "succeeded"
+    assert rec.attempts("a")[0]["status"] == "failed"
+
+
+def test_script_failure_and_timeout_fall_back(tmp_path):
+    crash = script_impl("import sys; sys.exit(3)")
+    slow = script_impl("import time; time.sleep(5)", timeoutSeconds=1)
+    f = flow([node("a", impls=[crash, slow, agent_impl()], outputs={"x": S})], [])
+    agent = FakeAgent({"a": [{"x": "ok"}]})
+    rec = make(tmp_path, f)
+    t = time.time()
+    assert Engine(agent).run(rec) == "succeeded"
+    assert time.time() - t < 4
+    errs = [a["error"] for a in rec.attempts("a")[:2]]
+    assert "exit code 3" in errs[0] and "timed out" in errs[1]
+
+
+def test_agent_exception_counts_as_failed_attempt(tmp_path):
+    f = flow([node("a", impls=[agent_impl(), agent_impl()], outputs={"x": S})], [])
+    agent = FakeAgent({"a": [Fail("model overloaded"), {"x": "ok"}]})
+    rec = make(tmp_path, f)
+    assert Engine(agent).run(rec) == "succeeded"
+    assert rec.attempts("a")[0]["error"] == "model overloaded"
+
+
+def test_all_implementations_failing_fails_the_run(tmp_path):
+    f = flow([node("a", impls=[emit(wrong="1")], outputs={"x": S}), node("b", impls=[emit(x="1")])], [{"from": "a", "to": "b"}])
+    rec = make(tmp_path, f)
+    assert Engine(FakeAgent()).run(rec) == "failed"
+    assert RunRecord.load(rec.dir).run["status"] == "failed"
+    assert "a" in rec.run["reason"]
+    assert [n for n, _ in order(rec)] == []
+
+
+def gate_flow():
+    return flow(
+        [
+            node("a", impls=[emit(x="1")]),
+            node("g", "gate", outputs={"decision": {"enum": ["approve", "revise"]}}, settings={"question": "ok?"}),
+            node("b", impls=[emit(y="1")]),
+        ],
+        [{"from": "a", "to": "g"}, {"from": "g", "to": "b", "when": {"output": "decision", "op": "eq", "value": "approve"}}],
+    )
+
+
+def test_gate_persists_and_exits_then_resumes_on_answer(tmp_path):
+    rec = make(tmp_path, gate_flow())
+    eng = Engine(FakeAgent())
+    assert eng.run(rec) == "waiting_gate"
+    gate = json.loads((rec.dir / "gates" / "g-1.json").read_text())
+    assert gate["status"] == "open" and gate["question"] == "ok?"
+    assert not (rec.dir / "run.lock").exists()  # no process, no lease while waiting
+    # running again without an answer just waits again
+    assert Engine(FakeAgent()).run(RunRecord.load(rec.dir)) == "waiting_gate"
+    again = RunRecord.load(rec.dir)
+    with pytest.raises(ValueError):
+        answer_gate(again, "g-1", {"decision": "maybe"})
+    answer_gate(again, "g-1", {"decision": "approve"})
+    assert RunRecord.load(rec.dir).run["status"] == "queued"
+    assert Engine(FakeAgent()).run(RunRecord.load(rec.dir)) == "succeeded"
+    assert [n for n, _ in order(RunRecord.load(rec.dir))] == ["a", "g", "b"]
+
+
+def test_usage_hook_pauses_then_resumes(tmp_path):
+    f = flow([node("a", impls=[agent_impl()], outputs={"x": S})], [])
+    rec = make(tmp_path, f)
+    agent = FakeAgent({"a": [{"x": "ok"}]})
+    eng = Engine(agent, can_start=lambda n, i: "2099-01-01T00:00:00Z")
+    assert eng.run(rec) == "paused_limit"
+    assert rec.run["resumeAt"] == "2099-01-01T00:00:00Z"
+    assert agent.calls("a") == 0 and rec.attempts("a") == []
+    assert Engine(agent, can_start=lambda n, i: None).run(RunRecord.load(rec.dir)) == "succeeded"
+
+
+def test_usage_hook_not_consulted_for_scripts(tmp_path):
+    f = flow([node("a", impls=[emit(x="1")])], [])
+    rec = make(tmp_path, f)
+    assert Engine(FakeAgent(), can_start=lambda n, i: "2099-01-01T00:00:00Z").run(rec) == "succeeded"
+
+
+def test_cost_and_session_recorded(tmp_path):
+    f = flow([node("a", impls=[agent_impl(model="m1")], outputs={"x": S})], [])
+    rec = make(tmp_path, f)
+    Engine(FakeAgent({"a": [{"x": "1"}]}, cost=0.25)).run(rec)
+    att = rec.attempts("a")[0]
+    assert att["costUsd"] == 0.25 and att["model"] == "m1" and att["sessionId"]
+
+
+# -- lease and recovery ----------------------------------------------------
+
+
+def test_lease_blocks_second_engine_until_stale(tmp_path):
+    now = [1000.0]
+    p = tmp_path / "run.lock"
+    a = Lease(p, ttl=60, clock=lambda: now[0])
+    a.acquire()
+    with pytest.raises(LeaseHeld):
+        Lease(p, ttl=60, clock=lambda: now[0]).acquire()
+    now[0] += 61
+    b = Lease(p, ttl=60, clock=lambda: now[0])
+    b.acquire()  # stale: taken over
+    a.release()  # not ours any more: must not remove b's lock
+    assert p.exists()
+    b.release()
+    assert not p.exists()
+
+
+def test_lease_of_dead_process_is_stale_immediately(tmp_path):
+    p = tmp_path / "run.lock"
+    p.write_text(json.dumps({"pid": 2**22 + 12345, "heartbeat": time.time()}))
+    Lease(p, ttl=60).acquire()
+
+
+def test_engine_refuses_run_held_by_another_engine(tmp_path):
+    rec = make(tmp_path, flow([node("a", impls=[emit(x="1")])], []))
+    held = Lease(rec.dir / "run.lock")
+    held.acquire()
+    with pytest.raises(LeaseHeld):
+        Engine(FakeAgent()).run(rec)
+    held.release()
+
+
+def test_recover_requeues_crashed_runs_only(tmp_path):
+    f = flow([node("a", impls=[emit(x="1")])], [])
+    crashed = RunRecord.create(tmp_path, ticket="t", run_id="crashed", flow=f, fs=Fs(fsync=False))
+    crashed.set_status("running")
+    att = crashed.start_attempt("a", implementation="script", activation=1, implIndex=0)
+    (crashed.dir / "run.lock").write_text(json.dumps({"pid": 2**22 + 1, "heartbeat": 0}))
+    waiting = RunRecord.create(tmp_path, ticket="t", run_id="waiting", flow=f, fs=Fs(fsync=False))
+    waiting.set_status("waiting_gate")
+    live = RunRecord.create(tmp_path, ticket="t", run_id="live", flow=f, fs=Fs(fsync=False))
+    live.set_status("running")
+    lease = Lease(live.dir / "run.lock")
+    lease.acquire()
+    got = recover(tmp_path)
+    assert got == ["t/crashed"]
+    assert RunRecord.load(crashed.dir).run["status"] == "queued"
+    assert RunRecord.load(crashed.dir).attempts("a")[0]["status"] == "interrupted"
+    assert RunRecord.load(waiting.dir).run["status"] == "waiting_gate"
+    assert RunRecord.load(live.dir).run["status"] == "running"
+    lease.release()

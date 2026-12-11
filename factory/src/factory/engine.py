@@ -1,0 +1,408 @@
+"""Engine core (map tickets 01, 07): a stateless scheduler over a Run record.
+
+The frontier is *replayed* from the succeeded attempts on disk, so resuming after
+a crash, a Gate answer or a usage pause is always "recompute and continue".
+
+Semantics, in short:
+- A node is activated when any incoming edge fires (entry nodes start active).
+- A node's implementations are tried in order, one attempt each; a failure or a
+  contract mismatch (declared output ports missing or invalid) moves on to the
+  next implementation; when none is left the Run fails.
+- A ``loop`` node answers ``route: retry`` until it has been entered
+  ``maxAttempts`` times, then ``route: exhausted``.
+- A ``gate`` node persists ``gates/<node>-<n>.json`` and the process exits.
+- Edges fire on a declarative condition over the node's outputs, or on
+  ``route``; an unconditional edge always fires. A node whose outgoing edges
+  all fail to match fails the Run.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+from jsonschema import Draft202012Validator
+
+from .flow import validate_flow
+from .runrecord import Attempt, RunRecord, list_runs, now
+
+TERMINAL = {"succeeded", "failed", "cancelled", "reverted", "proven"}
+OPS = {
+    "eq": lambda a, b: a == b,
+    "ne": lambda a, b: a != b,
+    "lt": lambda a, b: a < b,
+    "lte": lambda a, b: a <= b,
+    "gt": lambda a, b: a > b,
+    "gte": lambda a, b: a >= b,
+    "in": lambda a, b: a in b,
+}
+
+
+class LeaseHeld(Exception):
+    pass
+
+
+# -- lease ---------------------------------------------------------------------
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def lease_is_stale(path: Path, ttl: float = 60.0, clock: Callable[[], float] = time.time) -> bool:
+    try:
+        data = json.loads(Path(path).read_text("utf-8"))
+        return clock() - float(data["heartbeat"]) >= ttl or not _pid_alive(int(data["pid"]))
+    except FileNotFoundError:
+        return True
+    except (ValueError, KeyError, TypeError):
+        return True  # unreadable lock: nobody can be relying on it
+
+
+class Lease:
+    """``run.lock`` with pid + heartbeat; stale after ``ttl`` seconds or when the pid is dead."""
+
+    def __init__(self, path: Path, ttl: float = 60.0, clock: Callable[[], float] = time.time):
+        self.path, self.ttl, self.clock = Path(path), ttl, clock
+        self.token = f"{os.getpid()}-{id(self)}"
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def _write(self) -> None:
+        tmp = self.path.with_name(self.path.name + f".{self.token}.tmp")
+        tmp.write_text(json.dumps({"pid": os.getpid(), "token": self.token, "heartbeat": self.clock()}))
+        os.replace(tmp, self.path)
+
+    def _owned(self) -> bool:
+        try:
+            return json.loads(self.path.read_text("utf-8")).get("token") == self.token
+        except (FileNotFoundError, ValueError):
+            return False
+
+    def acquire(self) -> None:
+        if self.path.exists() and not lease_is_stale(self.path, self.ttl, self.clock):
+            raise LeaseHeld(str(self.path))
+        self._write()
+
+    def renew(self) -> None:
+        if self._owned():
+            self._write()
+
+    def start_heartbeat(self) -> None:
+        def beat():
+            while not self._stop.wait(self.ttl / 4):
+                self.renew()
+
+        self._thread = threading.Thread(target=beat, daemon=True)
+        self._thread.start()
+
+    def release(self) -> None:
+        self._stop.set()
+        if self._thread:
+            self._thread.join(timeout=1)
+        if self._owned():
+            self.path.unlink(missing_ok=True)
+
+
+def recover(root: Path, ttl: float = 60.0) -> list[str]:
+    """Re-queue Runs that were running when their engine died (stale or missing lease)."""
+    recovered = []
+    for d in list_runs(root):
+        rec = RunRecord.load(d)
+        if rec.run["status"] in {"running", "retrying"} and lease_is_stale(d / "run.lock", ttl):
+            rec.mark_all_interrupted()
+            rec.reconcile()
+            rec.set_status("queued", recovered=True)
+            (d / "run.lock").unlink(missing_ok=True)
+            recovered.append(f"{rec.run['ticket']}/{rec.run['runId']}")
+    return recovered
+
+
+# -- replay --------------------------------------------------------------------
+
+
+@dataclass
+class State:
+    pending: list[str] = field(default_factory=list)
+    succeeded: dict[str, int] = field(default_factory=dict)
+    failed_in_activation: dict[str, int] = field(default_factory=dict)
+    outputs: dict[str, dict] = field(default_factory=dict)  # latest outputs per node
+    blackboard: dict[str, Any] = field(default_factory=dict)  # latest value per port name
+    error: str | None = None
+
+
+def edge_fires(edge: dict, outputs: dict) -> bool:
+    cond = edge.get("when")
+    if cond is None:
+        return True
+    if "route" in cond:
+        return outputs.get("route") == cond["route"]
+    key, op = cond["output"], cond["op"]
+    if op == "exists":
+        return key in outputs
+    if key not in outputs:
+        return False
+    try:
+        return OPS[op](outputs[key], cond.get("value"))
+    except TypeError:
+        return False
+
+
+def replay(flow: dict, rec: RunRecord) -> State:
+    order = [n["id"] for n in flow["nodes"]]
+    incoming = {e["to"] for e in flow["edges"]}
+    out_edges: dict[str, list[dict]] = {n: [] for n in order}
+    for e in flow["edges"]:
+        out_edges[e["from"]].append(e)
+
+    done = []
+    for nid in order:
+        done += [a for a in rec.attempts(nid) if a["status"] == "succeeded"]
+    done.sort(key=lambda a: (a["finishedAt"], order.index(a["node"]), a["number"]))
+
+    st = State()
+    pending = {n for n in order if n not in incoming}
+    for a in done:
+        n = a["node"]
+        outputs = rec.read_outputs(n, a["number"]) or {}
+        st.succeeded[n] = st.succeeded.get(n, 0) + 1
+        st.outputs[n] = outputs
+        st.blackboard.update(outputs)
+        pending.discard(n)
+        edges = out_edges[n]
+        if not edges:
+            continue
+        fired = [e["to"] for e in edges if edge_fires(e, outputs)]
+        if not fired:
+            st.error = f"node {n!r} finished but no edge matches its outputs"
+            continue
+        pending.update(fired)
+    st.pending = [n for n in order if n in pending]
+    for n in st.pending:
+        act = st.succeeded.get(n, 0) + 1
+        st.failed_in_activation[n] = sum(
+            1 for a in rec.attempts(n) if a["status"] == "failed" and a.get("activation") == act
+        )
+    return st
+
+
+# -- script execution ----------------------------------------------------------
+
+
+class ImplError(Exception):
+    pass
+
+
+def run_script(impl: dict, inputs: dict, cwd: Path, log: Path | None = None) -> dict:
+    timeout = impl.get("timeoutSeconds", 600)
+    try:
+        proc = subprocess.run(
+            impl["command"], input=json.dumps({"inputs": inputs}), capture_output=True, text=True,
+            cwd=cwd, timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        raise ImplError(f"script timed out after {timeout}s") from None
+    except OSError as e:
+        raise ImplError(f"cannot start script: {e}") from None
+    if log is not None:
+        log.write_text(proc.stderr[-20000:])
+    if proc.returncode != 0:
+        raise ImplError(f"script exit code {proc.returncode}: {proc.stderr.strip()[-300:]}")
+    try:
+        out = json.loads(proc.stdout)
+    except ValueError:
+        raise ImplError("script stdout is not a JSON object (contract mismatch)") from None
+    if not isinstance(out, dict):
+        raise ImplError("script stdout is not a JSON object (contract mismatch)")
+    return out
+
+
+def check_outputs(node: dict, outputs: dict) -> str | None:
+    for port, schema in node.get("outputs", {}).items():
+        if port not in outputs:
+            return f"contract mismatch: missing output port {port!r}"
+        errs = list(Draft202012Validator(schema).iter_errors(outputs[port]))
+        if errs:
+            return f"contract mismatch: output {port!r}: {errs[0].message}"
+    return None
+
+
+# -- gates ---------------------------------------------------------------------
+
+
+def _gate_path(rec: RunRecord, gate_id: str) -> Path:
+    return rec.dir / "gates" / f"{gate_id}.json"
+
+
+def answer_gate(rec: RunRecord, gate_id: str, outputs: dict) -> None:
+    path = _gate_path(rec, gate_id)
+    gate = json.loads(path.read_text("utf-8"))
+    node = next(n for n in rec.flow()["nodes"] if n["id"] == gate["node"])
+    problem = check_outputs(node, outputs)
+    if problem:
+        raise ValueError(problem.replace("contract mismatch", "invalid answer"))
+    gate.update({"status": "answered", "answer": outputs, "answeredAt": now()})
+    rec.fs.atomic_write(path, (json.dumps(gate, indent=2, sort_keys=True) + "\n").encode())
+    rec._append_event("gate.answered", {"gate": gate_id})
+    if rec.run["status"] == "waiting_gate":
+        rec.set_status("queued")
+
+
+# -- engine --------------------------------------------------------------------
+
+
+class Engine:
+    def __init__(self, agent, *, can_start: Callable[[dict, dict], str | None] | None = None,
+                 before_execute: Callable[[str, dict], None] | None = None,
+                 lease_ttl: float = 60.0):
+        self.agent = agent
+        self.can_start = can_start
+        self.before_execute = before_execute
+        self.lease_ttl = lease_ttl
+
+    def run(self, rec: RunRecord) -> str:
+        """Drive the Run until it finishes, fails, waits for a Gate or pauses. Returns its status."""
+        lease = Lease(rec.dir / "run.lock", ttl=self.lease_ttl)
+        lease.acquire()
+        lease.start_heartbeat()
+        try:
+            return self._drive(rec)
+        finally:
+            lease.release()
+
+    def _drive(self, rec: RunRecord) -> str:
+        if rec.run["status"] in TERMINAL:
+            return rec.run["status"]
+        flow = rec.flow()
+        checked = validate_flow(flow)
+        if not checked.ok:
+            return self._fail(rec, "invalid flow: " + "; ".join(str(e) for e in checked.errors))
+        nodes = {n["id"]: n for n in flow["nodes"]}
+        rec.mark_all_interrupted()  # we hold the lease, so any "running" attempt is dead
+        rec.reconcile()
+        rec.set_status("running", reason=None, resumeAt=None)
+        while True:
+            st = replay(flow, rec)
+            if st.error:
+                return self._fail(rec, st.error)
+            if not st.pending:
+                rec.set_status("succeeded")
+                return "succeeded"
+            outcome = self._step(rec, flow, nodes[st.pending[0]], st)
+            if outcome:
+                return outcome
+
+    def _fail(self, rec: RunRecord, reason: str) -> str:
+        rec.set_status("failed", reason=reason)
+        return "failed"
+
+    def _inputs(self, rec: RunRecord, flow: dict, node: dict, st: State) -> dict:
+        bound = {}
+        for e in flow["edges"]:
+            if e["to"] == node["id"]:
+                for b in e.get("bind", []):
+                    if b["output"] in st.outputs.get(e["from"], {}):
+                        bound[b["input"]] = st.outputs[e["from"]][b["output"]]
+        values = {}
+        for port in node.get("inputs", {}):
+            if port in bound:
+                values[port] = bound[port]
+            elif port in st.blackboard:
+                values[port] = st.blackboard[port]
+            elif port in rec.run.get("inputs", {}):
+                values[port] = rec.run["inputs"][port]
+        return values
+
+    def _step(self, rec: RunRecord, flow: dict, node: dict, st: State) -> str | None:
+        nid, kind = node["id"], node["kind"]
+        activation = st.succeeded.get(nid, 0) + 1
+
+        if kind == "loop":
+            count = st.succeeded.get(nid, 0)
+            route = "retry" if count < node["maxAttempts"] else "exhausted"
+            att = rec.start_attempt(nid, implementation="builtin", activation=activation)
+            rec.finish_attempt(att, "succeeded", outputs={"route": route, "entered": count + 1})
+            return None
+
+        if kind == "gate":
+            return self._gate(rec, node, activation)
+
+        inputs = self._inputs(rec, flow, node, st)
+        missing = [p for p in node.get("inputs", {}) if p not in inputs]
+        if missing:
+            return self._fail(rec, f"node {nid!r} is missing input {missing[0]!r}")
+        for port, schema in node.get("inputs", {}).items():
+            errs = list(Draft202012Validator(schema).iter_errors(inputs[port]))
+            if errs:
+                return self._fail(rec, f"node {nid!r} input {port!r} invalid: {errs[0].message}")
+
+        impls = node["implementations"]
+        idx = st.failed_in_activation.get(nid, 0)
+        if idx >= len(impls):
+            return self._fail(rec, f"node {nid!r}: all {len(impls)} implementations failed")
+        impl = impls[idx]
+
+        if impl["type"] == "agent" and self.can_start:
+            resume_at = self.can_start(node, impl)
+            if resume_at:
+                rec.set_status("paused_limit", resumeAt=resume_at)
+                return "paused_limit"
+
+        info: dict[str, Any] = {"activation": activation, "implIndex": idx}
+        if impl.get("model"):
+            info["model"] = impl["model"]
+        att = rec.start_attempt(nid, implementation=impl["type"], **info)
+        if self.before_execute:
+            self.before_execute(nid, impl)
+        cost, session = None, None
+        try:
+            if impl["type"] == "script":
+                cwd = Path(rec.run["workspace"]) if rec.run.get("workspace") else rec.dir
+                outputs = run_script(impl, inputs, cwd, att.dir / "stderr.log")
+            else:
+                res = self.agent.run(node, impl, inputs, att)
+                outputs, cost, session = res.outputs, res.cost_usd, res.session_id
+            problem = check_outputs(node, outputs)
+            if problem:
+                raise ImplError(problem)
+        except Exception as e:  # a failing implementation; BaseException (a kill) propagates
+            extra = {"cost_usd": cost} if cost is not None else {}
+            rec.finish_attempt(att, "failed", error=str(e), **extra)
+            return None
+        extra = {}
+        if cost is not None:
+            extra["cost_usd"] = cost
+        if session:
+            extra["session_id"] = session
+        rec.finish_attempt(att, "succeeded", outputs=outputs, **extra)
+        return None
+
+    def _gate(self, rec: RunRecord, node: dict, activation: int) -> str | None:
+        nid = node["id"]
+        gid = f"{nid}-{activation}"
+        path = _gate_path(rec, gid)
+        if not path.exists():
+            rec.fs.mkdir(path.parent)
+            doc = {"id": gid, "node": nid, "activation": activation, "status": "open",
+                   "question": node.get("settings", {}).get("question", ""),
+                   "outputs": node.get("outputs", {}), "createdAt": now()}
+            rec.fs.atomic_write(path, (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode())
+        gate = json.loads(path.read_text("utf-8"))
+        if gate["status"] == "answered":
+            att = rec.start_attempt(nid, implementation="gate", activation=activation, gate=gid)
+            rec.finish_attempt(att, "succeeded", outputs=gate["answer"])
+            return None
+        rec.set_status("waiting_gate", gate=gid)
+        return "waiting_gate"
