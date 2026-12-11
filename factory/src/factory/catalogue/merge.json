@@ -1,0 +1,23 @@
+{
+  "kind": "script",
+  "title": "Merge",
+  "inputs": {
+    "prNumber": {
+      "type": "integer"
+    },
+    "headSha": {
+      "type": "string"
+    }
+  },
+  "outputs": {
+    "merged": {
+      "type": "boolean"
+    }
+  },
+  "implementations": [
+    {
+      "type": "builtin",
+      "name": "merge"
+    }
+  ]
+}

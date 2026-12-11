@@ -1,0 +1,28 @@
+{
+  "kind": "agent",
+  "title": "Grill the ticket",
+  "inputs": {
+    "ticket": {
+      "type": "object"
+    }
+  },
+  "outputs": {
+    "spec": {
+      "type": "string"
+    },
+    "acceptanceCriteria": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "implementations": [
+    {
+      "type": "agent",
+      "prompt": "Read the ticket. Interview the human (needs_input) until every Acceptance criterion is specific and automatically testable. Return the clarified `spec` and the list `acceptanceCriteria`, each criterion prefixed with its id (AC-1, AC-2, ...). If the ticket is already unambiguous, ask nothing.",
+      "skills": [],
+      "maxTurns": 12
+    }
+  ]
+}

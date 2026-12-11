@@ -1,0 +1,32 @@
+{
+  "kind": "script",
+  "title": "Open the pull request",
+  "inputs": {
+    "workspace": {
+      "type": "object"
+    },
+    "ticket": {
+      "type": "object"
+    },
+    "evidence": {
+      "type": "string"
+    }
+  },
+  "outputs": {
+    "prNumber": {
+      "type": "integer"
+    },
+    "prUrl": {
+      "type": "string"
+    },
+    "headSha": {
+      "type": "string"
+    }
+  },
+  "implementations": [
+    {
+      "type": "builtin",
+      "name": "open-pr"
+    }
+  ]
+}

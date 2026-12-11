@@ -1,0 +1,30 @@
+{
+  "kind": "script",
+  "title": "Acceptance tests untouched",
+  "quality": "trivial",
+  "inputs": {
+    "workspace": {
+      "type": "object"
+    },
+    "redSha": {
+      "type": "string"
+    }
+  },
+  "outputs": {
+    "verdict": {
+      "enum": [
+        "pass",
+        "fail"
+      ]
+    },
+    "reason": {
+      "type": "string"
+    }
+  },
+  "implementations": [
+    {
+      "type": "builtin",
+      "name": "test-guard"
+    }
+  ]
+}

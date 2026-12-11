@@ -164,3 +164,10 @@ def test_errors_are_readable_strings():
 def test_non_object_input():
     r = validate_flow([])
     assert not r.ok
+
+
+def test_builtin_implementation_is_valid():
+    n = {"id": "a", "kind": "script", "implementations": [{"type": "builtin", "name": "run-tests", "params": {"x": 1}}]}
+    assert validate_flow(flow([n])).ok
+    bad = {"id": "a", "kind": "script", "implementations": [{"type": "builtin"}]}
+    assert not validate_flow(flow([bad])).ok

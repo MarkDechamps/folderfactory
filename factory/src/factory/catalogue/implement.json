@@ -1,0 +1,35 @@
+{
+  "kind": "agent",
+  "title": "Implement",
+  "inputs": {
+    "plan": {
+      "type": "string"
+    },
+    "workspace": {
+      "type": "object"
+    },
+    "acceptanceCriteria": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "reason": {
+      "type": "string",
+      "x-optional": true
+    }
+  },
+  "outputs": {
+    "summary": {
+      "type": "string"
+    }
+  },
+  "implementations": [
+    {
+      "type": "agent",
+      "prompt": "Make the failing acceptance tests pass with the smallest clean change. Never edit, delete, skip or weaken the acceptance tests. If `reason` is given, the previous attempt failed for that reason: fix it. Commit your work.",
+      "maxTurns": 60,
+      "maxBudgetUsd": 5
+    }
+  ]
+}

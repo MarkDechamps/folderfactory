@@ -1,0 +1,35 @@
+{
+  "kind": "agent",
+  "title": "Write the failing tests",
+  "inputs": {
+    "plan": {
+      "type": "string"
+    },
+    "acceptanceCriteria": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "workspace": {
+      "type": "object"
+    },
+    "reason": {
+      "type": "string",
+      "x-optional": true
+    }
+  },
+  "outputs": {
+    "summary": {
+      "type": "string"
+    }
+  },
+  "implementations": [
+    {
+      "type": "agent",
+      "prompt": "Write automated tests only, no production code. Every Acceptance criterion gets at least one test tagged with its id (AC-n) so it shows up in the JUnit results. The tests must fail on assertions today. Commit them in a single commit.",
+      "maxTurns": 30,
+      "maxBudgetUsd": 3
+    }
+  ]
+}

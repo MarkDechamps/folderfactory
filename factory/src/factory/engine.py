@@ -290,10 +290,11 @@ def _open_input_gate(rec: RunRecord, nid: str, activation: int) -> str | None:
 
 
 class Engine:
-    def __init__(self, agent, *, can_start: Callable[[dict, dict], str | None] | None = None,
+    def __init__(self, agent, *, builtins=None, can_start: Callable[[dict, dict], str | None] | None = None,
                  before_execute: Callable[[str, dict], None] | None = None,
                  lease_ttl: float = 60.0):
         self.agent = agent
+        self.builtins = builtins
         self.can_start = can_start
         self.before_execute = before_execute
         self.lease_ttl = lease_ttl
@@ -366,10 +367,13 @@ class Engine:
             return self._gate(rec, node, activation)
 
         inputs = self._inputs(rec, flow, node, st)
-        missing = [p for p in node.get("inputs", {}) if p not in inputs]
+        optional = {p for p, sch in node.get("inputs", {}).items() if isinstance(sch, dict) and sch.get("x-optional")}
+        missing = [p for p in node.get("inputs", {}) if p not in inputs and p not in optional]
         if missing:
             return self._fail(rec, f"node {nid!r} is missing input {missing[0]!r}")
         for port, schema in node.get("inputs", {}).items():
+            if port not in inputs:
+                continue
             errs = list(Draft202012Validator(schema).iter_errors(inputs[port]))
             if errs:
                 return self._fail(rec, f"node {nid!r} input {port!r} invalid: {errs[0].message}")
@@ -399,7 +403,11 @@ class Engine:
             self.before_execute(nid, impl)
         cost, session = None, None
         try:
-            if impl["type"] == "script":
+            if impl["type"] == "builtin":
+                if self.builtins is None:
+                    raise ImplError("this engine has no built-ins configured")
+                outputs = self.builtins.run(impl["name"], rec, att, inputs, impl.get("params", {}))
+            elif impl["type"] == "script":
                 cwd = Path(rec.run["workspace"]) if rec.run.get("workspace") else rec.dir
                 outputs = run_script(impl, inputs, cwd, att.dir / "stderr.log")
             else:

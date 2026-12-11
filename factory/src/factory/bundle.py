@@ -53,8 +53,16 @@ def check_bundle(root: Path) -> ValidationResult:
     flow = _load(root / manifest["flow"], result, "flow")
     if flow is None:
         return result
+    from .catalogue import CatalogueError, expand_flow
+
+    try:
+        expanded = expand_flow(flow) if isinstance(flow, dict) and isinstance(flow.get("nodes"), list) else flow
+    except CatalogueError as e:
+        result.errors.append(Problem("unknown-catalogue-node", "flow", str(e)))
+        return result
     result.errors.extend(Problem(p.code, f"flow.{p.path}".rstrip("."), p.message)
-                         for p in validate_flow(flow).errors)
+                         for p in validate_flow(expanded).errors)
+    flow = expanded
 
     want = manifest.get("flowSchemaVersion")
     if want is not None and isinstance(flow, dict) and flow.get("schemaVersion") != want:
@@ -87,3 +95,33 @@ def check_bundle(root: Path) -> ValidationResult:
         if not (root / rel).exists():
             result.errors.append(Problem("missing-file", "manifest", f"{rel} is listed but missing from the bundle"))
     return result
+
+
+def _substitute(value: Any, params: dict[str, str]) -> Any:
+    if isinstance(value, str):
+        def sub(m):
+            return params[m.group(1)] if m.group(1) in params else m.group(0)
+        return _PARAM.sub(sub, value)
+    if isinstance(value, dict):
+        return {k: _substitute(v, params) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_substitute(v, params) for v in value]
+    return value
+
+
+def instantiate_bundle(root: Path, values: dict[str, str] | None = None) -> dict:
+    """Load a bundle's flow, expand catalogue nodes, fill parameters (defaults from the manifest)."""
+    from .catalogue import expand_flow
+
+    root = Path(root)
+    manifest = json.loads((root / "manifest.json").read_text("utf-8"))
+    params = {}
+    for p in manifest.get("parameters", []):
+        if values and p["name"] in values:
+            params[p["name"]] = values[p["name"]]
+        elif "default" in p:
+            params[p["name"]] = p["default"]
+        elif p.get("required"):
+            raise ValueError(f"bundle parameter {p['name']!r} is required")
+    flow = json.loads((root / manifest["flow"]).read_text("utf-8"))
+    return _substitute(expand_flow(flow), params)

@@ -1,0 +1,210 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from factory.builtins import Builtins, Services, UnsafeLocalRunner
+from factory.github import GitHub
+from factory.runrecord import Fs, RunRecord
+from factory.workspace import WorkspaceService
+
+from fake_github import FakeGitHub
+from helpers import flow, node
+from toy import IMPLEMENTATION, PYTEST_CMD, TEST_GREEN_AFTER, commit_all, git, make_remote
+
+PROJECT = lambda remote: {"repos": {"toy": {"url": str(remote), "role": "change"}}, "testCommand": PYTEST_CMD,
+                          "junitGlob": "junit.xml", "baseBranch": "main"}
+TICKET = {"id": "gh-12", "number": 12, "title": "Add numbers"}
+
+
+@pytest.fixture
+def env(tmp_path):
+    remote = make_remote(tmp_path)
+    fake = FakeGitHub()
+    fake.add_issue(12, "Add numbers", labels=["factory:ready"])
+    gh = GitHub("o/r", "tok", api=fake.url, backoff=0.0)
+    sleeps = []
+    services = Services(workspaces=WorkspaceService(tmp_path / "data"), runner=UnsafeLocalRunner(), github=gh, token="tok",
+                        sleep=sleeps.append, poll_interval=1, max_polls=3)
+    rec = RunRecord.create(tmp_path / "runs", ticket="gh-12", run_id="r1", flow=flow([node("a", impls=[])], []), fs=Fs(fsync=False),
+                           inputs={"ticket": TICKET, "project": PROJECT(remote)})
+    b = Builtins(services)
+
+    def call(name, inputs=None, params=None):
+        att = rec.start_attempt("n", implementation="builtin")
+        out = b.run(name, rec, att, inputs or {}, params or {})
+        rec.finish_attempt(att, "succeeded", outputs=out)
+        return out
+
+    yield call, rec, remote, fake, sleeps, services
+    fake.stop()
+
+
+def setup(call, rec):
+    out = call("setup-workspace", {"ticket": TICKET, "project": rec.run["inputs"]["project"]})
+    return out["workspace"]
+
+
+def test_setup_workspace_creates_branch_and_records_it_on_the_run(env):
+    call, rec, remote, *_ = env
+    ws = setup(call, rec)
+    assert ws["branch"] == "factory/gh-12-add-numbers" and Path(ws["repo"], "calc.py").exists()
+    assert RunRecord.load(rec.dir).run["workspace"] == ws["repo"]  # the agent container will mount this
+
+
+def test_red_check_passes_only_when_ac_tests_fail_by_assertion(env):
+    call, rec, *_ = env
+    ws = setup(call, rec)
+    repo = Path(ws["repo"])
+    (repo / "test_calc.py").write_text(TEST_GREEN_AFTER)
+    commit_all(repo, "test: acceptance tests")
+    out = call("red-check", {"workspace": ws, "acceptanceCriteria": ["AC-1", "AC-2"]})
+    assert out["verdict"] == "pass" and len(out["redSha"]) == 40
+    red = json.loads((rec.dir / "artifacts" / "red.json").read_text())
+    assert {r["criterion"] for r in red["rows"]} == {"AC-1", "AC-2"}
+
+
+def test_red_check_rejects_tests_that_already_pass(env):
+    call, rec, *_ = env
+    ws = setup(call, rec)
+    repo = Path(ws["repo"])
+    (repo / "calc.py").write_text(IMPLEMENTATION)
+    (repo / "test_calc.py").write_text(TEST_GREEN_AFTER)
+    commit_all(repo, "tests that were never red")
+    out = call("red-check", {"workspace": ws, "acceptanceCriteria": ["AC-1", "AC-2"]})
+    assert out["verdict"] == "fail" and "did not fail" in out["reason"]
+
+
+def test_red_check_rejects_a_broken_test_setup(env):
+    call, rec, *_ = env
+    ws = setup(call, rec)
+    repo = Path(ws["repo"])
+    (repo / "test_calc.py").write_text("from nothing import missing\n")
+    commit_all(repo, "broken")
+    out = call("red-check", {"workspace": ws, "acceptanceCriteria": ["AC-1"]})
+    assert out["verdict"] == "fail"
+
+
+def test_red_check_requires_a_test_per_criterion(env):
+    call, rec, *_ = env
+    ws = setup(call, rec)
+    repo = Path(ws["repo"])
+    (repo / "test_calc.py").write_text(TEST_GREEN_AFTER)
+    commit_all(repo, "t")
+    out = call("red-check", {"workspace": ws, "acceptanceCriteria": ["AC-1", "AC-2", "AC-3"]})
+    assert out["verdict"] == "fail" and "AC-3" in out["reason"]
+
+
+def make_green(call, rec):
+    ws = setup(call, rec)
+    repo = Path(ws["repo"])
+    (repo / "test_calc.py").write_text(TEST_GREEN_AFTER)
+    commit_all(repo, "tests")
+    red = call("red-check", {"workspace": ws, "acceptanceCriteria": ["AC-1", "AC-2"]})
+    (repo / "calc.py").write_text(IMPLEMENTATION)
+    commit_all(repo, "implement")
+    return ws, repo, red["redSha"]
+
+
+def test_verify_runs_tests_and_writes_the_evidence_bundle(env):
+    call, rec, *_ = env
+    ws, repo, red = make_green(call, rec)
+    out = call("run-tests", {"workspace": ws, "acceptanceCriteria": ["AC-1", "AC-2"], "ticket": TICKET})
+    assert out["verdict"] == "pass" and out["report"]["failed"] == 0
+    bundle = Path(out["evidence"])
+    assert json.loads((bundle / "manifest.json").read_text())["ok"] is True
+    assert (bundle / "comment.md").exists()
+
+
+def test_verify_fails_on_a_failing_test_and_on_missing_coverage(env):
+    call, rec, *_ = env
+    ws = setup(call, rec)
+    repo = Path(ws["repo"])
+    (repo / "test_calc.py").write_text(TEST_GREEN_AFTER)
+    commit_all(repo, "tests")  # implementation still the stub
+    out = call("run-tests", {"workspace": ws, "acceptanceCriteria": ["AC-1", "AC-2"], "ticket": TICKET})
+    assert out["verdict"] == "fail" and out["report"]["failed"] == 2
+    (repo / "calc.py").write_text(IMPLEMENTATION)
+    commit_all(repo, "impl")
+    out = call("run-tests", {"workspace": ws, "acceptanceCriteria": ["AC-1", "AC-2", "AC-9"], "ticket": TICKET})
+    assert out["verdict"] == "fail" and "AC-9" in out["reason"]
+
+
+def test_guard_blocks_edits_to_acceptance_tests(env):
+    call, rec, *_ = env
+    ws, repo, red = make_green(call, rec)
+    assert call("test-guard", {"workspace": ws, "redSha": red})["verdict"] == "pass"
+    (repo / "test_calc.py").write_text(TEST_GREEN_AFTER.replace("== 5", "== 5 or True"))
+    commit_all(repo, "weaken test")
+    out = call("test-guard", {"workspace": ws, "redSha": red})
+    assert out["verdict"] == "fail" and "test_calc.py" in out["reason"]
+
+
+def test_guard_blocks_skipping_and_deleting_tests(env):
+    call, rec, *_ = env
+    ws, repo, red = make_green(call, rec)
+    (repo / "test_calc.py").unlink()
+    commit_all(repo, "delete")
+    assert call("test-guard", {"workspace": ws, "redSha": red})["verdict"] == "fail"
+
+
+def test_open_pr_pushes_opens_and_publishes_evidence(env):
+    call, rec, remote, fake, *_ = env
+    ws, repo, red = make_green(call, rec)
+    ver = call("run-tests", {"workspace": ws, "acceptanceCriteria": ["AC-1", "AC-2"], "ticket": TICKET})
+    out = call("open-pr", {"workspace": ws, "ticket": TICKET, "evidence": ver["evidence"]}, {"base": "main"})
+    assert out["prNumber"] == 1 and out["prUrl"].endswith("/1") and len(out["headSha"]) > 0
+    assert ws["branch"] in git(remote, "branch", "--list")
+    comment = fake.issues[12]["comments"][0]["body"]
+    assert "✅ pass" in comment and "factory:evidence run=r1" in comment
+    again = call("open-pr", {"workspace": ws, "ticket": TICKET, "evidence": ver["evidence"]}, {"base": "main"})
+    assert again["prNumber"] == 1 and len(fake.prs) == 1 and len(fake.issues[12]["comments"]) == 1
+
+
+def test_follow_up_waits_for_checks_then_reports_ready(env):
+    call, rec, remote, fake, sleeps, _ = env
+    pr = fake.prs  # open one directly
+    ws, repo, red = make_green(call, rec)
+    ver = call("run-tests", {"workspace": ws, "acceptanceCriteria": ["AC-1", "AC-2"], "ticket": TICKET})
+    opened = call("open-pr", {"workspace": ws, "ticket": TICKET, "evidence": ver["evidence"]}, {"base": "main"})
+    sha = fake.prs[1]["head"]["sha"]
+    fake.checks[sha] = [{"name": "build", "status": "in_progress", "conclusion": None}]
+    import threading
+    def finish(_seconds):
+        sleeps.append(_seconds)
+        fake.checks[sha][0].update(status="completed", conclusion="success")
+    call_services = env[5]
+    call_services.sleep = finish
+    out = call("follow-up", {"prNumber": 1})
+    assert out["state"] == "ready" and sleeps == [1]
+
+
+def test_follow_up_reports_failures_and_timeouts(env):
+    call, rec, remote, fake, sleeps, services = env
+    ws, repo, red = make_green(call, rec)
+    ver = call("run-tests", {"workspace": ws, "acceptanceCriteria": ["AC-1", "AC-2"], "ticket": TICKET})
+    call("open-pr", {"workspace": ws, "ticket": TICKET, "evidence": ver["evidence"]}, {"base": "main"})
+    sha = fake.prs[1]["head"]["sha"]
+    fake.checks[sha] = [{"name": "lint", "status": "completed", "conclusion": "failure"}]
+    out = call("follow-up", {"prNumber": 1})
+    assert out["state"] == "needs-human" and out["failed"] == ["lint"]
+    fake.checks[sha] = [{"name": "slow", "status": "in_progress", "conclusion": None}]
+    out = call("follow-up", {"prNumber": 1})
+    assert out["state"] == "needs-human" and "timed out" in out["reason"] and len(sleeps) == 2
+
+
+def test_merge_uses_the_approved_head(env):
+    call, rec, remote, fake, *_ = env
+    ws, repo, red = make_green(call, rec)
+    ver = call("run-tests", {"workspace": ws, "acceptanceCriteria": ["AC-1", "AC-2"], "ticket": TICKET})
+    opened = call("open-pr", {"workspace": ws, "ticket": TICKET, "evidence": ver["evidence"]}, {"base": "main"})
+    out = call("merge", {"prNumber": 1, "headSha": opened["headSha"]})
+    assert out["merged"] is True and fake.prs[1]["merged"] is True
+    with pytest.raises(Exception, match="head moved"):
+        call("merge", {"prNumber": 1, "headSha": "stale"})
+
+
+def test_unknown_builtin_is_a_clear_error(env):
+    call, *_ = env
+    with pytest.raises(KeyError, match="no-such"):
+        call("no-such-builtin")

@@ -104,3 +104,13 @@ def test_preflight_reports_missing_access(gh):
     assert ok == {"read": True, "comment": None}  # comment right unverified until first write
     bad = GitHub("o/r", token="t", api=fake.url, retries=0, backoff=0.0).preflight(999)
     assert bad["read"] is False and bad["comment"] is None
+
+
+def test_merge_is_pinned_to_the_approved_head(gh):
+    client, fake = gh
+    pr = client.open_pr(head="b", base="main", title="T", body="B")
+    with pytest.raises(GitHubError, match="head moved"):
+        client.merge_pr(pr["number"], "stale-sha")
+    assert fake.prs[pr["number"]].get("merged") is not True
+    assert client.merge_pr(pr["number"], pr["head"]["sha"]) is True
+    assert fake.prs[pr["number"]]["merged"] is True

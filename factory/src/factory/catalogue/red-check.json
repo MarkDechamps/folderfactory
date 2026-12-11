@@ -1,0 +1,36 @@
+{
+  "kind": "script",
+  "title": "Red check",
+  "quality": "trivial",
+  "inputs": {
+    "workspace": {
+      "type": "object"
+    },
+    "acceptanceCriteria": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "outputs": {
+    "verdict": {
+      "enum": [
+        "pass",
+        "fail"
+      ]
+    },
+    "reason": {
+      "type": "string"
+    },
+    "redSha": {
+      "type": "string"
+    }
+  },
+  "implementations": [
+    {
+      "type": "builtin",
+      "name": "red-check"
+    }
+  ]
+}

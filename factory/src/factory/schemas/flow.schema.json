@@ -65,6 +65,16 @@
         },
         {
           "type": "object",
+          "required": ["type", "name"],
+          "additionalProperties": false,
+          "properties": {
+            "type": {"const": "builtin"},
+            "name": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"},
+            "params": {"type": "object"}
+          }
+        },
+        {
+          "type": "object",
           "required": ["type", "prompt"],
           "additionalProperties": false,
           "properties": {

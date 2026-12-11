@@ -1,15 +1,12 @@
 {
   "schemaVersion": 1,
-  "name": "spring-boot-ticket-flow",
-  "bundleVersion": "0.1.0",
-  "description": "Hand-written demo Flow for a Java/Spring Boot repo: grill, plan, TDD implement, review, PR, follow-up.",
+  "name": "ticket-to-proven-pr",
+  "bundleVersion": "0.2.0",
+  "description": "Ticket in, reviewed and test-proven PR out: grill, plan Gate, red tests first, implement, verify, guard, review, PR, follow-up, merge Gate, retro queue. Project specifics (repos, test command) live in the Project's project.json, not here.",
   "flow": "flow.json",
   "flowSchemaVersion": 1,
   "parameters": [
-    {"name": "test_command", "description": "Command that runs the full test suite", "default": "mvn -B verify"},
-    {"name": "review_model", "description": "Model used by Review nodes (different from the implementer)", "default": "claude-opus-5-5"}
+    {"name": "review_model", "description": "Model for the Review node (different from the implementer)", "default": "claude-opus-5-5"}
   ],
-  "secrets": ["github_token"],
-  "scripts": ["scripts/run_tests.py", "scripts/open_pr.py", "scripts/poll_pr.py"],
   "skills": ["skills/grill.md", "skills/tdd.md", "skills/review.md"]
 }

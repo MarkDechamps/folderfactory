@@ -106,6 +106,16 @@ class GitHub:
     def get_pr(self, number: int) -> dict:
         return self._call("GET", f"pulls/{number}")
 
+    def merge_pr(self, number: int, sha: str, method: str = "squash") -> bool:
+        """Merge only if the head is still ``sha`` (the approval is pinned to what the human saw)."""
+        try:
+            self._call("PUT", f"pulls/{number}/merge", {"sha": sha, "merge_method": method})
+        except GitHubError as e:
+            if e.status == 409:
+                raise GitHubError(409, "head moved since approval; merge refused", "PUT", f"pulls/{number}/merge") from None
+            raise
+        return True
+
     def checks(self, pr_number: int) -> dict:
         pr = self.get_pr(pr_number)
         runs = self._call("GET", f"commits/{pr['head']['sha']}/check-runs")["check_runs"]

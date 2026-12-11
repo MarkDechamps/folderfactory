@@ -121,6 +121,13 @@ class FakeGitHub:
         if m2 and method == "PATCH":
             self.prs[int(m2.group(1))].update(body)
             return 200, self.prs[int(m2.group(1))]
+        m2 = re.fullmatch(r"pulls/(\d+)/merge", rest)
+        if m2 and method == "PUT":
+            pr = self.prs[int(m2.group(1))]
+            if body.get("sha") != pr["head"]["sha"]:
+                return 409, {"message": "Head branch was modified"}
+            pr.update(merged=True, state="closed")
+            return 200, {"merged": True}
         m2 = re.fullmatch(r"commits/([^/]+)/check-runs", rest)
         if m2 and method == "GET":
             runs = self.checks.get(m2.group(1), [])

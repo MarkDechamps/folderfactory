@@ -1,0 +1,30 @@
+{
+  "kind": "script",
+  "title": "Follow the PR",
+  "quality": "trivial",
+  "inputs": {
+    "prNumber": {
+      "type": "integer"
+    }
+  },
+  "outputs": {
+    "state": {
+      "enum": [
+        "ready",
+        "needs-human"
+      ]
+    },
+    "failed": {
+      "type": "array"
+    },
+    "reason": {
+      "type": "string"
+    }
+  },
+  "implementations": [
+    {
+      "type": "builtin",
+      "name": "follow-up"
+    }
+  ]
+}

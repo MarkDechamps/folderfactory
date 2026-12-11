@@ -1,0 +1,42 @@
+{
+  "kind": "script",
+  "title": "Run the tests",
+  "quality": "trivial",
+  "inputs": {
+    "workspace": {
+      "type": "object"
+    },
+    "acceptanceCriteria": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "ticket": {
+      "type": "object"
+    }
+  },
+  "outputs": {
+    "verdict": {
+      "enum": [
+        "pass",
+        "fail"
+      ]
+    },
+    "reason": {
+      "type": "string"
+    },
+    "report": {
+      "type": "object"
+    },
+    "evidence": {
+      "type": "string"
+    }
+  },
+  "implementations": [
+    {
+      "type": "builtin",
+      "name": "run-tests"
+    }
+  ]
+}

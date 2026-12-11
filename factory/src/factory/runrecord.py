@@ -216,6 +216,11 @@ class RunRecord:
         self.run["updatedAt"] = now()
         self.fs.atomic_write(self.dir / "run.json", _json_bytes(self.run))
 
+    def update_run(self, **fields: Any) -> None:
+        """Atomically set extra fields on run.json (e.g. the workspace a setup node created)."""
+        self.run.update(fields)
+        self._save_run()
+
     def set_status(self, status: str, **extra: Any) -> None:
         if status not in RUN_STATES:
             raise ValueError(f"unknown run status {status!r}")

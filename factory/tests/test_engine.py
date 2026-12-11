@@ -379,3 +379,29 @@ def test_usage_limited_pauses_without_burning_a_retry(tmp_path):
     assert att["status"] == "interrupted" and att["sessionId"] == "s9" and att["reason"] == "usage_limit"
     assert Engine(agent).run(rec) == "succeeded"
     assert [(x["status"], x["implIndex"]) for x in RunRecord.load(rec.dir).attempts("a")] == [("interrupted", 0), ("succeeded", 0)]
+
+
+def test_builtin_implementation_runs_through_the_engine(tmp_path):
+    class B:
+        def run(self, name, rec, attempt, inputs, params):
+            return {"echo": f"{name}:{params.get('k')}:{inputs.get('x')}"}
+
+    f = flow([node("a", impls=[emit(x="1")], outputs={"x": S}),
+              node("b", impls=[{"type": "builtin", "name": "echo-it", "params": {"k": "v"}}], inputs={"x": S}, outputs={"echo": S})],
+             [{"from": "a", "to": "b"}])
+    rec = make(tmp_path, f)
+    assert Engine(FakeAgent(), builtins=B()).run(rec) == "succeeded"
+    assert rec.read_outputs("b", 1) == {"echo": "echo-it:v:1"}
+
+
+def test_builtin_without_a_registry_fails_cleanly(tmp_path):
+    f = flow([node("a", impls=[{"type": "builtin", "name": "x"}])], [])
+    rec = make(tmp_path, f)
+    assert Engine(FakeAgent()).run(rec) == "failed"
+
+
+def test_optional_input_may_be_absent(tmp_path):
+    f = flow([node("a", impls=[ECHO_INPUTS], inputs={"hint": {"type": "string", "x-optional": True}}, outputs={"seen": {"type": "object"}})], [])
+    rec = make(tmp_path, f)
+    assert Engine(FakeAgent()).run(rec) == "succeeded"
+    assert rec.read_outputs("a", 1)["seen"] == {}

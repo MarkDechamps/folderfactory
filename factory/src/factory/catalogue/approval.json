@@ -1,0 +1,15 @@
+{
+  "kind": "gate",
+  "title": "Approval",
+  "settings": {
+    "question": "Approve?"
+  },
+  "outputs": {
+    "decision": {
+      "enum": [
+        "approve",
+        "revise"
+      ]
+    }
+  }
+}

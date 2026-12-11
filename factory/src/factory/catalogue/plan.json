@@ -1,0 +1,27 @@
+{
+  "kind": "agent",
+  "title": "Plan",
+  "inputs": {
+    "spec": {
+      "type": "string"
+    },
+    "acceptanceCriteria": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "outputs": {
+    "plan": {
+      "type": "string"
+    }
+  },
+  "implementations": [
+    {
+      "type": "agent",
+      "prompt": "Write a short test-first plan: one failing test per Acceptance criterion, then the smallest implementation steps. Name the files you expect to touch.",
+      "maxTurns": 10
+    }
+  ]
+}

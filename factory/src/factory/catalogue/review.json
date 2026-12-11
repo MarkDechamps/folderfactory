@@ -1,0 +1,31 @@
+{
+  "kind": "agent",
+  "title": "Review",
+  "inputs": {
+    "workspace": {
+      "type": "object"
+    },
+    "plan": {
+      "type": "string"
+    }
+  },
+  "outputs": {
+    "verdict": {
+      "enum": [
+        "pass",
+        "fail"
+      ]
+    },
+    "findings": {
+      "type": "array"
+    }
+  },
+  "implementations": [
+    {
+      "type": "agent",
+      "prompt": "Review the change on this branch against the plan and the project glossary. Verdict fail only for real defects (correctness, missing criteria, security); list findings with file and line.",
+      "skills": [],
+      "maxTurns": 20
+    }
+  ]
+}

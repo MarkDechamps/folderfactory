@@ -99,7 +99,9 @@ def test_demo_bundle_is_valid():
 
 
 def test_demo_flow_is_a_real_pipeline():
-    flow = json.loads((DEMO / "flow.json").read_text())
+    from factory.bundle import instantiate_bundle
+
+    flow = instantiate_bundle(DEMO)
     assert validate_flow(flow).ok
     ids = [n["id"] for n in flow["nodes"]]
     for required in ["grill", "plan", "implement", "review", "open-pr", "follow-up"]:

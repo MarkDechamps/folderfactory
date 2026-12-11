@@ -1,0 +1,149 @@
+"""The demo flow end to end on a toy repo with scripted fake agents (map ticket 25).
+
+Real engine, real built-ins, real git, real pytest/JUnit; only the agents and GitHub are fakes."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from factory.agent import AgentResult, NeedsInput
+from factory.builtins import Builtins, Services, UnsafeLocalRunner
+from factory.bundle import instantiate_bundle
+from factory.engine import Engine, answer_gate, answer_input
+from factory.github import GitHub
+from factory.runrecord import Fs, RunRecord
+from factory.workspace import WorkspaceService
+
+from fake_github import FakeGitHub
+from toy import IMPLEMENTATION, PYTEST_CMD, TEST_GREEN_AFTER, commit_all, git, make_remote
+
+DEMO = Path(__file__).parent.parent / "examples" / "demo-bundle"
+TICKET = {"id": "gh-12", "number": 12, "title": "Add numbers"}
+
+
+class ScriptedAgent:
+    """Plays every agent node of the demo flow by editing the Workspace like an agent would."""
+
+    def __init__(self, *, implement_fixes_on_retry=True, review_verdicts=("pass",)):
+        self.calls: dict[str, list] = {}
+        self.fixes = implement_fixes_on_retry
+        self.reviews = list(review_verdicts)
+
+    def run(self, node, impl, inputs, attempt):
+        nid = node["id"]
+        self.calls.setdefault(nid, []).append(inputs)
+        n = len(self.calls[nid])
+        repo = Path(inputs["workspace"]["repo"]) if "workspace" in inputs else None
+        if nid == "grill":
+            if n == 1:
+                raise NeedsInput(["Do we need subtraction too?"], session_id="g1")
+            return AgentResult({"spec": "add two numbers", "acceptanceCriteria": ["AC-1", "AC-2"]})
+        if nid == "plan":
+            return AgentResult({"plan": "1. tests for AC-1, AC-2. 2. implement add()."})
+        if nid == "test-first":
+            (repo / "test_calc.py").write_text(TEST_GREEN_AFTER)
+            commit_all(repo, "test: acceptance tests")
+            return AgentResult({"summary": "tests written"})
+        if nid == "implement":
+            good = n > 1 and self.fixes
+            (repo / "calc.py").write_text(IMPLEMENTATION if good else "def add(a, b):\n    return a - b\n")
+            commit_all(repo, f"feat: implement add (try {n})")
+            return AgentResult({"summary": f"try {n}"})
+        if nid == "review":
+            return AgentResult({"verdict": self.reviews.pop(0) if self.reviews else "pass", "findings": []})
+        raise AssertionError(f"unexpected agent node {nid}")
+
+
+@pytest.fixture
+def world(tmp_path):
+    remote = make_remote(tmp_path)
+    fake = FakeGitHub()
+    fake.add_issue(12, "Add numbers", labels=["factory:ready"])
+    gh = GitHub("o/r", "tok", api=fake.url, backoff=0.0)
+    fake.checks["abc1"] = [{"name": "build", "status": "completed", "conclusion": "success"}]
+    services = Services(workspaces=WorkspaceService(tmp_path / "data"), runner=UnsafeLocalRunner(), github=gh, token="tok",
+                        sleep=lambda s: None, poll_interval=0, max_polls=3)
+    project = {"repos": {"toy": {"url": str(remote), "role": "change"}}, "testCommand": PYTEST_CMD,
+               "junitGlob": "junit.xml", "baseBranch": "main"}
+    flow = instantiate_bundle(DEMO)
+    rec = RunRecord.create(tmp_path / "runs", ticket="gh-12", run_id="run-1", flow=flow, fs=Fs(fsync=False),
+                           inputs={"ticket": TICKET, "project": project})
+    yield rec, services, fake, remote
+    fake.stop()
+
+
+ANSWERS = {"plan-approval": {"decision": "approve"}, "merge-approval": {"decision": "merge"},
+           "escalate": {"decision": "abort"}}
+
+
+def drive(rec, agent, services, answers=ANSWERS, max_rounds=20):
+    """Run, answering every question and Gate like a patient human, until the Run stops for good."""
+    for _ in range(max_rounds):
+        rec = RunRecord.load(rec.dir, fs=Fs(fsync=False))
+        status = Engine(agent, builtins=Builtins(services)).run(rec)
+        rec = RunRecord.load(rec.dir, fs=Fs(fsync=False))
+        if status in ("succeeded", "failed"):
+            return rec
+        for p in sorted((rec.dir / "gates").glob("*.json")):
+            g = json.loads(p.read_text())
+            if g["status"] != "open":
+                continue
+            if g.get("kind") == "input":
+                answer_input(rec, g["id"], ["No, addition only."] * len(g["questions"]))
+            else:
+                answer_gate(rec, g["id"], answers[g["node"]])
+    raise AssertionError("Run did not finish")
+
+
+def names(rec):
+    out = []
+    for nd in (rec.dir / "nodes").iterdir():
+        out += [(a["finishedAt"], a["node"]) for a in rec.attempts(nd.name) if a["status"] == "succeeded"]
+    return [n for _, n in sorted(out)]
+
+
+def test_ticket_to_merged_pr_with_a_fix_loop(world):
+    rec, services, fake, remote = world
+    agent = ScriptedAgent()
+    rec = drive(rec, agent, services)
+    assert rec.run["status"] == "succeeded", (rec.run.get("reason"), names(rec))
+    seq = names(rec)
+    # the first implementation was wrong: verify failed, the loop sent the Run back, the second try passed
+    assert seq.count("implement") == 2 and seq.count("verify") == 2 and seq.count("fix-loop") == 1
+    assert seq[:5] == ["setup", "grill", "plan", "plan-approval", "test-first"]
+    assert seq[-3:] == ["merge-approval", "merge", "retro"]
+    # the failure reason reached the agent on the retry
+    assert "AC-1" in agent.calls["implement"][1]["reason"]
+    assert not agent.calls["implement"][0].get("reason")
+    # the human's answer reached the agent via --resume semantics (second grill call happened after the answer)
+    assert len(agent.calls["grill"]) == 2
+    # tracker: claimed ticket, one PR, one evidence comment showing everything proven, PR merged
+    assert fake.prs[1]["merged"] is True
+    comments = fake.issues[12]["comments"]
+    assert len(comments) == 1 and "All criteria proven" in comments[0]["body"] and "https://example/pr/1" in comments[0]["body"]
+    assert git(remote, "branch", "--list", "factory/gh-12-add-numbers")
+    # artifacts exist: red proof and the retro queue
+    assert json.loads((rec.dir / "artifacts" / "red.json").read_text())["problems"] == []
+    assert len(json.loads((rec.dir / "retro-queue.json").read_text())) == 4
+    # no agent attempt held a git or tracker credential: agents only ever see Workspace paths and text
+    assert all("token" not in json.dumps(a) for calls in agent.calls.values() for a in calls)
+
+
+def test_stuck_run_escalates_and_stops_when_the_human_aborts(world):
+    rec, services, fake, remote = world
+    agent = ScriptedAgent(implement_fixes_on_retry=False)  # implement never gets it right
+    rec = drive(rec, agent, services)
+    assert rec.run["status"] == "failed"
+    assert "no edge" in rec.run["reason"] and "escalate" in rec.run["reason"]
+    seq = names(rec)
+    assert seq.count("implement") == 4  # first try + 3 loop retries
+    assert "open-pr" not in seq and not fake.prs  # nothing was published
+
+
+def test_review_failure_loops_back_to_implement(world):
+    rec, services, fake, remote = world
+    agent = ScriptedAgent(review_verdicts=("fail", "pass"))
+    rec = drive(rec, agent, services)
+    assert rec.run["status"] == "succeeded"
+    assert names(rec).count("review") == 2

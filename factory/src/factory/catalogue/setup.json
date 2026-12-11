@@ -1,0 +1,23 @@
+{
+  "kind": "script",
+  "title": "Set up the Workspace",
+  "inputs": {
+    "ticket": {
+      "type": "object"
+    },
+    "project": {
+      "type": "object"
+    }
+  },
+  "outputs": {
+    "workspace": {
+      "type": "object"
+    }
+  },
+  "implementations": [
+    {
+      "type": "builtin",
+      "name": "setup-workspace"
+    }
+  ]
+}
