@@ -15,6 +15,32 @@ function usePoll<T>(load: () => Promise<T>, ms = 2000): [T | null, string | null
   return [data, error, refresh];
 }
 
+function Value({ v }: { v: unknown }) {
+  if (v === null || v === undefined) return <span className="muted">—</span>;
+  if (typeof v === "boolean" || typeof v === "number") return <code>{String(v)}</code>;
+  if (typeof v === "string") return v.includes("\n") || v.length > 120 ? <div className="text">{v}</div> : <span>{v}</span>;
+  if (Array.isArray(v)) {
+    if (v.length === 0) return <span className="muted">none</span>;
+    return <ul className="vlist">{v.map((x, i) => <li key={i}><Value v={x} /></li>)}</ul>;
+  }
+  const entries = Object.entries(v as Record<string, unknown>);
+  if (entries.length === 0) return <span className="muted">empty</span>;
+  return <dl className="vobj">{entries.map(([k, x]) => <div key={k}><dt>{k}</dt><dd><Value v={x} /></dd></div>)}</dl>;
+}
+
+function ReviewPack({ completed, outputs }: { completed: string[]; outputs: Record<string, Record<string, unknown>> }) {
+  return (
+    <div className="pack">
+      {completed.map((n) => (
+        <details key={n} className="step" data-testid="pack-step">
+          <summary>{n}</summary>
+          <Value v={outputs[n] ?? {}} />
+        </details>
+      ))}
+    </div>
+  );
+}
+
 function QuestionCard({ item, done }: { item: InboxItem; done: () => void }) {
   const questions = item.questions ?? [];
   const [values, setValues] = useState<string[]>(questions.map(() => ""));
@@ -60,8 +86,7 @@ function GateCard({ item, done }: { item: InboxItem; done: () => void }) {
       {item.context && (
         <details>
           <summary>Review pack: {item.context.completed.length} {item.context.completed.length === 1 ? "step" : "steps"} done</summary>
-          <ul>{item.context.completed.map((n) => <li key={n}>{n}</li>)}</ul>
-          <pre>{JSON.stringify(last, null, 2)}</pre>
+          <ReviewPack completed={item.context.completed} outputs={last} />
         </details>
       )}
       {error && <p className="error" role="alert">{error}</p>}

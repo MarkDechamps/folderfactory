@@ -31,3 +31,10 @@ th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid #eceff3; 
 .phasebar .seg.succeeded { background: #3a9d5d; }
 .phasebar .seg.running { background: #2f6fed; }
 .phasebar .seg.failed, .phasebar .seg.interrupted { background: #d64545; }
+
+.pack .step { border: 1px solid #ddd; border-radius: 6px; margin: 4px 0; padding: 4px 8px; }
+.pack .step summary { cursor: pointer; font-weight: 600; }
+.vobj { margin: 4px 0; } .vobj > div { display: grid; grid-template-columns: 9rem 1fr; gap: 8px; padding: 2px 0; }
+.vobj dt { color: #666; } .vobj dd { margin: 0; }
+.vlist { margin: 0; padding-left: 1.2rem; }
+.text { white-space: pre-wrap; background: #f6f6f6; border-radius: 4px; padding: 6px 8px; }
