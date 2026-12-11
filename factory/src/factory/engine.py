@@ -270,6 +270,8 @@ def run_script(impl: dict, inputs: dict, cwd: Path, log: Path | None = None) -> 
 def check_outputs(node: dict, outputs: dict) -> str | None:
     for port, schema in node.get("outputs", {}).items():
         if port not in outputs:
+            if isinstance(schema, dict) and schema.get("x-optional"):
+                continue
             return f"contract mismatch: missing output port {port!r}"
         errs = list(Draft202012Validator(schema).iter_errors(outputs[port]))
         if errs:

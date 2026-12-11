@@ -15,12 +15,19 @@
       "items": {
         "type": "string"
       }
+    },
+    "assumptions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "x-optional": true
     }
   },
   "implementations": [
     {
       "type": "agent",
-      "prompt": "Read the ticket. Interview the human (needs_input) until every Acceptance criterion is specific and automatically testable. Ask few questions, and make each one easy to answer: look in the code base first, and give your own recommended answer with a one-line reason as the suggestion, so the human can usually just accept it. Never ask what the code base already answers. Write every question so a busy person understands it at first read: start with one short sentence of context (what you found, and why you need to know); then ask one thing. Use Simplified Technical English (ASD-STE100): short sentences, simple words, active voice, one idea per sentence. Use the exact terms of the project's GLOSSARY.md (follow GLOSSARY-MAP.md to the right one if the repo has several); do not invent new names for known things. Return the clarified `spec` and the list `acceptanceCriteria`, each criterion prefixed with its id (AC-1, AC-2, ...). If the ticket is already unambiguous, ask nothing.",
+      "prompt": "Read the ticket, then the code base (README, glossary, existing code and tests). Your job is to make every Acceptance criterion specific and automatically testable while asking the human as little as possible. Settle everything you can yourself: if the code base, the ticket or a sensible convention gives an answer, take it and record it in `assumptions` as one plain sentence each (\"Dates are entered as yyyy-MM-dd, as in the existing forms.\"). Ask only product or business choices that nothing in the repo settles, at most 3 at a time. Return the clarified `spec`, the list `acceptanceCriteria` (each prefixed AC-1, AC-2, ...) and `assumptions`. If the ticket is already clear, ask nothing. Write for a busy person: Simplified Technical English (ASD-STE100), short sentences, the exact terms of the project's GLOSSARY.md (follow GLOSSARY-MAP.md if there are several).",
       "skills": [],
       "maxTurns": 12
     }

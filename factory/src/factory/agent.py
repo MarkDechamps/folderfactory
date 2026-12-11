@@ -26,7 +26,7 @@ class NeedsInput(Exception):
         super().__init__("needs input: " + "; ".join(questions))
         self.questions = questions
         # one {"answer", "why"} per question (empty answer = no suggestion); the human accepts or edits them
-        self.suggestions = [(suggestions[i] if suggestions and i < len(suggestions) else None) or {"answer": "", "why": ""}
+        self.suggestions = [{"answer": "", "why": "", "options": [], **((suggestions[i] if suggestions and i < len(suggestions) else None) or {})}
                             for i in range(len(questions))]
         self.session_id = session_id
         self.summary = summary

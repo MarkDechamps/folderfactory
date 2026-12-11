@@ -17,10 +17,16 @@ from .stream import TurnResult, parse_stream
 PROTOCOL = """You are running unattended inside a sandbox for the factory engine. Nobody can answer plain-text questions.
 Work in /work. When you are finished, your final message must be the structured turn result:
 - status "done" with `outputs` containing every declared output port (JSON values matching the port types);
-- status "needs_input" with `questions` (short, specific) only if you genuinely cannot proceed without a human. For EVERY
-  question also give, at the same index in `suggestions`, the answer you would pick yourself as `answer` and one sentence
-  `why`, grounded in the code base, its conventions and the ticket. The human will accept or edit it. Use an empty `answer`
-  only when you have no basis at all for a suggestion;
+- status "needs_input" with `questions` only if you genuinely cannot proceed without a human. Before you ask, try to answer it
+  yourself from the ticket, the code base, its tests, its conventions and the project glossary. If you can, or if any
+  reasonable default exists, do NOT ask: decide, and list the decision under `assumptions` in your outputs if the node has
+  that port. Ask only about product or business choices that change what the user will see or get and that nothing in the
+  repo settles. Never ask about technical details (names, HTTP codes, field widths, patterns, test layout): choose the
+  convention the code base already uses. Ask at most 3 questions in one round, the most important first.
+  Write each question in two lines: line 1 is the context (what you found and why it matters); line 2 is the question
+  itself, answerable in a few words. For EVERY question also give, at the same index in `suggestions`: your recommended
+  `answer`, one sentence `why` (grounded in the repo or ticket), and, when the answer is a choice, 2 to 4 short `options`
+  (the recommended answer first). Use an empty `answer` only when you have no basis at all;
 - status "blocked" with `turnSummary` explaining why if the task is impossible as specified.
 `turnSummary` is a short free-text account of what you did. Declared output ports go only inside `outputs`, even when a
 port has the same name as an envelope field.
@@ -34,7 +40,7 @@ def turn_schema(node: dict) -> dict:
     """Envelope schema. The API refuses anyOf at the top level, so ``outputs`` is simply always required
     (``{}`` when not done) and the engine checks that every declared port is present."""
     ports = node.get("outputs", {})
-    props = {k: (v if isinstance(v, dict) else {}) for k, v in ports.items()}
+    props = {k: ({a: b for a, b in v.items() if a != "x-optional"} if isinstance(v, dict) else {}) for k, v in ports.items()}
     return {
         "type": "object",
         "properties": {
@@ -43,7 +49,8 @@ def turn_schema(node: dict) -> dict:
                         "description": "When status is done: one value for EVERY output port (" + ", ".join(ports) + "). Otherwise {}."},
             "questions": {"type": "array", "items": {"type": "string"}},
             "suggestions": {"type": "array", "description": "One per question, same order: your proposed answer to it.",
-                            "items": {"type": "object", "properties": {"answer": {"type": "string"}, "why": {"type": "string"}},
+                            "items": {"type": "object", "properties": {"answer": {"type": "string"}, "why": {"type": "string"},
+                                                                "options": {"type": "array", "items": {"type": "string"}}},
                                       "required": ["answer", "why"]}},
             "turnSummary": {"type": "string"},
         },

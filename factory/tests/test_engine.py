@@ -405,3 +405,12 @@ def test_optional_input_may_be_absent(tmp_path):
     rec = make(tmp_path, f)
     assert Engine(FakeAgent()).run(rec) == "succeeded"
     assert rec.read_outputs("a", 1)["seen"] == {}
+
+
+def test_optional_output_ports_may_be_left_out_but_are_still_checked():
+    from factory.engine import check_outputs
+    node = {"outputs": {"decision": {"enum": ["a", "b"]}, "note": {"type": "string", "x-optional": True}}}
+    assert check_outputs(node, {"decision": "a"}) is None
+    assert check_outputs(node, {"decision": "a", "note": "why"}) is None
+    assert "note" in check_outputs(node, {"decision": "a", "note": 3})
+    assert "decision" in check_outputs(node, {"note": "x"})

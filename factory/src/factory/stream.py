@@ -80,7 +80,8 @@ def parse_stream(lines: Iterable[str | bytes], on_session: Callable[[str], None]
     res.status = out["status"]
     res.outputs = out.get("outputs") or {}
     res.questions = list(out.get("questions") or [])
-    res.suggestions = [{"answer": str(s.get("answer") or ""), "why": str(s.get("why") or "")} if isinstance(s, dict) else {"answer": "", "why": ""}
+    res.suggestions = [{"answer": str(s.get("answer") or ""), "why": str(s.get("why") or ""),
+                        "options": [str(o) for o in (s.get("options") or [])][:4]} if isinstance(s, dict) else {"answer": "", "why": "", "options": []}
                        for s in (out.get("suggestions") or [])]
     res.summary = out.get("turnSummary") or out.get("summary") or ""
     return res

@@ -79,4 +79,11 @@ def test_needs_input_carries_a_suggestion_per_question():
     out = {"status": "needs_input", "outputs": {}, "questions": ["Which db?", "Which port?"],
            "suggestions": [{"answer": "postgres", "why": "pom.xml already has it"}]}
     r = parse_stream(lines(INIT, result(structured_output=out)))
-    assert r.status == "needs_input" and r.suggestions == [{"answer": "postgres", "why": "pom.xml already has it"}]
+    assert r.status == "needs_input" and r.suggestions == [{"answer": "postgres", "why": "pom.xml already has it", "options": []}]
+
+
+def test_suggestion_options_are_kept_and_capped_at_four():
+    out = {"status": "needs_input", "outputs": {}, "questions": ["Which?"],
+           "suggestions": [{"answer": "a", "why": "w", "options": ["a", "b", "c", "d", "e"]}]}
+    r = parse_stream(lines(INIT, result(structured_output=out)))
+    assert r.suggestions[0]["options"] == ["a", "b", "c", "d"]

@@ -314,7 +314,8 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None, intake: A
                 if context is None:
                     st = replay(rec.flow(), rec)
                     context = {"completed": rec.run.get("completed", []), "lastOutputs": st.outputs}
-                items.append({"ticket": rec.run["ticket"], "runId": rec.run["runId"], "gateId": g["id"], "kind": g.get("kind", "gate"),
+                title, url = ticket_link(rec.run)
+                items.append({"ticketTitle": title, "ticketUrl": url, "ticket": rec.run["ticket"], "runId": rec.run["runId"], "gateId": g["id"], "kind": g.get("kind", "gate"),
                               "node": g["node"], "question": g.get("question"), "questions": g.get("questions"), "suggestions": g.get("suggestions"),
                               "outputs": g.get("outputs"), "summary": g.get("summary"), "createdAt": g.get("createdAt"),
                               "context": context,

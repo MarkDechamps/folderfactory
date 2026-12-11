@@ -6,7 +6,9 @@ export type InboxItem = {
   node: string;
   question: string | null;
   questions: string[] | null;
-  suggestions?: { answer: string; why: string }[] | null;
+  suggestions?: { answer: string; why: string; options?: string[] }[] | null;
+  ticketTitle?: string | null;
+  ticketUrl?: string | null;
   outputs: Record<string, { enum?: string[]; type?: string }> | null;
   summary: string | null;
   createdAt: string;

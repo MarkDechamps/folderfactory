@@ -10,6 +10,17 @@
       "items": {
         "type": "string"
       }
+    },
+    "note": {
+      "type": "string",
+      "x-optional": true
+    },
+    "assumptions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "x-optional": true
     }
   },
   "outputs": {
@@ -20,7 +31,7 @@
   "implementations": [
     {
       "type": "agent",
-      "prompt": "Write a short test-first plan: one failing test per Acceptance criterion, then the smallest implementation steps. Name the files you expect to touch.",
+      "prompt": "Write a short test-first plan. Format: a section `## In short` with at most 5 plain sentences for a product owner (what will be built, what the user will see, what is not included); then a section `## Details` for the engineers: one failing test per Acceptance criterion, then the smallest implementation steps, and the files you expect to touch. If `note` is given, it is the human's feedback on your previous plan: change the plan to answer it. Use Simplified Technical English (ASD-STE100) and the terms of the project's GLOSSARY.md.",
       "maxTurns": 10
     }
   ]

@@ -235,4 +235,4 @@ def test_suggestions_reach_the_inbox_padded_to_the_questions(tmp_path):
     client = TestClient(create_app(root, worker))
     worker.tick()
     item = client.get("/api/inbox").json()[0]
-    assert item["suggestions"] == [{"answer": "postgres", "why": "already in the pom"}, {"answer": "", "why": ""}]
+    assert item["suggestions"] == [{"answer": "postgres", "why": "already in the pom", "options": []}, {"answer": "", "why": "", "options": []}]

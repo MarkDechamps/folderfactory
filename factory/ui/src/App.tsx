@@ -99,14 +99,59 @@ function ReviewPack({ completed, outputs }: { completed: string[]; outputs: Reco
   );
 }
 
+const CHOICE: Record<string, { label: string; tone: "primary" | "secondary"; needsNote?: boolean }> = {
+  approve: { label: "Approve the plan", tone: "primary" },
+  revise: { label: "Ask for changes", tone: "secondary", needsNote: true },
+  merge: { label: "Merge it", tone: "primary" },
+  hold: { label: "Don't merge yet", tone: "secondary" },
+  create: { label: "Create the issue", tone: "primary" },
+  another: { label: "Find another one", tone: "secondary" },
+  retry: { label: "Try again", tone: "primary" },
+  abort: { label: "Stop this run", tone: "secondary" },
+};
+
+const GATE_TITLE: Record<string, string> = {
+  "plan-approval": "Check the plan before any code is written",
+  "merge-approval": "Ready to merge?",
+  "approve-issue": "Create this GitHub issue?",
+  escalate: "The run is stuck. What now?",
+  "escalate-red": "The tests will not fail as expected. What now?",
+};
+
+// A question is written as "context line(s)" then the question on the last line.
+function QuestionText({ q }: { q: string }) {
+  const lines = q.split("\n").map((l) => l.trim()).filter(Boolean);
+  const ask = lines[lines.length - 1] ?? q;
+  return (
+    <>
+      {lines.slice(0, -1).map((l, i) => <span key={i} className="qctx"><Inline text={l} /></span>)}
+      <span className="qask"><Inline text={ask} /></span>
+    </>
+  );
+}
+
+// Older questions carry the agent's own proposal inside the text ("... Proposal: yes. Confirm or correct.").
+// Lift a single, clear proposal out so it becomes a recommended answer.
+function liftProposal(q: string): { ask: string; proposal: string } | null {
+  const parts = q.split(/\bProposals?:\s*/i);
+  if (parts.length !== 2) return null;
+  const proposal = parts[1].replace(/\s*(Confirm or correct( these limits)?|Confirm|Is that right)\W*$/i, "").trim();
+  if (!proposal || proposal.includes("?")) return null;
+  return { ask: parts[0].trim(), proposal: proposal.replace(/\.$/, "") };
+}
+
 function QuestionCard({ item, done }: { item: InboxItem; done: () => void }) {
   const questions = item.questions ?? [];
   const [values, setValues] = useState<string[]>(questions.map(() => ""));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const ready = values.every((v) => v.trim() !== "");
-  const sug = (i: number) => (item.suggestions?.[i]?.answer ? item.suggestions[i] : null);
-  const use = (i: number) => setValues((vs) => vs.map((v, j) => (j === i ? sug(i)!.answer : v)));
+  const answered = values.filter((v) => v.trim() !== "").length;
+  const ready = answered === questions.length;
+  const lifted = questions.map(liftProposal);
+  const sug = (i: number): { answer: string; why?: string } | null =>
+    item.suggestions?.[i]?.answer ? item.suggestions[i] : lifted[i] ? { answer: lifted[i]!.proposal } : null;
+  const text = (i: number) => (!item.suggestions?.[i]?.answer && lifted[i] ? lifted[i]!.ask : questions[i]);
+  const set = (i: number, text: string) => setValues((vs) => vs.map((v, j) => (j === i ? text : v)));
   const anySuggestion = questions.some((_, i) => sug(i));
   const send = async () => {
     setBusy(true);
@@ -115,48 +160,88 @@ function QuestionCard({ item, done }: { item: InboxItem; done: () => void }) {
   };
   return (
     <>
-      {item.summary && <p className="muted">{item.summary}</p>}
-      {questions.map((q, i) => (
-        <label key={i} className="field">
-          <span>{q}</span>
-          {sug(i) && (
-            <span className="suggestion" data-testid={`suggestion-${i}`}>
-              <span><b>Suggested:</b> {sug(i)!.answer}{sug(i)!.why && <span className="muted"> — {sug(i)!.why}</span>}</span>
-              <button type="button" className="secondary" disabled={values[i] === sug(i)!.answer} onClick={() => use(i)} data-testid={`use-suggestion-${i}`}>
-                {values[i] === sug(i)!.answer ? "Used" : "Use suggestion"}</button>
-            </span>
-          )}
-          <textarea data-testid={`answer-${i}`} value={values[i]} rows={2}
-            onChange={(e) => setValues(values.map((v, j) => (j === i ? e.target.value : v)))} />
-        </label>
-      ))}
+      <p className="intro">
+        {item.summary ? <>{item.summary} </> : null}
+        {questions.length === 1 ? "I have 1 question." : `I have ${questions.length} questions.`}
+        {anySuggestion && " I added my recommended answer to each. Accept it or change it."}
+      </p>
+      {questions.map((q, i) => {
+        const s = sug(i);
+        const opts = Array.from(new Set([...(s ? [s.answer] : []), ...(item.suggestions?.[i]?.options ?? [])]));
+        void q;
+        return (
+          <section key={i} className={`question ${values[i].trim() ? "answered" : ""}`}>
+            <div className="qnum">Question {i + 1} of {questions.length}</div>
+            <div className="qtext"><QuestionText q={text(i)} /></div>
+            {opts.length > 0 && (
+              <div className="opts" data-testid={`suggestion-${i}`}>
+                {opts.map((o, k) => (
+                  <button key={o} type="button" className={`opt ${values[i] === o ? "chosen" : ""} ${k === 0 && s ? "recommended" : ""}`}
+                    onClick={() => set(i, o)} data-testid={k === 0 && s ? `use-suggestion-${i}` : `option-${i}-${k}`}>
+                    {k === 0 && s && <small>Recommended</small>}{o}
+                  </button>
+                ))}
+              </div>
+            )}
+            {s?.why && <p className="why">Why: {s.why}</p>}
+            <textarea data-testid={`answer-${i}`} value={values[i]} rows={2} placeholder="Or type your own answer"
+              onChange={(e) => set(i, e.target.value)} />
+          </section>
+        );
+      })}
       {error && <p className="error" role="alert">{error}</p>}
-      <div className="choices">
+      <div className="choices sticky">
+        <span className="muted">{answered} of {questions.length} answered</span>
         {anySuggestion && <button type="button" className="secondary" disabled={busy} data-testid="accept-all"
-          onClick={() => setValues((vs) => vs.map((v, i) => (sug(i) && v.trim() === "" ? sug(i)!.answer : v)))}>Accept all suggestions</button>}
+          onClick={() => setValues((vs) => vs.map((v, i) => (sug(i) && v.trim() === "" ? sug(i)!.answer : v)))}>Accept all recommendations</button>}
         <button data-testid="send-answers" disabled={!ready || busy} onClick={send}>Send answers</button>
       </div>
     </>
   );
 }
 
+// The plan agent writes "## In short" for people and "## Details" for engineers.
+function PlanView({ plan, assumptions }: { plan: string; assumptions: string[] }) {
+  const m = /^([\s\S]*?)\n?##\s*Details\s*\n([\s\S]*)$/i.exec(plan) ?? /^([^\n]+(?:\n(?!\n)[^\n]+)*)\n\n([\s\S]+)$/.exec(plan);
+  const short = (m ? m[1] : plan).replace(/^##\s*In short\s*/i, "").trim();
+  return (
+    <div className="plan" data-testid="plan-view">
+      <h4>What I will build</h4>
+      <div className="text"><Inline text={short} /></div>
+      {assumptions.length > 0 && (
+        <>
+          <h4>What I decided myself</h4>
+          <p className="muted">Tell me if one of these is wrong.</p>
+          <ul>{assumptions.map((a, i) => <li key={i}><Inline text={a} /></li>)}</ul>
+        </>
+      )}
+      {m && <details><summary>Technical details</summary><div className="text"><Inline text={m[2].trim()} /></div></details>}
+    </div>
+  );
+}
+
 function GateCard({ item, done }: { item: InboxItem; done: () => void }) {
   const ports = Object.entries(item.outputs ?? {});
-  const choice = ports.length === 1 && ports[0][1].enum ? ports[0] : null;
+  const choice = ports.find(([, sch]) => sch.enum) ?? null;
+  const hasNote = ports.some(([k]) => k === "note");
   const [raw, setRaw] = useState("{}");
+  const [note, setNote] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const send = async (outputs: Record<string, unknown>) => {
     setBusy(true);
-    try { await answer(item, { outputs }); setError(null); done(); }
+    try { await answer(item, { outputs: note.trim() && hasNote ? { ...outputs, note: note.trim() } : outputs }); setError(null); done(); }
     catch (e) { setError((e as Error).message); setBusy(false); }
   };
   const last = item.context?.lastOutputs ?? {};
   const prUrl = findPrUrl(last);
   const draft = findDraft(last);
+  const plan = item.node.includes("plan") && typeof last.plan?.plan === "string" ? (last.plan.plan as string) : null;
+  const assumptions = Array.isArray(last.grill?.assumptions) ? (last.grill.assumptions as string[]) : [];
   return (
     <>
       <p className="gate-question">{item.question}</p>
+      {plan && <PlanView plan={plan} assumptions={assumptions} />}
       {draft && (
         <div className="draft" data-testid="issue-draft">
           <h4>{draft.title}</h4>
@@ -172,18 +257,28 @@ function GateCard({ item, done }: { item: InboxItem; done: () => void }) {
       )}
       {item.context && (
         <details>
-          <summary>Review pack: {item.context.completed.length} {item.context.completed.length === 1 ? "step" : "steps"} done</summary>
+          <summary>Everything the run did so far ({item.context.completed.length} {item.context.completed.length === 1 ? "step" : "steps"})</summary>
           <ReviewPack completed={item.context.completed} outputs={last} />
         </details>
       )}
       {error && <p className="error" role="alert">{error}</p>}
       {choice ? (
-        <div className="choices">
+        <>
+          {hasNote && <textarea className="note" data-testid="gate-note" rows={2} value={note} onChange={(e) => setNote(e.target.value)}
+            placeholder="Comment (needed when you ask for changes: say what should be different)" />}
           {item.merge && !item.merge.ok && <p className="error" data-testid="cannot-merge">Cannot merge: {item.merge.reason}</p>}
-          {choice[1].enum!.filter((opt) => opt !== "merge" || !item.merge || item.merge.ok).map((opt) => (
-            <button key={opt} data-testid={`choice-${opt}`} disabled={busy} onClick={() => send({ [choice[0]]: opt })}>{opt}</button>
-          ))}
-        </div>
+          <div className="choices">
+            {choice[1].enum!.filter((opt) => opt !== "merge" || !item.merge || item.merge.ok).map((opt) => {
+              const c = CHOICE[opt] ?? { label: opt, tone: "secondary" as const };
+              const missing = !!c.needsNote && hasNote && note.trim() === "";
+              return (
+                <button key={opt} data-testid={`choice-${opt}`} className={c.tone === "secondary" ? "secondary" : ""}
+                  disabled={busy || missing} title={missing ? "Write what should change first" : undefined}
+                  onClick={() => send({ [choice[0]]: opt })}>{c.label}</button>
+              );
+            })}
+          </div>
+        </>
       ) : (
         <>
           <textarea data-testid="outputs-json" value={raw} rows={3} onChange={(e) => setRaw(e.target.value)} />
@@ -203,8 +298,13 @@ function Inbox() {
     <div className="cards">
       {items.map((it) => (
         <article key={it.gateId + it.runId} className="card" data-testid="inbox-item">
-          <header>
-            <strong>{it.ticket}</strong> <span className="muted">· {it.node} · {it.kind === "input" ? "question" : "approval"}</span>
+          <header className="ihead">
+            <h3>{it.kind === "input" ? "Questions before work can start" : GATE_TITLE[it.node] ?? it.question ?? "Needs your decision"}</h3>
+            <div className="muted">
+              {it.ticketUrl
+                ? <a className="ticketlink" href={it.ticketUrl} target="_blank" rel="noopener noreferrer">{it.ticket}{it.ticketTitle ? `: ${it.ticketTitle}` : ""}</a>
+                : <>{it.ticket}{it.ticketTitle ? `: ${it.ticketTitle}` : ""}</>}
+            </div>
           </header>
           {it.kind === "input" ? <QuestionCard item={it} done={refresh} /> : <GateCard item={it} done={refresh} />}
         </article>
