@@ -27,7 +27,7 @@
   "implementations": [
     {
       "type": "agent",
-      "prompt": "Write automated tests only, no production code. Every Acceptance criterion gets at least one test tagged with its id (AC-n) so it shows up in the JUnit results. The tests must fail on assertions today. Commit them in a single commit.",
+      "prompt": "Write automated tests only, no production code. Every Acceptance criterion gets at least one test tagged with its id (AC-n) so it shows up in the JUnit results. The tests must fail on assertions today, which means the build must be able to run them: if the build or module does not exist yet, add only the minimal scaffolding (a build file with the test dependencies, empty stubs or interfaces for the types the tests reference, no behaviour) so the tests compile and run, and run them yourself to see them fail for the right reason. If `reason` is given, your previous attempt was rejected for it: fix exactly that. Commit everything in a single commit.",
       "maxTurns": 30,
       "maxBudgetUsd": 3
     }

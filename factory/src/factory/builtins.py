@@ -128,6 +128,9 @@ class Builtins:
         repo = Path(ws["repo"])
         res = self.s.runner.run(repo, project["testCommand"], project.get("junitGlob", "junit.xml"))
         cases = [c for f in res.junit_files for c in parse_junit(f)]
+        out = rec.dir / "artifacts"
+        out.mkdir(exist_ok=True)
+        (out / "test-output.log").write_text(res.output[-20000:])  # last run's build output, for humans and for the reason below
         return repo, res, cases
 
     def red_check(self, rec, inputs, params) -> dict:
@@ -136,7 +139,9 @@ class Builtins:
         sha = _git(repo, "rev-parse", "HEAD")
         matrix = build_trace_matrix(criteria, cases)
         problems = []
-        for row in matrix["rows"]:
+        if not res.junit_files:
+            problems.append("the build produced no test results, so no test could run (build or compile error?). Build output tail:\n" + res.output[-1500:])
+        for row in matrix["rows"] if res.junit_files else []:
             if row["verdict"] == "untested":
                 problems.append(f"{row['criterion']} has no tagged test")
                 continue
