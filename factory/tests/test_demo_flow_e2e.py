@@ -60,6 +60,7 @@ class ScriptedAgent:
 def world(tmp_path):
     remote = make_remote(tmp_path)
     fake = FakeGitHub()
+    fake.resolve_head = lambda ref: git(remote, "rev-parse", f"refs/heads/{ref}")
     fake.add_issue(12, "Add numbers", labels=["factory:ready"])
     gh = GitHub("o/r", "tok", api=fake.url, backoff=0.0)
     fake.checks["abc1"] = [{"name": "build", "status": "completed", "conclusion": "success"}]

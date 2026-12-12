@@ -242,7 +242,9 @@ class Builtins:
         matrix = json.loads((evidence / "trace.json").read_text())
         (evidence / "comment.md").write_text(render_comment(rec.run["runId"], ticket["id"], matrix, [pr["html_url"]]))
         publish_evidence(gh, ticket["number"], evidence)
-        return {"prNumber": pr["number"], "prUrl": pr["html_url"], "headSha": pr["head"]["sha"]}
+        # The commit we pushed, not what the API answers: right after a push the reply to updating an existing pull request can still show the old head,
+        # and the merge approval is pinned to this sha.
+        return {"prNumber": pr["number"], "prUrl": pr["html_url"], "headSha": _git(repo, "rev-parse", "HEAD")}
 
     def follow_up(self, rec, inputs, params) -> dict:
         """Watch the PR until it can merge. Failed checks and merge conflicts are the factory's job: they go back to the fix loop."""

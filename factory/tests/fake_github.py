@@ -14,6 +14,7 @@ class FakeGitHub:
         self.next_id = 1000
         self.requests = []
         self.fail_next: list[int] = []
+        self.resolve_head = None  # ref -> the commit that branch really points to (set by tests that push real branches)
         fake = self
 
         class H(BaseHTTPRequestHandler):
@@ -50,6 +51,11 @@ class FakeGitHub:
     def add_issue(self, number, title="t", body="", labels=()):
         self.issues[number] = {"number": number, "title": title, "body": body, "state": "open",
                                "labels": [{"name": l} for l in labels], "comments": []}
+
+    def _fresh(self, pr):
+        if self.resolve_head:
+            pr["head"]["sha"] = self.resolve_head(pr["head"]["ref"])
+        return pr
 
     def route(self, method, path, body):
         path, _, query = path.partition("?")
@@ -110,19 +116,19 @@ class FakeGitHub:
             self.next_id += 1
             n = len(self.prs) + 1
             pr = {"number": n, "html_url": f"https://example/pr/{n}", "title": body["title"], "body": body["body"],
-                  "head": {"ref": body["head"], "sha": "abc" + str(n)}, "base": {"ref": body["base"]}, "state": "open",
+                  "head": {"ref": body["head"], "sha": self.resolve_head(body["head"]) if self.resolve_head else "abc" + str(n)}, "base": {"ref": body["base"]}, "state": "open",
                   "mergeable": True, "mergeable_state": "clean", "merged": False}
             self.prs[n] = pr
             self.issues.setdefault(n, {"number": n, "title": pr["title"], "body": "", "state": "open", "labels": [], "comments": []})
             return 201, pr
         if rest == "pulls" and method == "GET":
             head = q.get("head", "").split(":")[-1]
-            return 200, [p for p in self.prs.values() if not head or p["head"]["ref"] == head]
+            return 200, [self._fresh(p) for p in self.prs.values() if not head or p["head"]["ref"] == head]
         m2 = re.fullmatch(r"pulls/(\d+)", rest)
         if m2 and method == "GET":
             p = self.prs.get(int(m2.group(1)))
-            return (200, p) if p else (404, {"message": "Not Found"})
-        if m2 and method == "PATCH":
+            return (200, self._fresh(p)) if p else (404, {"message": "Not Found"})
+        if m2 and method == "PATCH":  # like GitHub right after a push: the reply can still show the old head commit
             self.prs[int(m2.group(1))].update(body)
             return 200, self.prs[int(m2.group(1))]
         m2 = re.fullmatch(r"pulls/(\d+)/merge", rest)
