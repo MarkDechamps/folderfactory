@@ -203,6 +203,9 @@ def fetch_base(repo: Path, base: str, token: str | None = None, remote: str = "o
         basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
         args += ["-c", f"http.extraheader=Authorization: Basic {basic}"]
     _git(repo, *args, "fetch", "--no-tags", remote, f"+{base}:refs/remotes/{remote}/{base}")
+    # The workspace borrows objects from the engine's cache (alternates), and that path does not exist inside the agent's container: git would
+    # skip copying objects the cache already has, and the agent could not read the new base. Copy everything reachable into the workspace itself.
+    _git(repo, "repack", "-a", "-d", "-q")
 
 
 def git_push(repo: Path, branch: str, token: str | None = None, remote: str = "origin") -> None:

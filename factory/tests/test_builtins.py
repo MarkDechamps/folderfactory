@@ -1,4 +1,5 @@
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -6,7 +7,7 @@ import pytest
 from factory.builtins import Builtins, Services, UnsafeLocalRunner
 from factory.github import GitHub
 from factory.runrecord import Fs, RunRecord
-from factory.workspace import WorkspaceService
+from factory.workspace import WorkspaceService, _git
 
 from fake_github import FakeGitHub
 from helpers import flow, node
@@ -237,5 +238,23 @@ def test_follow_up_sends_merge_conflicts_back_to_be_fixed(env):
     fake.prs[1]["mergeable"], fake.prs[1]["mergeable_state"] = False, "dirty"
     out = call("follow-up", {"prNumber": 1, "workspace": ws})
     assert out["state"] == "needs-fix" and "git merge origin/main" in out["reason"]
+    alt = Path(ws["repo"]) / ".git" / "objects" / "info" / "alternates"  # the agent's container cannot see the engine's cache
+    if alt.exists():
+        alt.rename(alt.with_name("alternates.off"))
+    _git(Path(ws["repo"]), "rev-list", "--objects", "origin/main")  # every object of the new base must be readable without it
     fake.prs[1]["mergeable"], fake.prs[1]["mergeable_state"] = True, "clean"
     assert call("follow-up", {"prNumber": 1, "workspace": ws})["state"] == "ready"
+
+
+def test_guard_ignores_tests_that_arrived_with_a_merge_of_the_base_branch(env):
+    call, rec, remote, fake, sleeps, services = env
+    ws, repo, red = make_green(call, rec)
+    # another ticket lands a new test on the base branch, and this branch merges the base in
+    other = remote.parent / "other"
+    subprocess.run(["git", "clone", "-q", str(remote), str(other)], check=True)
+    (other / "test_other.py").write_text("def test_other():\\n    assert True\\n")
+    for cmd in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "other ticket test"], ["push", "-q", "origin", "HEAD"]):
+        subprocess.run(["git", *cmd], cwd=other, check=True)
+    _git(Path(ws["repo"]), "fetch", "-q", "origin")
+    _git(Path(ws["repo"]), "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-edit", f"origin/{ws['base']}")
+    assert call("test-guard", {"workspace": ws, "redSha": red})["verdict"] == "pass"

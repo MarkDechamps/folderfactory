@@ -207,7 +207,8 @@ class Builtins:
         if ci:
             return {"verdict": "fail", "reason": "these files must not be changed by the factory (CI, credentials, settings): " + ", ".join(ci)
                     + ". Undo the change to them. If the ticket really needs it, say so in the summary and a person will do it."}
-        protected = [f for f in _git(repo, "diff", "--name-only", f"origin/{ws['base']}..{red}").splitlines() if is_test_path(f)]
+        # three dots = from the merge base: tests the base branch gained later (merged in by a conflict fix) are not ours
+        protected = [f for f in _git(repo, "diff", "--name-only", f"origin/{ws['base']}...{red}").splitlines() if is_test_path(f)]
         changed = _git(repo, "diff", "--name-status", f"{red}..HEAD", "--", *protected).splitlines() if protected else []
         return {"verdict": "fail" if changed else "pass",
                 "reason": ("acceptance tests were changed after the red check: " + ", ".join(c.replace("\t", " ") for c in changed)) if changed else ""}
