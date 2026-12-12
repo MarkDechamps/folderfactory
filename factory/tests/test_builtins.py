@@ -258,6 +258,12 @@ def test_guard_ignores_tests_that_arrived_with_a_merge_of_the_base_branch(env):
     _git(Path(ws["repo"]), "fetch", "-q", "origin")
     _git(Path(ws["repo"]), "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-edit", f"origin/{ws['base']}")
     assert call("test-guard", {"workspace": ws, "redSha": red})["verdict"] == "pass"
+    # the base moves on again after the merge: the branch still contains only the older base, and that must not matter
+    (other / "test_third.py").write_text("def test_third():\n    assert True\n")
+    for cmd in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "third"], ["push", "-q", "origin", "HEAD"]):
+        subprocess.run(["git", *cmd], cwd=other, check=True)
+    _git(Path(ws["repo"]), "fetch", "-q", "origin")
+    assert call("test-guard", {"workspace": ws, "redSha": red})["verdict"] == "pass"
 
 
 def test_guard_still_catches_weakened_tests_after_a_base_merge(env):

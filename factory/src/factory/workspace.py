@@ -201,11 +201,13 @@ def _is_ancestor(repo: Path, a: str, b: str) -> bool:
 
 def merged_baseline(repo: Path, base: str, red: str) -> tuple[str, set[str]]:
     """What the acceptance tests should look like now. Normally that is the red commit. When the branch has since merged a newer base branch
-    (a conflict fix), it is the red commit *plus* that base, computed by git without touching the working tree. Files the merge could not do
+    (a conflict fix), it is the red commit *plus* the base commit it merged, computed by git without touching the working tree. Files the merge could not do
     by itself were resolved by the agent: they come back as the second value and are not judged."""
-    if not _is_ancestor(repo, base, "HEAD") or _is_ancestor(repo, base, red):
+    # The newest base commit this branch actually contains (the base may have moved on since the agent merged it).
+    contained = subprocess.run(["git", *HARDEN, "merge-base", "HEAD", base], cwd=repo, env=_git_env(), capture_output=True, text=True).stdout.strip()
+    if not contained or _is_ancestor(repo, contained, red):
         return red, set()
-    r = subprocess.run(["git", *HARDEN, "merge-tree", "--write-tree", "--name-only", red, base], cwd=repo, env=_git_env(), capture_output=True, text=True)
+    r = subprocess.run(["git", *HARDEN, "merge-tree", "--write-tree", "--name-only", red, contained], cwd=repo, env=_git_env(), capture_output=True, text=True)
     out = r.stdout.splitlines()
     if r.returncode not in (0, 1) or not out:
         return red, set()
