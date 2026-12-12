@@ -89,6 +89,7 @@ Demonstrated when, pointed at an existing Spring Boot repo with a few real ticke
 - Retro follow-ups: Replay harness prototype; retro worker, ledger and rollback engine (build); promoting generic lessons into the bundle; measuring "cheaper or better" across different ticket sizes.
 - Absorb cross-ticket additions: new fields in the attempt record (Project-home sha, script version, skill digests), extra Project-home folders (`learnings/`, `proposals/`, `skills.local/`, `scripts/registry.json`), inbox item types for proposals and rollback notices, retro queue priority in the scheduler, `budget_usd`/`max_turns` overrides and `paused_usage` state.
 - PR follow-up: spike GitHub GraphQL review-thread/mergeability fields and check-run ETags; non-GitHub hosts via a `PrHost` adapter; script Nodes returning `pending` with `retry_after` (schema addition); extra labels `factory:pr-open`, `factory:needs-human`, `factory:proven`.
+- Jira intake must include screenshots and Figma files attached to a ticket (often essential): the engine downloads them with its own credentials and mounts them read-only; the agent never fetches them, and text inside images is untrusted like all ticket text.
 - Beyond S1: S2 autonomous intake and PR follow-up, S3 retros, S4 live visualisation and conversational composer (tickets to graduate once S1 runs).
 
 ## Out of scope

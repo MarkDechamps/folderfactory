@@ -5,12 +5,17 @@
   "inputs": {
     "prNumber": {
       "type": "integer"
+    },
+    "workspace": {
+      "type": "object",
+      "x-optional": true
     }
   },
   "outputs": {
     "state": {
       "enum": [
         "ready",
+        "needs-fix",
         "needs-human"
       ]
     },

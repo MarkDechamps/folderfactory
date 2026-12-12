@@ -28,9 +28,18 @@ DANGEROUS_CONFIG = re.compile(r"^(core\.hookspath|core\.fsmonitor|core\.sshcomma
                               r"http\..*|url\..*|include\..*|includeif\..*|protocol\..*|uploadpack\..*|receive\..*)$")
 
 
+# Every host-side git call runs with these, because the repo's .git is written by an agent: no hooks, no fsmonitor, no pager, no external diff.
+HARDEN = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.pager=cat", "-c", "diff.external=", "-c", "core.sshCommand=false"]
+
+
+def _git_env(extra: dict | None = None) -> dict:
+    """The engine's environment without its own credentials: a git call must never see FACTORY_* tokens or API keys."""
+    env = {k: v for k, v in os.environ.items() if not re.search(r"(TOKEN|SECRET|API_KEY|PASSWORD)", k.upper()) and not k.upper().startswith("FACTORY_")}
+    return {**env, **CLEAN_ENV, **(extra or {})}
+
+
 def _git(cwd: Path | None, *args: str, env: dict | None = None, check: bool = True) -> str:
-    full_env = {**os.environ, **CLEAN_ENV, **(env or {})}
-    r = subprocess.run(["git", *args], cwd=cwd, env=full_env, capture_output=True, text=True)
+    r = subprocess.run(["git", *HARDEN, *args], cwd=cwd, env=_git_env(env), capture_output=True, text=True)
     if check and r.returncode != 0:
         raise WorkspaceError(f"git {' '.join(args[:2])} failed: {r.stderr.strip()[:300]}")
     return r.stdout.strip()
@@ -154,10 +163,52 @@ def changed_protected_paths(repo: Path, base: str) -> list[str]:
     return sorted(flagged)
 
 
+BUILD_FILES = ["pom.xml", "*/pom.xml", "build.gradle*", "*/build.gradle*", "settings.gradle*", "package.json", "*/package.json",
+               "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "requirements*.txt", "pyproject.toml", "setup.py", "Gemfile*", "go.mod",
+               "Cargo.toml", "Makefile", ".mvn/*", "mvnw", "*/mvnw", "*surefire*", "*failsafe*", "pytest.ini", "tox.ini", "jest.config.*", "vitest.config.*"]
+
+
+def _matches(name: str, patterns: list[str]) -> bool:
+    return any(fnmatch.fnmatch(name, p) or fnmatch.fnmatch(Path(name).name, p) for p in patterns)
+
+
+def diff_summary(repo: Path, base: str, red_sha: str | None = None) -> dict:
+    """What the agents changed, for the person who approves the merge: every file with its size, and a red flag on the risky ones.
+    ``flags`` per file: ci (protected path), build (build or test configuration), new-test (a test file added after the red check)."""
+    rows = []
+    for line in _git(repo, "diff", "--numstat", f"{base}...HEAD", check=False).splitlines():
+        parts = line.split("\t")
+        if len(parts) != 3:
+            continue
+        added, removed, name = parts
+        flags = []
+        if _matches(name, PROTECTED):
+            flags.append("ci")
+        if _matches(name, BUILD_FILES):
+            flags.append("build")
+        rows.append({"file": name, "added": int(added) if added.isdigit() else None, "removed": int(removed) if removed.isdigit() else None, "flags": flags})
+    if red_sha:
+        late = set(_git(repo, "diff", "--name-only", "--diff-filter=A", f"{red_sha}..HEAD", check=False).splitlines())
+        for r in rows:
+            if r["file"] in late and re.search(r"(^|/)(test|tests|__tests__)/|Test\.|Tests\.|IT\.java$|\.(spec|test)\.[jt]sx?$|_test\.py$|^test_", r["file"]):
+                r["flags"].append("new-test")
+    return {"files": rows, "flagged": sum(1 for r in rows if r["flags"]), "total": len(rows)}
+
+
+def fetch_base(repo: Path, base: str, token: str | None = None, remote: str = "origin") -> None:
+    """Bring origin/<base> up to date as the engine (the agent's container has no network and no credentials)."""
+    sanitize_git(repo)
+    args = []
+    if token:
+        basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+        args += ["-c", f"http.extraheader=Authorization: Basic {basic}"]
+    _git(repo, *args, "fetch", "--no-tags", remote, f"+{base}:refs/remotes/{remote}/{base}")
+
+
 def git_push(repo: Path, branch: str, token: str | None = None, remote: str = "origin") -> None:
     """Push as the engine: sanitized repo, clean config, token only in a one-shot header."""
     sanitize_git(repo)
-    args = ["-c", "core.hooksPath=/dev/null"]
+    args = []
     if token:
         basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
         args += ["-c", f"http.extraheader=Authorization: Basic {basic}"]

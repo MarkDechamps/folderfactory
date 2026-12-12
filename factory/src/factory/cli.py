@@ -56,10 +56,11 @@ def _start_project(args: argparse.Namespace) -> int:
     ui = Path(__file__).resolve().parents[2] / "ui" / "dist"
     print(f"factory: project {project.name}, runs in {project.runs_dir}, http://{args.host}:{args.port}", flush=True)
     try:
-        uvicorn.run(create_app(project.runs_dir, worker, ui_dir=ui, intake=GithubIntake(project)), host=args.host, port=args.port, log_level="warning")
+        uvicorn.run(create_app(project.runs_dir, worker, ui_dir=ui, intake=GithubIntake(project), glossary=project.glossary_entries), host=args.host, port=args.port, log_level="warning")
     finally:
-        worker.stop()
-        teardown()
+        worker.stop()  # from here on, an agent that dies is "interrupted by shutdown", not "failed"
+        teardown()  # removes the agent containers
+        worker.join()  # let the Runs record that, so the next start continues them
     return 0
 
 
@@ -85,7 +86,7 @@ def _start(args: argparse.Namespace) -> int:
     worker.start()
     ui = Path(__file__).resolve().parents[2] / "ui" / "dist"
     print(f"factory: runs in {root}, http://{args.host}:{args.port}", flush=True)
-    uvicorn.run(create_app(root, worker, ui_dir=ui), host=args.host, port=args.port, log_level="warning")
+    uvicorn.run(create_app(root, worker, ui_dir=ui, glossary=Path(__file__).resolve().parents[3] / "GLOSSARY.md"), host=args.host, port=args.port, log_level="warning")
     return 0
 
 

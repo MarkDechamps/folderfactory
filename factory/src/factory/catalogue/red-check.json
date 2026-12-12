@@ -25,6 +25,10 @@
     },
     "redSha": {
       "type": "string"
+    },
+    "stalled": {
+      "type": "boolean",
+      "x-optional": true
     }
   },
   "implementations": [

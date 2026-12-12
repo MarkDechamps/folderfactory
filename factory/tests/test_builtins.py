@@ -187,7 +187,7 @@ def test_follow_up_reports_failures_and_timeouts(env):
     sha = fake.prs[1]["head"]["sha"]
     fake.checks[sha] = [{"name": "lint", "status": "completed", "conclusion": "failure"}]
     out = call("follow-up", {"prNumber": 1})
-    assert out["state"] == "needs-human" and out["failed"] == ["lint"]
+    assert out["state"] == "needs-fix" and out["failed"] == ["lint"] and "lint" in out["reason"]  # the factory fixes it, no person needed
     fake.checks[sha] = [{"name": "slow", "status": "in_progress", "conclusion": None}]
     out = call("follow-up", {"prNumber": 1})
     assert out["state"] == "needs-human" and "timed out" in out["reason"] and len(sleeps) == 2
@@ -225,3 +225,17 @@ def test_guard_ignores_build_file_changes(env):
     (repo / "pom.xml").write_text("<project/>")
     commit_all(repo, "build file")
     assert call("test-guard", {"workspace": ws, "redSha": red})["verdict"] == "pass"
+
+
+def test_follow_up_sends_merge_conflicts_back_to_be_fixed(env):
+    call, rec, remote, fake, sleeps, services = env
+    ws, repo, red = make_green(call, rec)
+    ver = call("run-tests", {"workspace": ws, "acceptanceCriteria": ["AC-1", "AC-2"], "ticket": TICKET})
+    call("open-pr", {"workspace": ws, "ticket": TICKET, "evidence": ver["evidence"]}, {"base": "main"})
+    sha = fake.prs[1]["head"]["sha"]
+    fake.checks[sha] = [{"name": "ci", "status": "completed", "conclusion": "success"}]
+    fake.prs[1]["mergeable"], fake.prs[1]["mergeable_state"] = False, "dirty"
+    out = call("follow-up", {"prNumber": 1, "workspace": ws})
+    assert out["state"] == "needs-fix" and "git merge origin/main" in out["reason"]
+    fake.prs[1]["mergeable"], fake.prs[1]["mergeable_state"] = True, "clean"
+    assert call("follow-up", {"prNumber": 1, "workspace": ws})["state"] == "ready"

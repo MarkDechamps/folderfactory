@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { answer, getInbox, getIssues, getRuns, InboxItem, Issue, pickIssue, RunSummary, scoutTechDebt } from "./api";
+import logoTop from "./logo-top.svg";
+import logoBottom from "./logo-bottom.svg";
+import { answer, askAbout, getGlossary, GlossaryEntry, getInbox, getIssues, getRuns, resumeRun, stopRun, getSettings, setMaxWorkers, setAutoMerge, InboxItem, Issue, pickIssue, RunSummary, scoutTechDebt } from "./api";
 
 function usePoll<T>(load: () => Promise<T>, ms = 2000): [T | null, string | null, () => void] {
   const [data, setData] = useState<T | null>(null);
@@ -15,8 +17,45 @@ function usePoll<T>(load: () => Promise<T>, ms = 2000): [T | null, string | null
   return [data, error, refresh];
 }
 
+// Glossary terms found in running text become links with a tooltip. The list is loaded once per page.
+let glossaryRe: RegExp | null = null;
+const glossaryBySurface = new Map<string, GlossaryEntry>();
+const glossaryLoaded = getGlossary().then((entries) => {
+  const surfaces = entries.map((e) => e.term).sort((a, b) => b.length - a.length);
+  for (const e of entries) glossaryBySurface.set(e.term.toLowerCase(), e);
+  const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  glossaryRe = surfaces.length ? new RegExp(`\\b(${surfaces.map(esc).join("|")})(?:s|es)?\\b`, "gi") : null;
+}).catch(() => undefined);
+
+function useGlossaryReady() {
+  const [, setN] = useState(0);
+  useEffect(() => { void glossaryLoaded.then(() => setN((n) => n + 1)); }, []);
+}
+
+export const glossaryHref = (slug: string) => `/#/glossary/${slug}`;
+
+function WithTerms({ text }: { text: string }) {
+  if (!glossaryRe) return <>{text}</>;
+  const out: React.ReactNode[] = [];
+  const seen = new Set<string>();  // link each term once per text, to keep it readable
+  let last = 0;
+  for (const m of text.matchAll(glossaryRe)) {
+    const e = glossaryBySurface.get(m[1].toLowerCase());
+    if (!e || seen.has(e.slug)) continue;
+    seen.add(e.slug);
+    out.push(text.slice(last, m.index));
+    out.push(
+      <a key={out.length} className="term" href={glossaryHref(e.slug)} target="_blank" rel="noopener noreferrer" data-tip={e.definition}>{m[0]}</a>,
+    );
+    last = m.index! + m[0].length;
+  }
+  out.push(text.slice(last));
+  return <>{out}</>;
+}
+
 function Inline({ text }: { text: string }) {
-  return <>{text.split(/(`[^`]+`)/g).map((p, i) => (p.startsWith("`") && p.endsWith("`") && p.length > 2 ? <code key={i}>{p.slice(1, -1)}</code> : <span key={i}>{p}</span>))}</>;
+  useGlossaryReady();
+  return <>{text.split(/(`[^`]+`)/g).map((p, i) => (p.startsWith("`") && p.endsWith("`") && p.length > 2 ? <code key={i}>{p.slice(1, -1)}</code> : <span key={i}><WithTerms text={p} /></span>))}</>;
 }
 
 const ID_RE = /^([A-Z]{1,6}-\d+)[:.]\s+([\s\S]*)$/;
@@ -104,9 +143,11 @@ const CHOICE: Record<string, { label: string; tone: "primary" | "secondary"; nee
   revise: { label: "Ask for changes", tone: "secondary", needsNote: true },
   merge: { label: "Merge it", tone: "primary" },
   hold: { label: "Don't merge yet", tone: "secondary" },
+  changes: { label: "Send back to the factory to fix", tone: "primary", needsNote: true },
   create: { label: "Create the issue", tone: "primary" },
   another: { label: "Find another one", tone: "secondary" },
   retry: { label: "Try again", tone: "primary" },
+  accept: { label: "The tests are fine, carry on", tone: "secondary" },
   abort: { label: "Stop this run", tone: "secondary" },
 };
 
@@ -117,6 +158,37 @@ const GATE_TITLE: Record<string, string> = {
   escalate: "The run is stuck. What now?",
   "escalate-red": "The tests will not fail as expected. What now?",
 };
+
+// A "stuck" card must say what happened, what the last problem was and what each button does.
+function lastProblem(node: string, last: Record<string, Record<string, unknown>>): string | null {
+  const names = node === "escalate-red" ? ["red-check"] : ["review", "guard", "verify"];
+  for (const n of names) {
+    const o = last[n] as { verdict?: string; reason?: string } | undefined;
+    if (o && o.verdict && o.verdict !== "pass" && typeof o.reason === "string" && o.reason.trim()) return o.reason.trim();
+  }
+  return null;
+}
+
+function StuckHelp({ item }: { item: InboxItem }) {
+  const red = item.node === "escalate-red";
+  const problem = lastProblem(item.node, item.context?.lastOutputs ?? {});
+  return (
+    <div className="stuck" data-testid="stuck-help">
+      <h4>What happened</h4>
+      <p>{red
+        ? "Before it builds anything, the factory checks that every new test fails first. That proves the test really checks something. This check said no three times in a row, so the factory stopped and asks you."
+        : "The factory built the change, but the tests, the guard or the review kept finding problems. After three tries it stopped and asks you."}</p>
+      {problem && <p><b>The last problem it reported:</b> <Inline text={problem} /></p>}
+      <h4>What the buttons do</h4>
+      <ul>
+        <li><b>Try again</b>: the agent works on it for up to three more tries. This costs credits. It only helps if the agent can fix the cause. If the same message came back every time, another try will probably fail the same way.</li>
+        {red && <li><b>The tests are fine, carry on</b>: use this when the tests are meant to pass already, for example when the ticket only adds tests that pin down behaviour that exists. The factory then skips the "must fail first" rule for this run.</li>}
+        <li><b>Stop this run</b>: ends this run. Nothing is merged and nothing on GitHub changes. You can start the ticket again later from the Issues tab.</li>
+      </ul>
+      <p className="muted">Not sure? Look at the steps below. If the last problem is about the setup or the build, and not about the code, stop the run and fix that first.</p>
+    </div>
+  );
+}
 
 // A question is written as "context line(s)" then the question on the last line.
 function QuestionText({ q }: { q: string }) {
@@ -145,6 +217,7 @@ function QuestionCard({ item, done }: { item: InboxItem; done: () => void }) {
   const [values, setValues] = useState<string[]>(questions.map(() => ""));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [remarks, setRemarks] = useState("");
   const answered = values.filter((v) => v.trim() !== "").length;
   const ready = answered === questions.length;
   const lifted = questions.map(liftProposal);
@@ -155,13 +228,15 @@ function QuestionCard({ item, done }: { item: InboxItem; done: () => void }) {
   const anySuggestion = questions.some((_, i) => sug(i));
   const send = async () => {
     setBusy(true);
-    try { await answer(item, { answers: values }); setError(null); done(); }
+    try { await answer(item, { answers: values, remarks }); setError(null); done(); }
     catch (e) { setError((e as Error).message); setBusy(false); }
   };
   return (
     <>
+      {item.summary && (
+        <div className="briefing"><b>What this is about</b><p><Inline text={item.summary} /></p></div>
+      )}
       <p className="intro">
-        {item.summary ? <>{item.summary} </> : null}
         {questions.length === 1 ? "I have 1 question." : `I have ${questions.length} questions.`}
         {anySuggestion && " I added my recommended answer to each. Accept it or change it."}
       </p>
@@ -189,6 +264,12 @@ function QuestionCard({ item, done }: { item: InboxItem; done: () => void }) {
           </section>
         );
       })}
+      <section className="question">
+        <div className="qnum">Optional</div>
+        <div className="qtext"><span className="qask">Anything else the agent should know?</span></div>
+        <textarea data-testid="remarks" value={remarks} rows={3} placeholder="Extra remarks, context or wishes (optional)"
+          onChange={(e) => setRemarks(e.target.value)} />
+      </section>
       {error && <p className="error" role="alert">{error}</p>}
       <div className="choices sticky">
         <span className="muted">{answered} of {questions.length} answered</span>
@@ -248,6 +329,14 @@ function MergeSummary({ item }: { item: InboxItem }) {
         </Check>}
         {follow && <Check ok={follow.state === "ready"} title={follow.state === "ready" ? "GitHub checks on the pull request pass" : "GitHub checks need attention"}>
           {follow.state !== "ready" && follow.reason}</Check>}
+        {item.changes && item.changes.total > 0 && (
+          <Check ok={item.changes.flagged === 0} title={item.changes.flagged === 0 ? `${item.changes.total} files changed, none of them risky`
+            : `${item.changes.total} files changed. ${item.changes.flagged} need a close look: CI, build or late test changes`}>
+            <details open={item.changes.flagged > 0}><summary>Show the changed files</summary>
+              <ul className="crit">{[...item.changes.files].sort((a, b) => b.flags.length - a.flags.length).map((f) => (
+                <li key={f.file} className={f.flags.length ? "bad" : ""}><code>{f.file}</code> <span className="muted">+{f.added ?? "?"} −{f.removed ?? "?"}</span>
+                  {f.flags.map((x) => <b key={x} className="flag"> {x === "ci" ? "CI or credentials file" : x === "build" ? "build or test setup" : "test added after the red check"}</b>)}</li>))}</ul></details>
+          </Check>)}
         {item.costUsd != null && <Check ok={null} title={`Cost of this run: $${item.costUsd.toFixed(2)}`} />}
       </ul>
     </div>
@@ -256,12 +345,23 @@ function MergeSummary({ item }: { item: InboxItem }) {
 
 // The plan agent writes "## In short" for people and "## Details" for engineers.
 function PlanView({ plan, assumptions }: { plan: string; assumptions: string[] }) {
-  const m = /^([\s\S]*?)\n?##\s*Details\s*\n([\s\S]*)$/i.exec(plan) ?? /^([^\n]+(?:\n(?!\n)[^\n]+)*)\n\n([\s\S]+)$/.exec(plan);
+  const m = /^([\s\S]*?)\n?##\s*Details\s*\n([\s\S]*)$/i.exec(plan);
+  const hasSummary = /^\s*##\s*In short/i.test(plan);
   const short = (m ? m[1] : plan).replace(/^##\s*In short\s*/i, "").trim();
   return (
     <div className="plan" data-testid="plan-view">
-      <h4>What I will build</h4>
-      <div className="text"><Inline text={short} /></div>
+      {hasSummary ? (
+        <>
+          <h4>What I will build</h4>
+          <div className="text"><Inline text={short} /></div>
+        </>
+      ) : (
+        <>
+          <h4>The plan, in technical words</h4>
+          <p className="muted">The agent did not write a plain summary. To approve it anyway, read the text below. Or ask for a plain version in the box.</p>
+          <div className="text techplan"><Inline text={short} /></div>
+        </>
+      )}
       {assumptions.length > 0 && (
         <>
           <h4>What I decided myself</h4>
@@ -284,7 +384,10 @@ function GateCard({ item, done }: { item: InboxItem; done: () => void }) {
   const [busy, setBusy] = useState(false);
   const send = async (outputs: Record<string, unknown>) => {
     setBusy(true);
-    try { await answer(item, { outputs: note.trim() && hasNote ? { ...outputs, note: note.trim() } : outputs }); setError(null); done(); }
+    const text = note.trim();
+    // "changes" at the merge gate: the implement step reads the instruction as `reason`.
+    const out = text && hasNote ? { ...outputs, note: text, ...(outputs.decision === "changes" ? { reason: text } : {}) } : outputs;
+    try { await answer(item, { outputs: out }); setError(null); done(); }
     catch (e) { setError((e as Error).message); setBusy(false); }
   };
   const last = item.context?.lastOutputs ?? {};
@@ -295,7 +398,9 @@ function GateCard({ item, done }: { item: InboxItem; done: () => void }) {
   return (
     <>
       <p className="gate-question">{item.question}</p>
+      {(item.node === "escalate" || item.node === "escalate-red") && <StuckHelp item={item} />}
       {plan && <PlanView plan={plan} assumptions={assumptions} />}
+      {item.ticketBody && <details className="techplan"><summary>Original ticket text (the plan was written from this: check that they match)</summary><pre className="ticketraw">{item.ticketBody}</pre></details>}
       {draft && (
         <div className="draft" data-testid="issue-draft">
           <h4>{draft.title}</h4>
@@ -317,6 +422,7 @@ function GateCard({ item, done }: { item: InboxItem; done: () => void }) {
         </details>
       )}
       {error && <p className="error" role="alert">{error}</p>}
+      {choice && <AskBox item={item} onTask={hasNote ? setNote : undefined} />}
       {choice ? (
         <>
           {hasNote && <textarea className="note" data-testid="gate-note" rows={2} value={note} onChange={(e) => setNote(e.target.value)}
@@ -344,27 +450,105 @@ function GateCard({ item, done }: { item: InboxItem; done: () => void }) {
   );
 }
 
+const itemKey = (it: InboxItem) => it.gateId + it.runId;
+
+// A question box under an Inbox item: the AI explains it in plain words. It only answers; the decision stays with the person.
+function AskBox({ item, onTask }: { item: InboxItem; onTask?: (task: string) => void }) {
+  const [q, setQ] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [thread, setThread] = useState<{ q: string; a?: string; task?: string | null; err?: string }[]>([]);
+  const send = async () => {
+    const question = q.trim();
+    if (!question || busy) return;
+    setBusy(true);
+    setQ("");
+    setThread((t) => [...t, { q: question }]);
+    try {
+      const r = await askAbout(item, question);
+      setThread((t) => t.map((x, i) => (i === t.length - 1 ? { ...x, a: r.answer, task: r.task } : x)));
+    } catch (e) {
+      setThread((t) => t.map((x, i) => (i === t.length - 1 ? { ...x, err: String(e instanceof Error ? e.message : e) } : x)));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="askbox" data-testid="ask">
+      {thread.map((m, i) => (
+        <div key={i} className="askturn">
+          <p className="askq">{m.q}</p>
+          {m.a ? <><p className="aska" data-testid="ask-answer">{m.a}</p>
+            {m.task && onTask && <button className="secondary" data-testid="ask-use-task" onClick={() => onTask(m.task!)}>Use this as the instruction below</button>}</> : m.err ? <p className="error">{m.err}</p> : <p className="muted">Thinking…</p>}
+        </div>
+      ))}
+      <div className="askrow">
+        <input value={q} placeholder="Not sure? Ask the AI about this…" data-testid="ask-input" maxLength={2000}
+               onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") send(); }} />
+        <button className="secondary" disabled={busy || !q.trim()} onClick={send} data-testid="ask-send">{busy ? "…" : "Ask"}</button>
+      </div>
+    </div>
+  );
+}
+
 function Inbox() {
   const [items, error, refresh] = usePoll(getInbox);
+  // A handled item stays visible for a moment: first a confirmation ("Sent"), then it slides away.
+  const [leaving, setLeaving] = useState<Record<string, { item: InboxItem; phase: "ok" | "out" }>>({});
+  const handled = (it: InboxItem) => {
+    const k = itemKey(it);
+    setLeaving((l) => ({ ...l, [k]: { item: it, phase: "ok" } }));
+    refresh();
+    setTimeout(() => setLeaving((l) => (l[k] ? { ...l, [k]: { ...l[k], phase: "out" } } : l)), 1000);
+    setTimeout(() => setLeaving((l) => { const { [k]: _gone, ...rest } = l; return rest; }), 1400);
+  };
   if (error) return <p className="error">Cannot load the inbox: {error}</p>;
   if (!items) return <p className="muted">Loading…</p>;
-  if (items.length === 0) return <p className="muted" data-testid="inbox-empty">Nothing needs you right now.</p>;
+  const ghosts = Object.values(leaving).map((l) => l.item).filter((g) => !items.some((i) => itemKey(i) === itemKey(g)));
+  const shown = [...items, ...ghosts];
+  if (shown.length === 0) return <p className="muted" data-testid="inbox-empty">Nothing needs you right now.</p>;
   return (
     <div className="cards">
-      {items.map((it) => (
-        <article key={it.gateId + it.runId} className="card" data-testid="inbox-item">
+      {shown.map((it) => {
+        const l = leaving[itemKey(it)];
+        return (
+        <article key={itemKey(it)} className={`card ${l ? `leaving ${l.phase}` : ""}`} data-testid="inbox-item">
+          {l && <div className="sent" data-testid="inbox-sent" role="status"><span className="tick">✓</span> Sent. The factory carries on.</div>}
           <header className="ihead">
-            <h3>{it.kind === "input" ? "Questions before work can start" : GATE_TITLE[it.node] ?? it.question ?? "Needs your decision"}</h3>
+            <h3>{it.kind === "input" ? "Questions before work can start" : it.blocked ? "The factory is blocked on this ticket" : GATE_TITLE[it.node] ?? it.question ?? "Needs your decision"}</h3>
             <div className="muted">
               {it.ticketUrl
                 ? <a className="ticketlink" href={it.ticketUrl} target="_blank" rel="noopener noreferrer">{it.ticket}{it.ticketTitle ? `: ${it.ticketTitle}` : ""}</a>
                 : <>{it.ticket}{it.ticketTitle ? `: ${it.ticketTitle}` : ""}</>}
             </div>
           </header>
-          {it.kind === "input" ? <QuestionCard item={it} done={refresh} /> : <GateCard item={it} done={refresh} />}
+          {it.kind === "input" ? <QuestionCard item={it} done={() => handled(it)} /> : <GateCard item={it} done={() => handled(it)} />}
+          {!l && it.kind === "input" && <AskBox item={it} />}
         </article>
-      ))}
+        );
+      })}
     </div>
+  );
+}
+
+// Is the factory actively working on this Run? Waiting for a person, a finished Run and a paused Run are not "working".
+const WORKING = new Set(["running", "retrying", "following_up"]);
+const NEEDS_YOU = new Set(["waiting_gate", "waiting_input"]);
+export const isWorking = (status: string) => WORKING.has(status);
+
+function Spinner({ title = "In progress" }: { title?: string }) {
+  return <span className="spinner" role="status" aria-label={title} title={title} />;
+}
+
+// The status of a Run: a spinning ring while the factory works, a bell-like dot when it waits for you.
+function StatusPill({ status, testid }: { status: string; testid?: string }) {
+  const label = status.replace(/_/g, " ");
+  return (
+    <span className={`pill ${status}`} data-testid={testid} data-working={isWorking(status) ? "true" : undefined}>
+      {isWorking(status) && <Spinner title={`${label}: the factory is working on it`} />}
+      {NEEDS_YOU.has(status) && <span className="needsdot" title="Waiting for you" />}
+      {status === "queued" && <span className="queuedot" title="Queued: waiting for a free worker" />}
+      {label}
+    </span>
   );
 }
 
@@ -463,7 +647,7 @@ function Issues() {
               <td><a className="ticketlink" href={i.url} target="_blank" rel="noopener noreferrer">#{i.number}</a></td>
               <td>{i.title}</td>
               <td>{i.labels.map((l) => <span key={l.name} className="label" style={{ borderColor: `#${l.color}`, background: `#${l.color}33` }}>{l.name}</span>)}</td>
-              <td>{i.run ? <span className={`pill ${i.run.status}`}>{i.run.status}</span> : i.held ? <span className="muted">on hold</span> : <span className="muted">not started</span>}</td>
+              <td>{i.run ? <StatusPill status={i.run.status} /> : i.held ? <span className="muted">on hold</span> : <span className="muted">not started</span>}</td>
               <td>{!i.run && !i.held && <button disabled={busy === i.number} onClick={() => pick(i)} data-testid={`pick-${i.number}`}>
                 {busy === i.number ? "Picking up…" : i.runs.length ? "Pick up again" : "Pick up"}</button>}</td>
             </tr>
@@ -477,11 +661,33 @@ function Issues() {
 
 function Board() {
   const [runs, error] = usePoll<RunSummary[]>(getRuns, 1500);
+  const [open, setOpen] = useState<Set<string>>(new Set());
+  const [retrying, setRetrying] = useState<Record<string, string>>({});
+  const [confirmStop, setConfirmStop] = useState<string | null>(null);
+  const [note, setNote] = useState<Record<string, string>>({});
+  const act = async (r: RunSummary, what: "stop" | "resume") => {
+    const k = r.ticket + r.runId;
+    setNote((m) => ({ ...m, [k]: what === "stop" ? "Stopping…" : "Continuing…" }));
+    setConfirmStop(null);
+    try { await (what === "stop" ? stopRun : resumeRun)(r.ticket, r.runId); setNote((m) => ({ ...m, [k]: what === "stop" ? "Stopped." : "Queued: it continues from the failed step." })); }
+    catch (e) { setNote((m) => ({ ...m, [k]: `Could not ${what}: ${e instanceof Error ? e.message : e}` })); }
+  };
+  const retry = async (r: RunSummary) => {
+    const k = r.ticket + r.runId;
+    setRetrying((m) => ({ ...m, [k]: "Starting…" }));
+    try { await pickIssue(Number(r.ticket.slice(3))); setRetrying((m) => ({ ...m, [k]: "A new Run is queued." })); }
+    catch (e) { setRetrying((m) => ({ ...m, [k]: `Could not retry: ${e instanceof Error ? e.message : e}` })); }
+  };
+  const toggle = (k: string) => setOpen((o) => { const n = new Set(o); if (!n.delete(k)) n.add(k); return n; });
   if (error) return <p className="error">Cannot load runs: {error}</p>;
   if (!runs) return <p className="muted">Loading…</p>;
   const finished = (r: RunSummary) => ["succeeded", "aborted"].includes(r.status);
-  const cols: [string, RunSummary[]][] = [...PHASES.map(([n]) => n), "Done"].map((name) => [name, runs.filter((r) => {
+  const stopped = (r: RunSummary) => ["failed", "cancelled"].includes(r.status);
+  // The board shows the latest Run of each ticket; older Runs stay in the Runs tab.
+  const latest = runs.filter((r) => runs.every((o) => o.ticket !== r.ticket || o.runId <= r.runId));
+  const cols: [string, RunSummary[]][] = [...PHASES.map(([n]) => n), "Stopped", "Done"].map((name) => [name, latest.filter((r) => {
     if (!r.progress) return false;
+    if (stopped(r)) return name === "Stopped";
     if (finished(r)) return name === "Done";
     return name === phaseOf(r.progress.steps, r.progress.at ?? r.progress.steps.find((s) => s.state !== "succeeded" && s.state !== "skipped")?.id ?? "")
   })]);
@@ -493,14 +699,49 @@ function Board() {
           {list.map((r) => {
             const p = r.progress!;
             const node = p.steps.find((s) => s.id === p.at);
+            const key = r.ticket + r.runId;
+            const isOpen = open.has(key);
             return (
-              <article key={r.ticket + r.runId + name} className={`bcard ${r.status}`} data-testid="board-card">
-                <header><b><Ticket r={r} /></b><span className={`pill ${r.status}`}>{r.status}</span></header>
-                {node && !finished(r) && <div className="bnode">{node.title && node.title !== node.id ? `${node.title} · ${node.id}` : node.id}{p.current && <span className="muted"> #{p.current.attempt}</span>}</div>}
+              <article key={key + name} className={`bcard ${r.status} ${isOpen ? "open" : ""}`} data-testid="board-card" role="button" tabIndex={0}
+                title={isOpen ? "Click to hide details" : "Click for details"} onClick={() => toggle(key)}
+                onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(key); } }}>
+                <header><b onClick={(e) => e.stopPropagation()}><Ticket r={r} /></b><StatusPill status={r.status} /></header>
+                {node && !finished(r) && !stopped(r) && <div className="bnode">{node.title && node.title !== node.id ? node.title : node.id}</div>}
                 {r.status === "waiting_gate" && <div className="needs">Waiting for you</div>}
-                {r.reason && r.status !== "running" && <small className="muted">{r.reason}</small>}
+                {stopped(r) && (
+                  <div className="stoppedline" onClick={(e) => e.stopPropagation()}>
+                    <span>Nothing is running.</span>
+                    <button disabled={!!note[key]} onClick={() => act(r, "resume")} data-testid="resume"
+                      title="Run the step that failed again, and carry on from there. Good for a flaky test or a crashed agent.">Retry failed step</button>
+                    {/^gh-\d+$/.test(r.ticket) && <button className="secondary" disabled={!!retrying[key]} onClick={() => retry(r)} data-testid="retry"
+                      title="Throw this Run away and start a new one from the beginning.">Start over</button>}
+                    {(note[key] || retrying[key]) && <small className="muted">{note[key] || retrying[key]}</small>}
+                  </div>
+                )}
                 <div className="phasebar">{p.steps.map((st) => <StepBox key={st.id} st={st} />)}</div>
-                <small className="muted">${p.costUsd.toFixed(2)} · {ago(r.updatedAt)} ago{p.lastActivity ? ` · ${p.lastActivity}` : ""}</small>
+                {!stopped(r) && !finished(r) && (
+                  <div className="stoprow" onClick={(e) => e.stopPropagation()}>
+                    {confirmStop === key ? (
+                      <div className="confirm" role="alertdialog" aria-label="Confirm stop">
+                        <span>Stop this ticket? The work so far is kept. You can continue it later.</span>
+                        <button className="danger" onClick={() => act(r, "stop")} data-testid="stop-yes">Yes, stop</button>
+                        <button className="secondary" onClick={() => setConfirmStop(null)} data-testid="stop-no">No</button>
+                      </div>
+                    ) : note[key] ? <small className="muted">{note[key]}</small>
+                      : <button className="stopbtn" onClick={() => setConfirmStop(key)} data-testid="stop" title="Stop working on this ticket">■ Stop</button>}
+                  </div>
+                )}
+                {isOpen && (
+                  <div className="bdetails" data-testid="board-details">
+                    {node && !finished(r) && <div>Step: {node.id}{p.current && <span className="muted"> · attempt #{p.current.attempt}</span>}</div>}
+                    {r.status === "failed" && <div>The factory gave up: {r.reason || "unknown reason"}. Nothing is expected from you. Retry starts a fresh Run for the same issue; if it fails the same way again, the issue or the setup needs a look.</div>}
+                    {r.status === "cancelled" && <div>This Run was cancelled on purpose{r.reason ? `: ${r.reason}` : ""}. Nothing is expected from you. Use Retry if you still want this issue built.</div>}
+                    {r.reason && !stopped(r) && r.status !== "running" && <div className="muted">{r.reason}</div>}
+                    <div className="muted">Run {r.runId}</div>
+                    <div className="muted">${p.costUsd.toFixed(2)} · updated {ago(r.updatedAt)} ago</div>
+                    {p.lastActivity && <div className="muted">{p.lastActivity}</div>}
+                  </div>
+                )}
               </article>
             );
           })}
@@ -522,7 +763,7 @@ function Runs() {
         {runs.map((r) => r.progress ? (
           <tr key={r.ticket + r.runId} data-testid="run-row">
             <td><Ticket r={r} /></td><td>{r.runId}</td>
-            <td><span className={`pill ${r.status}`} data-testid="run-status">{r.status}</span>{r.reason && <small className="muted"> {r.reason}</small>}</td>
+            <td><StatusPill status={r.status} testid="run-status" />{r.reason && <small className="muted"> {r.reason}</small>}</td>
             <td data-testid="run-progress">
               <div className="phasebar">{r.progress.steps.map((st) => <StepBox key={st.id} st={st} />)}</div>
               <small>step {Math.min(r.progress.stepsDone + 1, r.progress.stepsTotal)} of {r.progress.stepsTotal}
@@ -535,7 +776,7 @@ function Runs() {
         ) : (
           <tr key={r.ticket + r.runId} data-testid="run-row">
             <td>{r.ticket}</td><td>{r.runId}</td>
-            <td><span className={`pill ${r.status}`} data-testid="run-status">{r.status}</span></td>
+            <td><StatusPill status={r.status} testid="run-status" /></td>
             <td colSpan={3} className="muted">Restart the factory server to see progress.</td>
           </tr>
         ))}
@@ -544,21 +785,92 @@ function Runs() {
   );
 }
 
-export function App() {
-  const [tab, setTab] = useState<"inbox" | "runs" | "board" | "issues">("inbox");
-  const [inbox] = usePoll(getInbox, 3000);
+function SettingsPage() {
+  const [s, error, refresh] = usePoll(getSettings, 3000);
+  const [msg, setMsg] = useState<string | null>(null);
+  if (error) return <p className="error">Cannot load the settings: {error}</p>;
+  if (!s) return <p className="muted">Loading…</p>;
+  const change = async (n: number) => {
+    if (!Number.isInteger(n) || n < 1 || n > s.limit) return;
+    try { await setMaxWorkers(n); setMsg("Saved."); refresh(); } catch (e) { setMsg(`Could not save: ${e instanceof Error ? e.message : e}`); }
+  };
   return (
-    <main className={tab === "board" || tab === "issues" ? "wide" : ""}>
-      <h1>Factory</h1>
+    <div className="card settings">
+      <label className="field">
+        <span>Tickets worked on at the same time</span>
+        <input type="number" min={1} max={s.limit} value={s.maxWorkers} data-testid="max-workers" onChange={(e) => change(Number(e.target.value))} />
+      </label>
+      <p className="muted">Right now {s.working} working, {s.queued} waiting for a free place. Each extra ticket uses AI budget and computer power at the same time.
+        Lowering the number never stops a ticket that is already working; it only holds back new ones. Allowed: 1 to {s.limit}. The choice is remembered.</p>
+      <label className="field check">
+        <input type="checkbox" checked={s.autoMerge} data-testid="auto-merge"
+          onChange={async (e) => { try { await setAutoMerge(e.target.checked); setMsg("Saved."); refresh(); } catch (er) { setMsg(`Could not save: ${er instanceof Error ? er.message : er}`); } }} />
+        <span>Merge pull requests without asking me</span>
+      </label>
+      <p className="muted">Off by default. When on, the factory merges a pull request by itself only if the tests, the guard and the review passed,
+        the checks on GitHub are green, GitHub says it merges cleanly onto the exact commit that was reviewed, and no CI, credential or build file
+        was changed. Anything else still waits for you in the Inbox.</p>
+      {msg && <small className="muted" data-testid="settings-msg">{msg}</small>}
+    </div>
+  );
+}
+
+function Glossary({ focus }: { focus: string | null }) {
+  const [entries, error] = usePoll(getGlossary, 30000);
+  const [filter, setFilter] = useState("");
+  useEffect(() => {
+    if (focus && entries) document.getElementById(`term-${focus}`)?.scrollIntoView({ block: "center" });
+  }, [focus, entries]);
+  if (error) return <p className="error">Cannot load the glossary: {error}</p>;
+  if (!entries) return <p className="muted">Loading…</p>;
+  const q = filter.trim().toLowerCase();
+  const shown = entries.filter((e) => !q || [e.term, e.definition, e.context, ...e.avoid].some((t) => t.toLowerCase().includes(q)));
+  return (
+    <>
+      <input className="filter" type="search" placeholder={`Filter ${entries.length} words`} value={filter} data-testid="glossary-filter"
+        onChange={(e) => setFilter(e.target.value)} />
+      {shown.length === 0 && <p className="muted">No word matches “{filter}”.</p>}
+      <dl className="glossary">
+        {shown.map((e) => (
+          <div key={e.slug} id={`term-${e.slug}`} className={`entry ${e.slug === focus ? "focus" : ""}`} data-testid="glossary-entry">
+            <dt><a href={`#/glossary/${e.slug}`}>{e.term}</a>{e.context && <small className="ctx">{e.context}</small>}</dt>
+            <dd>{e.definition}{e.avoid.length > 0 && <span className="muted"> Do not say: {e.avoid.join(", ")}.</span>}</dd>
+          </div>
+        ))}
+      </dl>
+    </>
+  );
+}
+
+export function App() {
+  const [tab, setTab] = useState<"inbox" | "runs" | "board" | "issues" | "glossary" | "settings">(() => (location.hash.startsWith("#/glossary") ? "glossary" : "inbox"));
+  const [focus, setFocus] = useState<string | null>(() => location.hash.split("/")[2] ?? null);
+  useEffect(() => {
+    const on = () => { if (location.hash.startsWith("#/glossary")) { setTab("glossary"); setFocus(location.hash.split("/")[2] ?? null); } };
+    window.addEventListener("hashchange", on);
+    return () => window.removeEventListener("hashchange", on);
+  }, []);
+  const [inbox] = usePoll(getInbox, 3000);
+  const [allRuns] = usePoll<RunSummary[]>(getRuns, 4000);
+  const working = (allRuns ?? []).filter((r) => isWorking(r.status)).length;
+  return (
+    <main>
+      <h1 className="brand"><span className="logostack" role="img" aria-label="Sweet Mustard"><img src={logoTop} alt="" className="logo-top" /><img src={logoBottom} alt="" className="logo-bottom" /></span><span>Factory</span>
+        <button className={`gear ${tab === "settings" ? "active" : ""}`} onClick={() => setTab(tab === "settings" ? "inbox" : "settings")} title="Settings" aria-label="Settings" data-testid="open-settings">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></svg>
+        </button></h1>
       <nav>
         <button className={tab === "inbox" ? "active" : ""} onClick={() => setTab("inbox")} data-testid="tab-inbox">
-          Inbox{inbox && inbox.length > 0 ? <span className="badge" data-testid="inbox-count">{inbox.length}</span> : null}
+          Inbox<span className="navslot badgeslot">{inbox && inbox.length > 0 ? <span className="badge" data-testid="inbox-count">{inbox.length}</span> : null}</span>
         </button>
-        <button className={tab === "runs" ? "active" : ""} onClick={() => setTab("runs")} data-testid="tab-runs">Runs</button>
-        <button className={tab === "board" ? "active" : ""} onClick={() => setTab("board")} data-testid="tab-board">Board</button>
-        <button className={tab === "issues" ? "active" : ""} onClick={() => setTab("issues")} data-testid="tab-issues">Issues</button>
+        <button className={tab === "runs" ? "active" : ""} onClick={() => setTab("runs")} data-testid="tab-runs">Runs<span className="navslot">{working > 0 && <Spinner title={`${working} running`} />}</span></button>
+        <button className={tab === "board" ? "active" : ""} onClick={() => setTab("board")} data-testid="tab-board">Board<span className="navslot">{working > 0 && <Spinner title={`${working} running`} />}</span></button>
+        <button className={tab === "issues" ? "active" : ""} onClick={() => setTab("issues")} data-testid="tab-issues">Pick up ticket</button>
+        <button className={tab === "glossary" ? "active" : ""} onClick={() => { setTab("glossary"); setFocus(null); history.replaceState(null, "", "#/glossary"); }} data-testid="tab-glossary">Glossary</button>
       </nav>
-      {tab === "inbox" ? <Inbox /> : tab === "board" ? <Board /> : tab === "issues" ? <Issues /> : <Runs />}
+      <div className={tab === "board" || tab === "issues" ? "" : "narrow"}>
+      {tab === "settings" ? <SettingsPage /> : tab === "glossary" ? <Glossary focus={focus} /> : tab === "inbox" ? <Inbox /> : tab === "board" ? <Board /> : tab === "issues" ? <Issues /> : <Runs />}
+      </div>
     </main>
   );
 }

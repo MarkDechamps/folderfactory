@@ -32,6 +32,14 @@ class NeedsInput(Exception):
         self.summary = summary
 
 
+class Blocked(Exception):
+    """The task cannot be done as specified (for example a ticket it depends on is not merged). A person decides: retry later or abort."""
+
+    def __init__(self, reason: str):
+        super().__init__("blocked: " + reason)
+        self.reason = reason
+
+
 class UsageLimited(Exception):
     """A usage window is exhausted; the Run pauses (``paused_limit``) and does not burn a retry."""
 

@@ -15,6 +15,9 @@ export type InboxItem = {
   summary: string | null;
   createdAt: string;
   merge: { ok: boolean; reason: string | null } | null;
+  blocked?: boolean;
+  ticketBody?: string | null;
+  changes?: { total: number; flagged: number; files: { file: string; added: number | null; removed: number | null; flags: string[] }[] } | null;
   context: { completed: string[]; lastOutputs: Record<string, Record<string, unknown>> } | null;
 };
 
@@ -49,7 +52,7 @@ async function json<T>(res: Response): Promise<T> {
 export const getInbox = () => fetch("/api/inbox").then((r) => json<InboxItem[]>(r));
 export const getRuns = () => fetch("/api/runs").then((r) => json<RunSummary[]>(r));
 
-export const answer = (item: InboxItem, payload: { answers?: string[]; outputs?: Record<string, unknown> }) =>
+export const answer = (item: InboxItem, payload: { answers?: string[]; remarks?: string; outputs?: Record<string, unknown> }) =>
   fetch(`/api/inbox/${item.ticket}/${item.runId}/${item.gateId}/answer`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -72,3 +75,22 @@ export const pickIssue = (n: number) =>
   fetch(`/api/issues/${n}/pick`, { method: "POST" }).then((r) => json<{ ticket: string; runId: string }>(r));
 export const scoutTechDebt = () =>
   fetch("/api/tech-debt", { method: "POST" }).then((r) => json<{ ticket: string; runId: string }>(r));
+
+export type GlossaryEntry = { slug: string; term: string; definition: string; avoid: string[]; context: string };
+export const getGlossary = () => fetch("/api/glossary").then((r) => json<GlossaryEntry[]>(r));
+
+export type Settings = { maxWorkers: number; limit: number; working: number; queued: number; autoMerge: boolean };
+export const getSettings = () => fetch("/api/settings").then((r) => json<Settings>(r));
+export const setMaxWorkers = (maxWorkers: number) =>
+  fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ maxWorkers }) }).then((r) => json<Settings>(r));
+
+const post = (url: string) => fetch(url, { method: "POST" }).then(async (r) => { if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail ?? `HTTP ${r.status}`); return r.json(); });
+export const stopRun = (ticket: string, runId: string) => post(`/api/runs/${ticket}/${runId}/stop`);
+export const resumeRun = (ticket: string, runId: string) => post(`/api/runs/${ticket}/${runId}/resume`);
+
+export const askAbout = (item: InboxItem, question: string) =>
+  fetch(`/api/inbox/${item.ticket}/${item.runId}/${item.gateId}/ask`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question }),
+  }).then((r) => json<{ answer: string; task: string | null }>(r));
+export const setAutoMerge = (autoMerge: boolean) =>
+  fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ autoMerge }) }).then((r) => json<Settings>(r));

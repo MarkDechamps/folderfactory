@@ -29,6 +29,26 @@ class Project:
     def data_dir(self) -> Path:
         return Path(self.doc["dataDir"]).expanduser()
 
+    def glossary_entries(self) -> list[dict]:
+        """The domain language of this Project: the CONTEXT.md / GLOSSARY.md files of its change and reference
+        repositories (read from the engine's cache clone, on the base branch), then the factory's own glossary."""
+        from . import glossary as g
+
+        groups: list[list[dict]] = []
+        for name in self.doc.get("repos", {}):
+            cache = self.data_dir / "cache" / f"{name}.git"
+            if cache.exists():
+                groups += g.load_git(cache, self.doc.get("baseBranch", "main"))
+        groups.append(g.load(self.glossary_path))
+        return g.merge(groups)
+
+    @property
+    def glossary_path(self) -> Path:
+        """The project's own `glossary` file if set, else the factory's GLOSSARY.md."""
+        if "glossary" in self.doc:
+            return (self.path.parent / self.doc["glossary"]).resolve()
+        return Path(__file__).resolve().parents[3] / "GLOSSARY.md"
+
     @property
     def runs_dir(self) -> Path:
         return self.data_dir / "runs"
@@ -46,7 +66,7 @@ class Project:
 
     def public_inputs(self) -> dict:
         """What goes into a Run record: project facts only, never credentials."""
-        keep = ("repos", "testCommand", "junitGlob", "baseBranch")
+        keep = ("repos", "testCommand", "junitGlob", "baseBranch", "warmCommand")
         return {k: self.doc[k] for k in keep if k in self.doc}
 
 
@@ -100,7 +120,8 @@ class GithubIntake:
 
     def list(self) -> list[dict]:
         return [{"number": i["number"], "title": i["title"], "url": i["html_url"], "createdAt": i.get("created_at"),
-                 "labels": [{"name": l["name"], "color": l.get("color") or "ededed"} for l in i.get("labels", [])]}
+                 "labels": [{"name": l["name"], "color": l.get("color") or "ededed"} for l in i.get("labels", [])],
+                 "body": i.get("body") or ""}
                 for i in self.gh.list_open_issues()]
 
     def pick(self, number: int) -> Path:
@@ -206,6 +227,7 @@ def build_worker(project: Project):
     if mode == "oauth":
         extra_env["CLAUDE_CODE_OAUTH_TOKEN"] = secret
     agent = ContainerAgent(image=project.doc["agentImage"], profile=profile, extra_env=extra_env, extra_mounts=list(build_mounts),
-                           skills_dir=(project.bundle_dir / "skills") if (project.bundle_dir / "skills").exists() else None)
-    worker = Worker(project.runs_dir, lambda: agent, builtins=Builtins(services))
+                           skills_dir=(project.bundle_dir / "skills") if (project.bundle_dir / "skills").exists() else None,
+                           lessons_path=project.data_dir / "lessons.md")
+    worker = Worker(project.runs_dir, lambda: agent, builtins=Builtins(services), settings_path=project.data_dir / "settings.json")
     return worker, net.down

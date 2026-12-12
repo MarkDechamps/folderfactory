@@ -9,10 +9,35 @@ const { chromium } = require('playwright');
     await p.goto(base);
     await p.waitForSelector('[data-testid=inbox-item]', { timeout: 20000 });
     log.push('question card shown: ' + (await p.textContent('[data-testid=inbox-item]')).slice(0, 60));
+    const term = p.locator('[data-testid=inbox-item] a.term').first();
+    if ((await term.getAttribute('data-tip')) !== 'One execution of a flow.') throw new Error('glossary tooltip missing');
+    if (!(await p.textContent('.briefing')).includes('cannot start until')) throw new Error('briefing missing');
+    await term.hover();
+    await p.screenshot({ path: out + '/0-tooltip.png' });
+    const [tab] = await Promise.all([p.context().waitForEvent('page'), term.click()]);
+    await tab.waitForSelector('[data-testid=glossary-entry].focus', { timeout: 10000 });
+    await tab.fill('[data-testid=glossary-filter]', 'pauses');
+    if ((await tab.locator('[data-testid=glossary-entry]').count()) !== 1) throw new Error('filter must narrow the list');
+    log.push('glossary tab opened on the term, filter works');
+    await tab.close();
+    // In-progress indicator: show the Run as running (response faked) and look for the spinners.
+    await p.route('**/api/runs', async (route) => {
+      const res = await route.fetch(); const runs = await res.json();
+      runs.forEach((r) => { r.status = 'running'; });
+      await route.fulfill({ response: res, json: runs });
+    });
+    await p.click('[data-testid=tab-board]');
+    await p.waitForSelector('[data-testid=board-card] .pill[data-working=true] .spinner', { timeout: 10000 });
+    await p.waitForSelector('[data-testid=tab-board] .spinner', { timeout: 8000 }); // the tab polls every 4 s
+    await p.screenshot({ path: out + '/0-working.png' });
+    await p.unroute('**/api/runs');
+    await p.click('[data-testid=tab-inbox]');
+    log.push('spinner shown for a working run');
     const send = p.locator('[data-testid=send-answers]');
     if (!(await send.isDisabled())) throw new Error('send must be disabled until every question has an answer');
     await p.fill('[data-testid=answer-0]', 'postgres');
     await p.fill('[data-testid=answer-1]', '5432');
+    await p.fill('[data-testid=remarks]', 'Keep it simple.');
     await p.screenshot({ path: out + '/1-question.png' });
     await send.click();
     await p.waitForSelector('[data-testid=choice-approve]', { timeout: 20000 });

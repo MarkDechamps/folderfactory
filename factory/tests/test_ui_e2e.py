@@ -46,11 +46,13 @@ def free_port() -> int:
 def test_question_answer_gate_round_trip_in_a_real_browser(tmp_path):
     root = tmp_path / "runs"
     RunRecord.create(root, ticket="gh-12", run_id="r1", flow=ask_flow(), fs=Fs(fsync=False))
-    agent = FakeAgent({"grill": [NeedsInput(["Which database?", "Which port?"]), {"spec": "use postgres"}]})
+    agent = FakeAgent({"grill": [NeedsInput(["Which database?", "Which port?"], summary="This Run builds the storage layer. It cannot start until it knows the database."), {"spec": "use postgres"}]})
     worker = Worker(root, lambda: agent, interval=0.3)
+    gl = tmp_path / "GLOSSARY.md"
+    gl.write_text("**Run**:\nOne execution of a flow.\n_Avoid_: Job\n\n**Gate**:\nA node where a run pauses.\n", "utf-8")
     worker.start()
     port = free_port()
-    server = uvicorn.Server(uvicorn.Config(create_app(root, worker, ui_dir=UI / "dist"), host="0.0.0.0", port=port, log_level="warning"))
+    server = uvicorn.Server(uvicorn.Config(create_app(root, worker, ui_dir=UI / "dist", glossary=gl), host="0.0.0.0", port=port, log_level="warning"))
     t = threading.Thread(target=server.run, daemon=True)
     t.start()
     while not server.started:
@@ -73,6 +75,7 @@ def test_question_answer_gate_round_trip_in_a_real_browser(tmp_path):
     assert rec.run["status"] == "succeeded"
     gate = json.loads((rec.dir / "gates" / "grill-1-in1.json").read_text())
     assert gate["answers"] == ["postgres", "5432"]
+    assert gate["remarks"] == "Keep it simple."
     assert json.loads((rec.dir / "gates" / "approve-1.json").read_text())["answer"] == {"decision": "approve"}
     assert (out / "3-runs.png").exists()
     keep = ROOT / "ui" / "e2e" / "screenshots"

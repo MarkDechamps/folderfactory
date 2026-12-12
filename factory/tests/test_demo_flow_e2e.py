@@ -84,7 +84,7 @@ def drive(rec, agent, services, answers=ANSWERS, max_rounds=20):
         rec = RunRecord.load(rec.dir, fs=Fs(fsync=False))
         status = Engine(agent, builtins=Builtins(services)).run(rec)
         rec = RunRecord.load(rec.dir, fs=Fs(fsync=False))
-        if status in ("succeeded", "failed"):
+        if status in ("succeeded", "failed", "aborted"):
             return rec
         for p in sorted((rec.dir / "gates").glob("*.json")):
             g = json.loads(p.read_text())
@@ -93,7 +93,8 @@ def drive(rec, agent, services, answers=ANSWERS, max_rounds=20):
             if g.get("kind") == "input":
                 answer_input(rec, g["id"], ["No, addition only."] * len(g["questions"]))
             else:
-                answer_gate(rec, g["id"], answers[g["node"]])
+                a = answers[g["node"]]
+                answer_gate(rec, g["id"], a.pop(0) if isinstance(a, list) else a)
     raise AssertionError("Run did not finish")
 
 
@@ -135,8 +136,8 @@ def test_stuck_run_escalates_and_stops_when_the_human_aborts(world):
     rec, services, fake, remote = world
     agent = ScriptedAgent(implement_fixes_on_retry=False)  # implement never gets it right
     rec = drive(rec, agent, services)
-    assert rec.run["status"] == "failed"
-    assert "no edge" in rec.run["reason"] and "escalate" in rec.run["reason"]
+    assert rec.run["status"] == "aborted"  # the human chose abort: that is not a failure
+    assert "escalate" in rec.run["reason"] and "Aborted by you" in rec.run["reason"]
     seq = names(rec)
     assert seq.count("implement") == 4  # first try + 3 loop retries
     assert "open-pr" not in seq and not fake.prs  # nothing was published
@@ -149,3 +150,71 @@ def test_review_failure_loops_back_to_implement(world):
     assert rec.run["status"] == "succeeded"
     assert names(rec).count("review") == 2
     assert agent.calls["implement"][-1]["reason"] == "fix the thing the reviewer found"  # the reviewer's brief reaches the fixer
+
+
+def test_merge_gate_can_send_the_run_back_with_changes(world):
+    rec, services, fake, remote = world
+    agent = ScriptedAgent()
+    answers = {**ANSWERS, "merge-approval": [{"decision": "changes", "reason": "Add a CHANGELOG entry."}, {"decision": "merge"}]}
+    rec = drive(rec, agent, services, answers)
+    assert rec.run["status"] == "succeeded", (rec.run.get("reason"), names(rec))
+    # the person's instruction reached the implement step, and the Run came back to the merge gate
+    assert any("CHANGELOG" in (c.get("reason") or "") for c in agent.calls["implement"])
+    assert names(rec).count("merge-approval") == 2
+
+
+def test_failed_checks_go_back_to_the_fix_loop_without_a_human(world):
+    rec, services, fake, remote = world
+    agent = ScriptedAgent()
+    gh = services.github
+    real = gh.checks
+    state = {"n": 0}
+
+    def checks(n):  # the first look at the PR finds a red check, the next one finds green
+        state["n"] += 1
+        return {"state": "failure", "total": 1, "failed": ["webapp-ci"], "pending": []} if state["n"] == 1 else real(n)
+    gh.checks = checks
+    rec = drive(rec, agent, services)
+    assert rec.run["status"] == "succeeded", (rec.run.get("reason"), names(rec))
+    assert "webapp-ci" in agent.calls["implement"][-1]["reason"]
+    assert names(rec).count("follow-up") == 2
+
+
+def test_auto_merge_approves_only_when_everything_is_proven(world, tmp_path):
+    from factory.server import Worker
+    rec, services, fake, remote = world
+    agent = ScriptedAgent()
+    answers = {**ANSWERS, "merge-approval": []}  # stop at the merge gate: drive pops from an empty list -> IndexError
+    try:
+        drive(rec, agent, services, answers)
+    except IndexError:
+        pass
+    rec = RunRecord.load(rec.dir, fs=Fs(fsync=False))
+    assert rec.run["status"] == "waiting_gate"
+    worker = Worker(rec.dir.parent.parent, lambda: agent, builtins=Builtins(services), settings_path=tmp_path / "settings.json")
+    assert worker.auto_merge_ready() == 0  # off by default
+    worker.set_auto_merge(True)
+    assert Worker(rec.dir.parent.parent, lambda: agent, settings_path=tmp_path / "settings.json").auto_merge is True  # remembered
+    fake.prs[1]["mergeable_state"] = "blocked"
+    assert worker.auto_merge_ready() == 0  # GitHub blocks it: not merged
+    fake.prs[1]["mergeable_state"] = "clean"
+    assert worker.auto_merge_ready() == 1
+    rec = drive(rec, agent, services, ANSWERS)
+    assert rec.run["status"] == "succeeded" and fake.prs[1]["merged"] is True
+
+
+def test_a_pull_request_that_starts_conflicting_at_the_merge_gate_goes_back_to_be_fixed(world, tmp_path):
+    from factory.server import Worker
+    rec, services, fake, remote = world
+    agent = ScriptedAgent()
+    try:
+        drive(rec, agent, services, {**ANSWERS, "merge-approval": []})
+    except IndexError:
+        pass
+    worker = Worker(rec.dir.parent.parent, lambda: agent, builtins=Builtins(services), settings_path=tmp_path / "s.json")  # auto-merge stays off
+    fake.prs[1]["mergeable"], fake.prs[1]["mergeable_state"] = False, "dirty"  # another ticket merged first
+    assert worker.auto_merge_ready() == 1
+    fake.prs[1]["mergeable"], fake.prs[1]["mergeable_state"] = True, "clean"
+    rec = drive(RunRecord.load(rec.dir, fs=Fs(fsync=False)), agent, services, ANSWERS)
+    assert rec.run["status"] == "succeeded"
+    assert any("merge conflicts" in (c.get("reason") or "") for c in agent.calls["implement"])

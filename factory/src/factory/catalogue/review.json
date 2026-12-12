@@ -26,7 +26,7 @@
   "implementations": [
     {
       "type": "agent",
-      "prompt": "Review the change on this branch against the plan and the project glossary. Verdict fail only for real defects (correctness, missing criteria, security); list findings with file and line. Also set `reason`: empty when the verdict is pass, otherwise a self-contained, actionable brief for the engineer who will fix it (every defect, where it is, what to change). The engineer sees only `reason`, not `findings`.",
+      "prompt": "Review the change on this branch against the plan and the project glossary. Read the change with `git diff origin/<base>...HEAD` (and the files it touches). Do NOT run builds or tests: the factory already ran them and they passed, and each build costs minutes. Verdict fail only for real defects (correctness, missing criteria, security, and any rule the repository's own documents state for changes like this one: for example a required CHANGELOG entry, a required test in the module that changed, naming from the glossary); list findings with file and line. Also set `reason`: empty when the verdict is pass, otherwise a self-contained, actionable brief for the engineer who will fix it (every defect, where it is, what to change). The engineer sees only `reason`, not `findings`.",
       "skills": [],
       "maxTurns": 20
     }

@@ -19,6 +19,24 @@ if [ -n "$pids" ] && [ "$restart" = 0 ]; then
   echo "A server for this project is already running (pid $pids). Stop it first: kill $pids, or use --restart" >&2; exit 1
 fi
 
+if ! command -v docker >/dev/null 2>&1; then
+  echo "Docker is not installed (the 'docker' command was not found). Install Docker Desktop (or Docker Engine) and try again." >&2; exit 1
+fi
+if ! docker_err="$(docker info 2>&1 >/dev/null)"; then
+  echo "Docker is installed but not running (or not reachable)." >&2
+  if grep -qi microsoft /proc/version 2>/dev/null; then
+    echo "  Start Docker Desktop on Windows and make sure WSL integration is enabled for this distro" >&2
+    echo "  (Docker Desktop > Settings > Resources > WSL integration), then rerun." >&2
+  elif [ "$(uname -s)" = Darwin ]; then
+    echo "  Start Docker Desktop (open -a Docker), wait until it says it is running, then rerun." >&2
+  else
+    echo "  Start the daemon (e.g. 'sudo systemctl start docker') or Docker Desktop, then rerun." >&2
+    echo "  If it is running, check that your user may access it (docker group / permissions)." >&2
+  fi
+  echo "Details: $(printf '%s' "$docker_err" | head -n 1)" >&2
+  exit 1
+fi
+
 if [ -f "$HOME/.factory/env" ]; then
   set -a; . "$HOME/.factory/env"; set +a
 fi
@@ -84,6 +102,8 @@ for _ in $(seq 1 100); do
   if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
     started=1
     echo "Server started on http://localhost:$port (pid $srv). Ctrl-C to stop." >&2
+    # Let the Claude Code mod show the real URL.
+    echo "http://localhost:$port" > "$(dirname "$project")/server_url" 2>/dev/null || true
     break
   fi
   sleep 0.2

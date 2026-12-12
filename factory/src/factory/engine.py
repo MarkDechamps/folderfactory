@@ -29,11 +29,12 @@ from typing import Any, Callable
 
 from jsonschema import Draft202012Validator
 
-from .agent import NeedsInput, UsageLimited
+from .agent import Blocked, NeedsInput, UsageLimited
 from .flow import validate_flow
 from .runrecord import Attempt, RunRecord, list_runs, now
 
-TERMINAL = {"succeeded", "failed", "cancelled", "reverted", "proven"}
+TRANSIENT_FREE = 2
+TERMINAL = {"succeeded", "failed", "cancelled", "reverted", "proven", "aborted"}
 OPS = {
     "eq": lambda a, b: a == b,
     "ne": lambda a, b: a != b,
@@ -142,6 +143,7 @@ class State:
     outputs: dict[str, dict] = field(default_factory=dict)  # latest outputs per node
     blackboard: dict[str, Any] = field(default_factory=dict)  # latest value per port name
     error: str | None = None
+    aborted: str | None = None  # a person chose "abort" at a gate
 
 
 def edge_fires(edge: dict, outputs: dict) -> bool:
@@ -186,6 +188,9 @@ def replay(flow: dict, rec: RunRecord) -> State:
         if not edges:
             continue
         fired = [e["to"] for e in edges if edge_fires(e, outputs)]
+        if not fired and outputs.get("decision") == "abort":
+            st.aborted = f"Aborted by you at {n!r}."
+            continue
         if not fired:
             st.error = f"node {n!r} finished but no edge matches its outputs"
             continue
@@ -193,9 +198,12 @@ def replay(flow: dict, rec: RunRecord) -> State:
     st.pending = [n for n in order if n in pending]
     for n in st.pending:
         act = st.succeeded.get(n, 0) + 1
-        st.failed_in_activation[n] = sum(
-            1 for a in rec.attempts(n) if a["status"] == "failed" and a.get("activation") == act
-        )
+        resumed_at = rec.run.get("resumedAt") or ""  # a person chose "continue from the failed step": earlier failures are forgiven
+        failed = [a for a in rec.attempts(n) if a["status"] == "failed" and a.get("activation") == act and (a.get("finishedAt") or "") > resumed_at]
+        # A crash or kill of the agent process (not a verdict of the agent) is not the implementation's fault:
+        # the first TRANSIENT_FREE of them per activation do not count towards "all implementations failed".
+        free = min(sum(1 for a in failed if a.get("transient")), TRANSIENT_FREE)
+        st.failed_in_activation[n] = len(failed) - free
     return st
 
 
@@ -290,7 +298,7 @@ def answer_gate(rec: RunRecord, gate_id: str, outputs: dict) -> None:
     path = _gate_path(rec, gate_id)
     gate = json.loads(path.read_text("utf-8"))
     node = next(n for n in rec.flow()["nodes"] if n["id"] == gate["node"])
-    problem = check_outputs(node, outputs)
+    problem = check_outputs({"outputs": gate["outputs"]} if gate.get("blocked") else node, outputs)
     if problem:
         raise ValueError(problem.replace("contract mismatch", "invalid answer"))
     gate.update({"status": "answered", "answer": outputs, "answeredAt": now()})
@@ -300,7 +308,7 @@ def answer_gate(rec: RunRecord, gate_id: str, outputs: dict) -> None:
         rec.set_status("queued")
 
 
-def answer_input(rec: RunRecord, gate_id: str, answers: list[str]) -> None:
+def answer_input(rec: RunRecord, gate_id: str, answers: list[str], remarks: str = "") -> None:
     """Answer the questions of an agent that needs input; the Run is re-queued."""
     path = _gate_path(rec, gate_id)
     gate = json.loads(path.read_text("utf-8"))
@@ -308,11 +316,23 @@ def answer_input(rec: RunRecord, gate_id: str, answers: list[str]) -> None:
         raise ValueError(f"{gate_id} is not an input request")
     if len(answers) != len(gate["questions"]):
         raise ValueError(f"expected {len(gate['questions'])} answers, got {len(answers)}")
-    gate.update({"status": "answered", "answers": answers, "answeredAt": now()})
+    gate.update({"status": "answered", "answers": answers, "remarks": remarks.strip(), "answeredAt": now()})
     rec.fs.atomic_write(path, (json.dumps(gate, indent=2, sort_keys=True) + "\n").encode())
     rec._append_event("input.answered", {"gate": gate_id})
     if rec.run["status"] == "waiting_input":
         rec.set_status("queued")
+
+
+def _pending_blocked_gate(rec: RunRecord, nid: str, activation: int) -> dict | None:
+    """The 'work is blocked' gate of this activation that still decides what happens next (open, or answered but not yet used)."""
+    d = rec.dir / "gates"
+    if not d.exists():
+        return None
+    for p in sorted(d.glob(f"{nid}-{activation}-blocked*.json")):
+        g = json.loads(p.read_text("utf-8"))
+        if g["status"] == "open" or not g.get("consumed"):
+            return g
+    return None
 
 
 def _open_input_gate(rec: RunRecord, nid: str, activation: int) -> str | None:
@@ -331,8 +351,11 @@ def _open_input_gate(rec: RunRecord, nid: str, activation: int) -> str | None:
 class Engine:
     def __init__(self, agent, *, builtins=None, can_start: Callable[[dict, dict], str | None] | None = None,
                  before_execute: Callable[[str, dict], None] | None = None,
-                 lease_ttl: float = 60.0):
+                 lease_ttl: float = 60.0, should_stop: Callable[[], bool] | None = None,
+                 cancelled: Callable[[], bool] | None = None):
         self.agent = agent
+        self.should_stop = should_stop
+        self.cancelled = cancelled  # a person pressed Stop on this Run
         self.builtins = builtins
         self.can_start = can_start
         self.before_execute = before_execute
@@ -360,9 +383,15 @@ class Engine:
         rec.reconcile()
         rec.set_status("running", reason=None, resumeAt=None)
         while True:
+            if self.cancelled and self.cancelled():
+                rec.set_status("cancelled", reason="Stopped by you.")
+                return "cancelled"
             st = replay(flow, rec)
             if st.error:
                 return self._fail(rec, st.error)
+            if st.aborted:
+                rec.set_status("aborted", reason=st.aborted)
+                return "aborted"
             if not st.pending:
                 rec.set_status("succeeded")
                 return "succeeded"
@@ -398,6 +427,8 @@ class Engine:
         if kind == "loop":
             count = st.succeeded.get(nid, 0)
             route = "retry" if count < node["maxAttempts"] else "exhausted"
+            if nid == "red-loop" and st.blackboard.get("stalled") is True:
+                route = "exhausted"  # red-check gave the same verdict on the same commit twice: ask a person instead of paying for the same round again
             att = rec.start_attempt(nid, implementation="builtin", activation=activation)
             rec.finish_attempt(att, "succeeded", outputs={"route": route, "entered": count + 1})
             return None
@@ -421,6 +452,17 @@ class Engine:
         if open_gate:
             rec.set_status("waiting_input", gate=open_gate)
             return "waiting_input"
+
+        bg = _pending_blocked_gate(rec, nid, activation)
+        if bg:
+            if bg["status"] == "open":
+                rec.set_status("waiting_gate", gate=bg["id"])
+                return "waiting_gate"
+            if bg["answer"].get("decision") == "abort":
+                rec.set_status("aborted", reason=f"Aborted by you: {nid!r} was blocked.")
+                return "aborted"
+            bg["consumed"] = True  # "retry": run the node again, once
+            rec.fs.atomic_write(_gate_path(rec, bg["id"]), (json.dumps(bg, indent=2, sort_keys=True) + "\n").encode())
 
         impls = node["implementations"]
         idx = st.failed_in_activation.get(nid, 0)
@@ -457,13 +499,28 @@ class Engine:
                 raise ImplError(problem)
         except NeedsInput as e:
             return self._wait_for_input(rec, att, nid, activation, e)
+        except Blocked as e:
+            rec.finish_attempt(att, "interrupted", reason="blocked")
+            return self._wait_blocked(rec, nid, activation, e.reason)
         except UsageLimited as e:
             rec.finish_attempt(att, "interrupted", reason="usage_limit",
                                **({"session_id": e.session_id} if e.session_id else {}))
             rec.set_status("paused_limit", resumeAt=e.resume_at)
             return "paused_limit"
         except Exception as e:  # a failing implementation; BaseException (a kill) propagates
+            if self.cancelled and self.cancelled():
+                rec.finish_attempt(att, "interrupted", reason="stopped")
+                rec.set_status("cancelled", reason="Stopped by you.")
+                return "cancelled"
+            if self.should_stop and self.should_stop():
+                # The factory is shutting down and its teardown killed the container: that is not the implementation's fault.
+                # Keep the attempt out of the failure count and queue the Run, so the next start continues it.
+                rec.finish_attempt(att, "interrupted", reason="shutdown")
+                rec.set_status("queued", interrupted="shutdown")
+                return "queued"
             extra = {"cost_usd": cost} if cost is not None else {}
+            if "no result event" in str(e):  # the agent process died (killed, crashed, OOM, network down): try again, up to TRANSIENT_FREE times
+                extra["transient"] = True
             rec.finish_attempt(att, "failed", error=str(e), **extra)
             return None
         extra = {}
@@ -487,6 +544,18 @@ class Engine:
         rec.fs.atomic_write(_gate_path(rec, gid), (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode())
         rec.set_status("waiting_input", gate=gid)
         return "waiting_input"
+
+    def _wait_blocked(self, rec: RunRecord, nid: str, activation: int, reason: str) -> str:
+        d = rec.dir / "gates"
+        rec.fs.mkdir(d)
+        k = len(list(d.glob(f"{nid}-{activation}-blocked*.json"))) + 1
+        gid = f"{nid}-{activation}-blocked{k}"
+        doc = {"id": gid, "kind": "gate", "node": nid, "activation": activation, "status": "open", "blocked": True,
+               "question": "The factory cannot go on with this ticket as it is. Fix the cause, then choose Retry. Or abort this Run.\n\nWhy it is blocked: " + reason,
+               "outputs": {"decision": {"enum": ["retry", "abort"]}}, "createdAt": now()}
+        rec.fs.atomic_write(_gate_path(rec, gid), (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode())
+        rec.set_status("waiting_gate", gate=gid)
+        return "waiting_gate"
 
     def _gate(self, rec: RunRecord, node: dict, activation: int) -> str | None:
         nid = node["id"]

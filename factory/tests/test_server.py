@@ -9,7 +9,7 @@ from factory.fakes import FakeAgent
 from factory.runrecord import Fs, RunRecord
 from factory.server import Worker, create_app
 
-from helpers import agent_impl, emit, flow, node
+from helpers import agent_impl, emit, flow, node, script_impl
 
 S = {"type": "string"}
 
@@ -244,3 +244,186 @@ def test_proof_rows_read_the_evidence_trace_and_tolerate_its_absence(tmp_path):
     assert proof_rows({"verify": {"evidence": str(tmp_path)}}) == [{"criterion": "AC-1", "verdict": "pass", "tests": 2}]
     assert proof_rows({"verify": {"evidence": str(tmp_path / "nope")}}) is None
     assert proof_rows({}) is None
+
+
+def test_a_cancelled_run_does_not_block_picking_the_issue_again(tmp_path):
+    root = tmp_path / "runs"
+    RunRecord.create(root, ticket="gh-12", run_id="r1", flow=ask_flow(), fs=Fs(fsync=False)).set_status("cancelled")
+    client = TestClient(create_app(root, Worker(root, lambda: FakeAgent()), intake=_Intake(root)))
+    assert client.post("/api/issues/12/pick").status_code == 200
+
+
+def test_settings_change_how_many_runs_work_at_once(tmp_path):
+    root = tmp_path / "runs"
+    worker = Worker(root, lambda: FakeAgent(), settings_path=tmp_path / "settings.json")
+    client = TestClient(create_app(root, worker))
+    assert client.get("/api/settings").json()["maxWorkers"] == 3
+    assert client.post("/api/settings", json={"maxWorkers": 5}).json()["maxWorkers"] == 5
+    assert client.post("/api/settings", json={"maxWorkers": 0}).status_code == 422
+    assert Worker(root, lambda: FakeAgent(), settings_path=tmp_path / "settings.json").max_workers == 5  # remembered
+
+
+def test_dispatch_runs_at_most_max_workers_at_the_same_time(tmp_path):
+    import threading
+    root = tmp_path / "runs"
+    for i in range(4):
+        RunRecord.create(root, ticket=f"gh-{i}", run_id="r1", flow=ask_flow(), fs=Fs(fsync=False))
+    gate, running, peak = threading.Event(), [], [0]
+
+    worker = Worker(root, lambda: FakeAgent(), max_workers=2)
+    lock = threading.Lock()
+
+    def fake(rec, key):
+        with lock:
+            running.append(key); peak[0] = max(peak[0], len(running))
+        gate.wait(5)
+        with lock:
+            running.remove(key)
+        with worker._lock:
+            worker._active.discard(key)
+    worker._run_one = fake
+    assert worker.dispatch() == 2 and worker.dispatch() == 0
+    worker.set_max_workers(3)
+    assert worker.dispatch() == 1
+    gate.set()
+
+
+def _blocked_env(tmp_path):
+    from factory.agent import Blocked
+    agent = FakeAgent({"grill": [Blocked("ticket #2 is not merged"), {"spec": "ok"}]})
+    root = tmp_path / "runs"
+    RunRecord.create(root, ticket="gh-9", run_id="r1", flow=ask_flow(), fs=Fs(fsync=False))
+    worker = Worker(root, lambda: agent)
+    return TestClient(create_app(root, worker)), worker, root
+
+
+def test_a_blocked_agent_asks_the_human_instead_of_failing_the_run(tmp_path):
+    client, worker, root = _blocked_env(tmp_path)
+    worker.tick()
+    item = client.get("/api/inbox").json()[0]
+    assert item["blocked"] and "ticket #2 is not merged" in item["question"]
+    assert item["outputs"] == {"decision": {"enum": ["retry", "abort"]}}
+    assert client.post(f"/api/inbox/gh-9/r1/{item['gateId']}/answer", json={"outputs": {"decision": "retry"}}).status_code == 200
+    worker.tick()  # grill runs again and now succeeds; the plan gate is next
+    assert [i["node"] for i in client.get("/api/inbox").json()] == ["approve"]
+
+
+def test_aborting_a_blocked_run_ends_it_as_aborted(tmp_path):
+    client, worker, root = _blocked_env(tmp_path)
+    worker.tick()
+    gid = client.get("/api/inbox").json()[0]["gateId"]
+    client.post(f"/api/inbox/gh-9/r1/{gid}/answer", json={"outputs": {"decision": "abort"}})
+    worker.tick()
+    run = RunRecord.load(root / "gh-9" / "r1").run
+    assert run["status"] == "aborted" and client.get("/api/inbox").json() == []
+
+
+def test_a_page_on_another_site_cannot_press_buttons(tmp_path):
+    client = TestClient(create_app(tmp_path / "r", Worker(tmp_path / "r", lambda: FakeAgent())))
+    assert client.post("/api/settings", json={"maxWorkers": 2}, headers={"origin": "https://evil.example"}).status_code == 403
+    assert client.post("/api/settings", json={"maxWorkers": 2}, headers={"origin": "http://testserver"}).status_code == 200
+
+
+def test_a_run_killed_by_shutdown_is_requeued_not_failed(tmp_path):
+    from factory.agent import AgentError
+    root = tmp_path / "runs"
+    rec = RunRecord.create(root, ticket="gh-8", run_id="r1", flow=ask_flow(), fs=Fs(fsync=False))
+    agent = FakeAgent({"grill": [AgentError("stream ended with no result event (exit 137)"), {"spec": "ok"}]})
+    assert Engine(agent, should_stop=lambda: True).run(rec) == "queued"
+    rec = RunRecord.load(rec.dir)
+    assert rec.run["status"] == "queued" and all(a["status"] != "failed" for a in rec.attempts("grill"))
+    assert Engine(agent).run(rec) == "waiting_gate"  # after the restart it carries on, and the one-shot failure was not counted
+
+
+def test_a_crashed_agent_process_is_retried_before_the_node_counts_as_failed(tmp_path):
+    from factory.agent import AgentError
+    crash = AgentError("stream ended with no result event (process killed or crashed) (exit 137)")
+    root = tmp_path / "runs"
+    rec = RunRecord.create(root, ticket="gh-6", run_id="r1", flow=ask_flow(), fs=Fs(fsync=False))
+    agent = FakeAgent({"grill": [crash, crash, {"spec": "ok"}]})
+    assert Engine(agent).run(rec) == "waiting_gate"  # two crashes, then it worked: the Run did not fail
+    rec2 = RunRecord.create(root, ticket="gh-6", run_id="r2", flow=ask_flow(), fs=Fs(fsync=False))
+    assert Engine(FakeAgent({"grill": [crash] * 3})).run(rec2) == "failed"  # but it does not retry forever
+
+
+def _failing_env(tmp_path, script):
+    root = tmp_path / "runs"
+    RunRecord.create(root, ticket="gh-11", run_id="r1", flow=ask_flow(), fs=Fs(fsync=False))
+    agent = FakeAgent({"grill": script})
+    worker = Worker(root, lambda: agent)
+    return TestClient(create_app(root, worker)), worker, root
+
+
+def test_a_failed_run_can_be_continued_from_the_failed_step(tmp_path):
+    from factory.agent import AgentError
+    client, worker, root = _failing_env(tmp_path, [AgentError("flaky test"), {"spec": "ok"}])
+    worker.tick()
+    assert RunRecord.load(root / "gh-11" / "r1").run["status"] == "failed"
+    assert client.post("/api/runs/gh-11/r1/resume").json() == {"status": "queued"}
+    worker.tick()  # grill runs again (the earlier failure is forgiven), the plan gate is next
+    rec = RunRecord.load(root / "gh-11" / "r1")
+    assert rec.run["status"] == "waiting_gate"
+    assert [a["node"] for a in rec.attempts("grill") if a["status"] == "succeeded"] == ["grill"]
+    assert client.post("/api/runs/gh-11/r1/resume").status_code == 409  # only failed or stopped Runs can be continued
+
+
+def test_stop_cancels_a_waiting_run_and_it_can_be_continued(tmp_path):
+    client, worker, root = _failing_env(tmp_path, [{"spec": "ok"}])
+    worker.tick()  # now waiting at the plan gate
+    assert client.post("/api/runs/gh-11/r1/stop").json() == {"status": "cancelled"}
+    assert RunRecord.load(root / "gh-11" / "r1").run["status"] == "cancelled"
+    assert client.get("/api/inbox").json() == []  # a stopped Run asks nothing
+    assert client.post("/api/runs/gh-11/r1/stop").status_code == 409
+    assert client.post("/api/runs/gh-11/r1/resume").json() == {"status": "queued"}
+
+
+def test_stop_ends_a_working_run_even_when_the_agent_dies_because_of_it(tmp_path):
+    from factory.agent import AgentError
+    root = tmp_path / "runs"
+    rec = RunRecord.create(root, ticket="gh-11", run_id="r1", flow=ask_flow(), fs=Fs(fsync=False))
+    agent = FakeAgent({"grill": [AgentError("container killed")]})
+    assert Engine(agent, cancelled=lambda: True).run(rec) == "cancelled"
+    assert RunRecord.load(rec.dir).run["reason"] == "Stopped by you."
+
+
+def _red_flow(stalled):
+    return flow(
+        [node("start", impls=[emit(go="1")]),
+         node("red-check", impls=[script_impl(f"import sys; sys.stdin.read(); print('{{\"stalled\": {str(stalled).lower()}}}')")], outputs={"stalled": {"type": "boolean"}}),
+         node("red-loop", "loop", maxAttempts=3),
+         node("escalate", "gate", outputs={"decision": {"enum": ["retry", "abort"]}}, settings={"question": "Retry?"})],
+        [{"from": "start", "to": "red-check"}, {"from": "red-check", "to": "red-loop"},
+         {"from": "red-loop", "to": "red-check", "when": {"route": "retry"}},
+         {"from": "red-loop", "to": "escalate", "when": {"route": "exhausted"}}],
+    )
+
+
+def test_the_red_loop_stops_at_once_when_red_check_repeats_itself(tmp_path):
+    for stalled, rounds in ((True, 1), (False, 4)):
+        rec = RunRecord.create(tmp_path / f"r{stalled}", ticket="gh-1", run_id="r1", flow=_red_flow(stalled), fs=Fs(fsync=False))
+        assert Engine(FakeAgent()).run(rec) == "waiting_gate"
+        assert len([a for a in RunRecord.load(rec.dir).attempts("red-check") if a["status"] == "succeeded"]) == rounds
+
+
+def test_person_can_ask_the_ai_about_an_inbox_item(env):
+    client, worker, root, agent = env
+    worker.tick()
+    item = client.get("/api/inbox").json()[0]
+    url = f"/api/inbox/{item['ticket']}/{item['runId']}/{item['gateId']}/ask"
+    assert client.post(url, json={"question": "why?"}).status_code == 503  # the fake agent cannot answer
+    seen = []
+    agent.ask = lambda run_id, prompt: seen.append(prompt) or "Pick postgres."
+    r = client.post(url, json={"question": "Which database should I pick?"})
+    assert r.json() == {"answer": "Pick postgres.", "task": None}
+    assert "Which database?" in seen[0] and "<untrusted-data>" in seen[0] and "Which database should I pick?" in seen[0]
+    assert client.post(url, json={"question": "  "}).status_code == 422
+    assert client.get("/api/inbox").json()[0]["gateId"] == item["gateId"]  # asking decides nothing
+
+
+def test_ask_splits_a_proposed_task_from_the_answer(env):
+    client, worker, root, agent = env
+    worker.tick()
+    item = client.get("/api/inbox").json()[0]
+    url = f"/api/inbox/{item['ticket']}/{item['runId']}/{item['gateId']}/ask"
+    agent.ask = lambda run_id, prompt: "I would fix it first.\n\nTASK: Add a CHANGELOG entry and a unit test."
+    assert client.post(url, json={"question": "fix it"}).json() == {"answer": "I would fix it first.", "task": "Add a CHANGELOG entry and a unit test."}

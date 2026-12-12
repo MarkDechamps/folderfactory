@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 import xml.etree.ElementTree as ET
+from typing import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -70,6 +71,14 @@ def build_trace_matrix(criteria: list[str], cases: list[Case]) -> dict:
 ICON = {"pass": "✅ pass", "fail": "❌ fail", "unproven": "⚠️ unproven", "untested": "⚠️ no test"}
 
 
+def _md(text: object, limit: int = 160) -> str:
+    """Text from tests and criteria is written by an agent: make it inert in a GitHub comment (no mentions, links, HTML, table breaks)."""
+    s = re.sub(r"\s+", " ", str(text)).strip()
+    s = s[:limit] + ("…" if len(s) > limit else "")
+    s = s.replace("\\", "\\\\").replace("|", "\\|").replace("`", "'").replace("<", "&lt;").replace(">", "&gt;").replace("@", "@\u200b")
+    return re.sub(r"([\[\]()!*_~#])", r"\\\1", s)
+
+
 def render_comment(run_id: str, ticket: str, matrix: dict, pr_urls: list[str] | None = None,
                    limit: int = COMMENT_LIMIT) -> str:
     s = matrix["summary"]
@@ -83,8 +92,8 @@ def render_comment(run_id: str, ticket: str, matrix: dict, pr_urls: list[str] | 
     lines, size = [], len("\n".join(head))
     shown = 0
     for r in matrix["rows"]:
-        tests = "<br>".join(f"{t['name']} ({t['status']})" for t in r["tests"]) or "-"
-        line = f"| {r['criterion']} | {ICON[r['verdict']]} | {tests} |"
+        tests = "<br>".join(f"{_md(t['name'])} ({_md(t['status'], 20)})" for t in r["tests"]) or "-"
+        line = f"| {_md(r['criterion'], 200)} | {ICON[r['verdict']]} | {tests} |"
         if size + len(line) + 1 > budget:
             break
         lines.append(line)
@@ -97,13 +106,15 @@ def render_comment(run_id: str, ticket: str, matrix: dict, pr_urls: list[str] | 
 
 
 def write_bundle(root: Path, *, run_id: str, ticket: str, criteria: list[str], junit_files: list[Path],
-                 pr_urls: list[str] | None = None) -> Path:
+                 pr_urls: list[str] | None = None, keep: Callable[[Case], bool] | None = None) -> Path:
     out = Path(root) / run_id
     (out / "junit").mkdir(parents=True, exist_ok=True)
     cases: list[Case] = []
     for f in junit_files:
         cases += parse_junit(f)
         shutil.copyfile(f, out / "junit" / Path(f).name)
+    if keep:
+        cases = [c for c in cases if keep(c)]
     matrix = build_trace_matrix(criteria, cases)
     (out / "trace.json").write_text(json.dumps(matrix, indent=2, sort_keys=True) + "\n")
     (out / "comment.md").write_text(render_comment(run_id, ticket, matrix, pr_urls))

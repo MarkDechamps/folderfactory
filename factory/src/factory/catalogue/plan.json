@@ -31,7 +31,7 @@
   "implementations": [
     {
       "type": "agent",
-      "prompt": "Write a short test-first plan. Format: a section `## In short` with at most 5 plain sentences for a product owner (what will be built, what the user will see, what is not included); then a section `## Details` for the engineers: one failing test per Acceptance criterion, then the smallest implementation steps, and the files you expect to touch. If `note` is given, it is the human's feedback on your previous plan: change the plan to answer it. Use Simplified Technical English (ASD-STE100) and the terms of the project's GLOSSARY.md.",
+      "prompt": "Write a short test-first plan in exactly two sections. `## In short`: at most 5 plain sentences for a product owner who has not seen the code. Say what the user will be able to do after this change, what they will see, and what is not included yet. Do not use class names, file paths, package names or tool names there; use the words of the project's glossary (the GLOSSARY.md and CONTEXT.md files). If one thing needs the person's OK (for example an assumption about test data), end this section with one sentence that starts with `Please check:` and states it in plain words. `## Details`: for the engineers: one failing test per Acceptance criterion, then the smallest implementation steps, and the files you expect to touch. If `note` is given, it is the human's feedback on your previous plan: change the plan to answer it. Use Simplified Technical English (ASD-STE100): short sentences, simple words, active voice.",
       "maxTurns": 10
     }
   ]

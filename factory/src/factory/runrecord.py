@@ -23,7 +23,7 @@ SCHEMA_VERSION = 1
 
 RUN_STATES = {
     "queued", "running", "waiting_gate", "waiting_input", "paused_limit", "paused_manual",
-    "retrying", "failed", "succeeded", "following_up", "proven", "reverted", "cancelled",
+    "retrying", "failed", "succeeded", "following_up", "proven", "reverted", "cancelled", "aborted",
 }
 ATTEMPT_STATES = {"pending", "running", "succeeded", "failed", "skipped", "interrupted"}
 

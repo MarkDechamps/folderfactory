@@ -414,3 +414,16 @@ def test_optional_output_ports_may_be_left_out_but_are_still_checked():
     assert check_outputs(node, {"decision": "a", "note": "why"}) is None
     assert "note" in check_outputs(node, {"decision": "a", "note": 3})
     assert "decision" in check_outputs(node, {"note": "x"})
+
+
+def test_input_remarks_are_stored_and_reach_the_agent_prompt(tmp_path):
+    from factory.container_agent import ContainerAgent
+    from factory.runrecord import Fs, RunRecord as RR
+    rec = RR.create(tmp_path / "runs", ticket="gh-1", run_id="r1", flow=flow([node("a", impls=[emit(x="1")])], []), fs=Fs(fsync=False))
+    g = rec.dir / "gates"; g.mkdir()
+    (g / "a-1-in1.json").write_text(json.dumps({"id": "a-1-in1", "kind": "input", "status": "open", "node": "a", "questions": ["Q1?"]}))
+    answer_input(rec, "a-1-in1", ["A1"], "Also keep it fast.")
+    saved = json.loads((g / "a-1-in1.json").read_text())
+    assert saved["remarks"] == "Also keep it fast."
+    prompt = ContainerAgent(image="x")._resume_prompt(rec.dir, {"inputGate": "a-1-in1"})
+    assert "Q: Q1?\nA: A1" in prompt and "Also keep it fast." in prompt

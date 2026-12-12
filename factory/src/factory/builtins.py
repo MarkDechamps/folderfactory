@@ -18,7 +18,7 @@ from typing import Any, Callable
 from .evidence import build_trace_matrix, parse_junit, render_comment, write_bundle
 from .github import GitHub, publish_evidence
 from .sandbox import Mount, Profile, docker_run_args
-from .workspace import WorkspaceService, branch_name, git_push, _git
+from .workspace import WorkspaceService, branch_name, changed_protected_paths, git_push, sanitize_git, fetch_base, _git
 
 
 @dataclass
@@ -96,6 +96,17 @@ def is_test_path(path: str) -> bool:
     return any(p.lower() in _TEST_DIRS for p in parts[:-1]) or bool(_TEST_NAME.search(parts[-1]))
 
 
+def branch_test_filter(repo: Path, base: str) -> Callable:
+    """Evidence for an Acceptance criterion must come from tests this ticket added or changed. Criterion ids are ticket-local ("AC-1"),
+    so without this a test of an older ticket that carries the same id would count as proof (or as a baseline that "did not fail")."""
+    names = _git(repo, "diff", "--name-only", f"origin/{base}...HEAD", check=False).splitlines()
+    stems = {Path(n).stem for n in names if is_test_path(n)}
+
+    def keep(case) -> bool:
+        return any(seg in stems for seg in re.split(r"[.$/]", case.classname or ""))
+    return keep
+
+
 class Builtins:
     def __init__(self, services: Services):
         self.s = services
@@ -118,26 +129,42 @@ class Builtins:
         ws = self.s.workspaces.create(ticket["id"], ticket["title"], change_repos=changes, reference_repos=refs)
         repo = next(iter(ws.change.values()))
         rec.update_run(workspace=str(repo))
+        self._warm(rec, repo, project)
         return {"workspace": {"repo": str(repo), "branch": ws.branch, "base": project.get("baseBranch", "main"),
                               "repos": {n: str(p) for n, p in ws.change.items()}}}
+
+    def _warm(self, rec, repo: Path, project: dict) -> None:
+        """Run the project's one-off preparation (for example installing a sibling module into the shared build cache) in the runner,
+        so no agent pays for doing it. Best effort: a failure here is logged and the agents carry on as before."""
+        cmd = project.get("warmCommand")
+        if not cmd:
+            return
+        (rec.dir / "artifacts").mkdir(exist_ok=True)
+        try:
+            res = self.s.runner.run(repo, cmd, project.get("junitGlob", "junit.xml"))
+            (rec.dir / "artifacts" / "warm.log").write_text(f"exit {res.exit_code}\n" + res.output[-8000:])
+        except Exception as e:  # noqa: BLE001
+            (rec.dir / "artifacts" / "warm.log").write_text(f"warm-up failed: {e}\n")
 
     # -- proof ---------------------------------------------------------------------
 
     def _run_tests(self, rec, ws: dict):
         project = _project(rec)
         repo = Path(ws["repo"])
+        sanitize_git(repo)
         res = self.s.runner.run(repo, project["testCommand"], project.get("junitGlob", "junit.xml"))
         cases = [c for f in res.junit_files for c in parse_junit(f)]
+        keep = branch_test_filter(repo, ws["base"])  # not stored on self: Runs share this object and run in parallel threads
         out = rec.dir / "artifacts"
         out.mkdir(exist_ok=True)
         (out / "test-output.log").write_text(res.output[-20000:])  # last run's build output, for humans and for the reason below
-        return repo, res, cases
+        return repo, res, cases, keep
 
     def red_check(self, rec, inputs, params) -> dict:
         ws, criteria = inputs["workspace"], inputs["acceptanceCriteria"]
-        repo, res, cases = self._run_tests(rec, ws)
+        repo, res, cases, keep = self._run_tests(rec, ws)
         sha = _git(repo, "rev-parse", "HEAD")
-        matrix = build_trace_matrix(criteria, cases)
+        matrix = build_trace_matrix(criteria, [c for c in cases if keep(c)])
         problems = []
         if not res.junit_files:
             problems.append("the build produced no test results, so no test could run (build or compile error?). Build output tail:\n" + res.output[-1500:])
@@ -151,14 +178,19 @@ class Builtins:
                 problems.append(f"{row['criterion']}: {kind}: {', '.join(bad)}")
         (rec.dir / "artifacts").mkdir(exist_ok=True)
         (rec.dir / "artifacts" / "red.json").write_text(json.dumps({"sha": sha, "rows": matrix["rows"], "problems": problems}, indent=2))
-        return {"verdict": "fail" if problems else "pass", "reason": "; ".join(problems), "redSha": sha}
+        reason = "; ".join(problems)
+        # Same commit, same complaint as the previous red-check: another test-first round cannot change the outcome. Say so, so the flow escalates.
+        prev = [a for a in rec.attempts("red-check") if a["status"] == "succeeded"]
+        last = (rec.read_outputs("red-check", prev[-1]["number"]) or {}) if prev else {}
+        stalled = bool(problems) and last.get("redSha") == sha and last.get("reason") == reason
+        return {"verdict": "fail" if problems else "pass", "reason": reason, "redSha": sha, "stalled": stalled}
 
     def run_tests(self, rec, inputs, params) -> dict:
         ws, criteria, ticket = inputs["workspace"], inputs["acceptanceCriteria"], inputs["ticket"]
-        repo, res, cases = self._run_tests(rec, ws)
-        matrix = build_trace_matrix(criteria, cases)
+        repo, res, cases, keep = self._run_tests(rec, ws)
+        matrix = build_trace_matrix(criteria, [c for c in cases if keep(c)])
         bundle = write_bundle(rec.dir / "evidence", run_id=rec.run["runId"], ticket=ticket["id"], criteria=criteria,
-                              junit_files=res.junit_files)
+                              junit_files=res.junit_files, keep=keep)
         problems = [f"{r['criterion']}: {r['verdict']}" for r in matrix["rows"] if r["verdict"] != "pass"]
         if res.exit_code != 0 and not problems:
             problems.append(f"test command exited with {res.exit_code}")
@@ -170,6 +202,11 @@ class Builtins:
     def test_guard(self, rec, inputs, params) -> dict:
         ws, red = inputs["workspace"], inputs["redSha"]
         repo = Path(ws["repo"])
+        sanitize_git(repo)
+        ci = changed_protected_paths(repo, f"origin/{ws['base']}")
+        if ci:
+            return {"verdict": "fail", "reason": "these files must not be changed by the factory (CI, credentials, settings): " + ", ".join(ci)
+                    + ". Undo the change to them. If the ticket really needs it, say so in the summary and a person will do it."}
         protected = [f for f in _git(repo, "diff", "--name-only", f"origin/{ws['base']}..{red}").splitlines() if is_test_path(f)]
         changed = _git(repo, "diff", "--name-status", f"{red}..HEAD", "--", *protected).splitlines() if protected else []
         return {"verdict": "fail" if changed else "pass",
@@ -190,13 +227,32 @@ class Builtins:
         return {"prNumber": pr["number"], "prUrl": pr["html_url"], "headSha": pr["head"]["sha"]}
 
     def follow_up(self, rec, inputs, params) -> dict:
+        """Watch the PR until it can merge. Failed checks and merge conflicts are the factory's job: they go back to the fix loop."""
         gh, n = self.s.github, inputs["prNumber"]
         for i in range(self.s.max_polls):
             c = gh.checks(n)
-            if c["state"] == "success":
-                return {"state": "ready", "failed": [], "reason": ""}
             if c["state"] == "failure":
-                return {"state": "needs-human", "failed": c["failed"], "reason": "checks failed: " + ", ".join(c["failed"])}
+                return {"state": "needs-fix", "failed": c["failed"], "reason": "The checks on the pull request failed: " + ", ".join(c["failed"])
+                        + ". Find the cause in the code and the tests, fix it, and run the tests."}
+            if c["state"] == "success":
+                pr = gh.get_pr(n)
+                if pr.get("mergeable") is False or pr.get("mergeable_state") == "dirty":
+                    base = (inputs.get("workspace") or {}).get("base") or pr.get("base", {}).get("ref", "main")
+                    ws = inputs.get("workspace")
+                    note = ""
+                    if ws:
+                        try:
+                            fetch_base(Path(ws["repo"]), base, token=self.s.token)
+                        except Exception as e:  # noqa: BLE001 - the fix loop can still try; never fail the Run over a refresh
+                            note = f" (The factory could not refresh origin/{base}: {e})"
+                    return {"state": "needs-fix", "failed": [], "reason": (
+                        f"The branch has merge conflicts with `{base}`. origin/{base} is already up to date in the working tree: run `git merge origin/{base}`, "
+                        "resolve every conflict so that both the new behaviour on the base branch and this ticket's change stay correct (never delete the "
+                        "other side's work), run the tests, and commit the merge.") + note}
+                if pr.get("mergeable") is None and i < self.s.max_polls - 1:
+                    self.s.sleep(self.s.poll_interval)  # GitHub is still working out mergeability
+                    continue
+                return {"state": "ready", "failed": [], "reason": ""}
             if i < self.s.max_polls - 1:
                 self.s.sleep(self.s.poll_interval)
         return {"state": "needs-human", "failed": [], "reason": f"timed out waiting for checks after {self.s.max_polls} polls"}

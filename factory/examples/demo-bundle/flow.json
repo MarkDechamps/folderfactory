@@ -79,12 +79,13 @@
       "use": "approval",
       "title": "Escalate (tests)",
       "settings": {
-        "question": "The tests could not be shown to fail for the right reasons after several attempts. Retry writing them, or abort?"
+        "question": "The tests could not be shown to fail for the right reasons after several attempts. Retry writing them, accept them as they are (use this when the tests are meant to pass already, for example tests that pin existing behaviour), or abort?"
       },
       "outputs": {
         "decision": {
           "enum": [
             "retry",
+            "accept",
             "abort"
           ]
         }
@@ -96,7 +97,7 @@
       "implementations": [
         {
           "type": "agent",
-          "prompt": "Review the change on this branch against the plan and the project glossary. Verdict fail only for real defects (correctness, missing criteria, security); list findings with file and line.",
+          "prompt": "Review the change on this branch against the plan and the project glossary. Verdict fail only for real defects (correctness, missing criteria, security, or a rule the repository's own documents state for changes like this one: a required CHANGELOG entry, a required test in the module that changed, glossary names); list findings with file and line.",
           "model": "${review_model}",
           "skills": [
             "skills/review.md"
@@ -128,8 +129,13 @@
         "decision": {
           "enum": [
             "merge",
-            "hold"
+            "hold",
+            "changes"
           ]
+        },
+        "reason": {
+          "type": "string",
+          "x-optional": true
         }
       }
     },
@@ -140,6 +146,11 @@
     {
       "id": "retro",
       "use": "retro"
+    },
+    {
+      "id": "changes-loop",
+      "use": "loop",
+      "title": "Changes asked at the merge gate"
     }
   ],
   "edges": [
@@ -355,6 +366,47 @@
         "output": "decision",
         "op": "eq",
         "value": "retry"
+      }
+    },
+    {
+      "from": "escalate-red",
+      "to": "implement",
+      "when": {
+        "output": "decision",
+        "op": "eq",
+        "value": "accept"
+      }
+    },
+    {
+      "from": "merge-approval",
+      "to": "changes-loop",
+      "when": {
+        "output": "decision",
+        "op": "eq",
+        "value": "changes"
+      }
+    },
+    {
+      "from": "changes-loop",
+      "to": "implement",
+      "when": {
+        "route": "retry"
+      }
+    },
+    {
+      "from": "changes-loop",
+      "to": "escalate",
+      "when": {
+        "route": "exhausted"
+      }
+    },
+    {
+      "from": "follow-up",
+      "to": "fix-loop",
+      "when": {
+        "output": "state",
+        "op": "eq",
+        "value": "needs-fix"
       }
     }
   ]

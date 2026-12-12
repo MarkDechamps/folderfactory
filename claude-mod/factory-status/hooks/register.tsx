@@ -3,6 +3,7 @@ import type { Register } from 'claude-code'
 
 const PANE = 'factory'
 const rowsAtom = atom({ plugin: 'factory-status', key: 'rows' } as const, [], { shape: 'rows-1' })
+const urlAtom = atom({ plugin: 'factory-status', key: 'url' } as const, 'http://localhost:8765', { shape: 'string-1' })
 
 // Reads the plain files a Folderfactory Run writes (runs/<ticket>/<run-id>/...), so it needs no server.
 // Where are the runs?  1. $FACTORY_RUNS_DIR  2. ./runs  3. ~/.factory/<project>/runs
@@ -114,19 +115,26 @@ function ago(iso: string): string {
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'factory', description: 'Show Folderfactory tickets and Run state' })
-    void $.ui.open({ id: PANE, title: 'Factory' })
+    void $.ui.open({ id: PANE, title: 'Factory', rows: 8, columns: 36 })
+    // Web server link: $FACTORY_URL, else http://localhost:$FACTORY_PORT (default 8765, as start_server.sh).
+    const envUrl = await $.env.get('FACTORY_URL')
+    const envPort = await $.env.get('FACTORY_PORT')
+    const fileUrl = async () => {
+      const home = await $.env.get('HOME')
+      if (!home || !(await $.fs.exists(`${home}/.factory`))) return ''
+      for (const p of await $.fs.list(`${home}/.factory`)) {
+        const f = `${home}/.factory/${p.name}/server_url`
+        if (p.kind === 'dir' && (await $.fs.exists(f))) return (await $.fs.read(f)).trim()
+      }
+      return ''
+    }
+    const url = envUrl || (await fileUrl()) || `http://localhost:${envPort || 8765}`
+    await update($, urlAtom, () => url)
     const tick = async () => {
       try {
         const rows = await all($)
         await update($, rowsAtom, () => rows.slice(0, 30))
-        const active = rows.filter(r => !['succeeded', 'failed', 'aborted'].includes(r.status))
-        if (active.length === 0) return void $.ui.status(undefined)
-        const r = active[0]
-        const more = active.length > 1 ? ` +${active.length - 1}` : ''
-        $.ui.status(`factory ${r.ticket} ${ICON[r.status] ?? ''} ${r.node}#${r.attempt} ${r.status}${more}`)
-      } catch {
-        $.ui.status(undefined)
-      }
+      } catch {}
     }
     void tick()
     $.clock.every(5000, () => void tick())
@@ -136,10 +144,23 @@ export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text } = $.ui.resolve(e)
     const rows = await read($, rowsAtom)
-    if (rows.length === 0) return <Text dimColor>No Runs found.</Text>
-    const room = Math.max(1, Math.floor(((e.viewport?.rows ?? 24) - 2) / 2))
+    const url = await read($, urlAtom)
+    const link = <Text dimColor>Web: {url}</Text>
+    const active = rows.filter(r => !['succeeded', 'failed', 'aborted'].includes(r.status))
+    const a = active[0]
+    const summary = a ? (
+      <Text bold>
+        {ICON[a.status] ?? ''} {a.ticket} {a.node}#{a.attempt} {a.status}
+        {active.length > 1 ? ` +${active.length - 1}` : ''}
+      </Text>
+    ) : null
+    if (rows.length === 0) return <Box flexDirection="column"><Text dimColor>No Runs found.</Text>{link}</Box>
+    const room = Math.max(1, Math.floor(((e.viewport?.rows ?? 24) - 5) / 2))
     return (
       <Box flexDirection="column">
+        <Box flexDirection="column">
+        {summary}
+        {link}
         {rows.slice(0, room).map(r => (
           <Box flexDirection="column">
             <Text bold={r.status === 'running' || r.status === 'waiting_gate'}>
@@ -150,16 +171,18 @@ export const register: Register = on => {
             </Text>
           </Box>
         ))}
+        </Box>
       </Box>
     )
   })
 
   on('command.run', { command: 'factory' }, async $ => {
-    await $.ui.open({ id: PANE, title: 'Factory' })
+    await $.ui.open({ id: PANE, title: 'Factory', rows: 8, columns: 36 })
     const rows = await all($)
+    const web = `Web: ${await read($, urlAtom)}`
     if (rows.length === 0) {
       return {
-        text: 'No Runs found. Set FACTORY_RUNS_DIR, or start Claude Code in a folder with a runs/ directory (default: ~/.factory/<project>/runs).',
+        text: web + '\nNo Runs found. Set FACTORY_RUNS_DIR, or start Claude Code in a folder with a runs/ directory (default: ~/.factory/<project>/runs).',
       }
     }
     const lines = rows.map(
@@ -167,6 +190,6 @@ export const register: Register = on => {
         `${ICON[r.status] ?? ' '} ${r.ticket.padEnd(8)} ${r.status.padEnd(14)} ${(r.node + '#' + r.attempt).padEnd(18)} ${String(r.done).padStart(2)} steps  $${r.cost.toFixed(2).padStart(5)}  ${ago(r.updated)}` +
         (r.reason && r.status !== 'running' ? `\n    ${r.reason.slice(0, 120)}` : ''),
     )
-    return { text: ['Folderfactory Runs', ...lines].join('\n') }
+    return { text: ['Folderfactory Runs', web, ...lines].join('\n') }
   })
 }
