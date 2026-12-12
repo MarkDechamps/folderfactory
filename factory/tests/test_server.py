@@ -427,3 +427,15 @@ def test_ask_splits_a_proposed_task_from_the_answer(env):
     url = f"/api/inbox/{item['ticket']}/{item['runId']}/{item['gateId']}/ask"
     agent.ask = lambda run_id, prompt: "I would fix it first.\n\nTASK: Add a CHANGELOG entry and a unit test."
     assert client.post(url, json={"question": "fix it"}).json() == {"answer": "I would fix it first.", "task": "Add a CHANGELOG entry and a unit test."}
+
+
+def test_a_paused_run_wakes_up_by_itself_when_its_time_has_come(tmp_path):
+    root = tmp_path / "runs"
+    agent = FakeAgent({"grill": [{"spec": "ok"}]})
+    rec = RunRecord.create(root, ticket="gh-9", run_id="r9", flow=ask_flow(), fs=Fs(fsync=False))
+    rec.set_status("paused_limit", resumeAt="2999-01-01T00:00:00Z")
+    worker = Worker(root, lambda: agent)
+    assert worker.dispatch() == 0 and RunRecord.load(rec.dir).run["status"] == "paused_limit"  # not yet
+    rec.update_run(resumeAt="2000-01-01T00:00:00Z")
+    assert worker.dispatch() == 1  # the time has passed: it runs again
+    worker.stop(); worker.join()

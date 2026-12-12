@@ -258,3 +258,19 @@ def test_guard_ignores_tests_that_arrived_with_a_merge_of_the_base_branch(env):
     _git(Path(ws["repo"]), "fetch", "-q", "origin")
     _git(Path(ws["repo"]), "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-edit", f"origin/{ws['base']}")
     assert call("test-guard", {"workspace": ws, "redSha": red})["verdict"] == "pass"
+
+
+def test_guard_still_catches_weakened_tests_after_a_base_merge(env):
+    call, rec, remote, fake, sleeps, services = env
+    ws, repo, red = make_green(call, rec)
+    other = remote.parent / "other2"
+    subprocess.run(["git", "clone", "-q", str(remote), str(other)], check=True)
+    (other / "test_other.py").write_text("def test_other():\n    assert True\n")
+    for cmd in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "other"], ["push", "-q", "origin", "HEAD"]):
+        subprocess.run(["git", *cmd], cwd=other, check=True)
+    _git(repo, "fetch", "-q", "origin")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-edit", f"origin/{ws['base']}")
+    (repo / "test_calc.py").write_text("def test_add():\n    assert True\n")  # the agent weakens an acceptance test after the merge
+    commit_all(repo, "weaken")
+    out = call("test-guard", {"workspace": ws, "redSha": red})
+    assert out["verdict"] == "fail" and "test_calc.py" in out["reason"]

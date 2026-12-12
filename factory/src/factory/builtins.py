@@ -18,7 +18,7 @@ from typing import Any, Callable
 from .evidence import build_trace_matrix, parse_junit, render_comment, write_bundle
 from .github import GitHub, publish_evidence
 from .sandbox import Mount, Profile, docker_run_args
-from .workspace import WorkspaceService, branch_name, changed_protected_paths, git_push, sanitize_git, fetch_base, _git
+from .workspace import WorkspaceService, branch_name, changed_protected_paths, git_push, sanitize_git, fetch_base, merged_baseline, _git
 
 
 @dataclass
@@ -209,7 +209,9 @@ class Builtins:
                     + ". Undo the change to them. If the ticket really needs it, say so in the summary and a person will do it."}
         # three dots = from the merge base: tests the base branch gained later (merged in by a conflict fix) are not ours
         protected = [f for f in _git(repo, "diff", "--name-only", f"origin/{ws['base']}...{red}").splitlines() if is_test_path(f)]
-        changed = _git(repo, "diff", "--name-status", f"{red}..HEAD", "--", *protected).splitlines() if protected else []
+        reference, conflicted = merged_baseline(repo, f"origin/{ws['base']}", red) if protected else (red, set())
+        protected = [f for f in protected if f not in conflicted]
+        changed = _git(repo, "diff", "--name-status", reference, "HEAD", "--", *protected).splitlines() if protected else []
         return {"verdict": "fail" if changed else "pass",
                 "reason": ("acceptance tests were changed after the red check: " + ", ".join(c.replace("\t", " ") for c in changed)) if changed else ""}
 

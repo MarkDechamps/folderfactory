@@ -195,6 +195,23 @@ def diff_summary(repo: Path, base: str, red_sha: str | None = None) -> dict:
     return {"files": rows, "flagged": sum(1 for r in rows if r["flags"]), "total": len(rows)}
 
 
+def _is_ancestor(repo: Path, a: str, b: str) -> bool:
+    return subprocess.run(["git", *HARDEN, "merge-base", "--is-ancestor", a, b], cwd=repo, env=_git_env()).returncode == 0
+
+
+def merged_baseline(repo: Path, base: str, red: str) -> tuple[str, set[str]]:
+    """What the acceptance tests should look like now. Normally that is the red commit. When the branch has since merged a newer base branch
+    (a conflict fix), it is the red commit *plus* that base, computed by git without touching the working tree. Files the merge could not do
+    by itself were resolved by the agent: they come back as the second value and are not judged."""
+    if not _is_ancestor(repo, base, "HEAD") or _is_ancestor(repo, base, red):
+        return red, set()
+    r = subprocess.run(["git", *HARDEN, "merge-tree", "--write-tree", "--name-only", red, base], cwd=repo, env=_git_env(), capture_output=True, text=True)
+    out = r.stdout.splitlines()
+    if r.returncode not in (0, 1) or not out:
+        return red, set()
+    return out[0], (set(out[1:]) if r.returncode == 1 else set())
+
+
 def fetch_base(repo: Path, base: str, token: str | None = None, remote: str = "origin") -> None:
     """Bring origin/<base> up to date as the engine (the agent's container has no network and no credentials)."""
     sanitize_git(repo)

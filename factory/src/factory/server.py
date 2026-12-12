@@ -202,6 +202,9 @@ class Worker:
                 if key in self._active:
                     continue
                 rec = RunRecord.load(d)
+                if rec.run["status"] == "paused_limit" and _due(rec.run.get("resumeAt")):
+                    rec.set_status("queued", reason=None, resumeAt=None)  # the usage window is open again: nobody has to press anything
+                    rec = RunRecord.load(d)
                 if rec.run["status"] != "queued":
                     continue
                 self._active.add(key)
@@ -251,6 +254,16 @@ class Worker:
 class SettingsBody(BaseModel):
     maxWorkers: int | None = None
     autoMerge: bool | None = None
+
+
+def _due(iso: str | None) -> bool:
+    """Has this moment passed? An unreadable or missing time counts as due, so a paused Run can never be stuck for good."""
+    if not iso:
+        return True
+    try:
+        return datetime.fromisoformat(iso.replace("Z", "+00:00")) <= datetime.now(timezone.utc)
+    except ValueError:
+        return True
 
 
 class Ask(BaseModel):
