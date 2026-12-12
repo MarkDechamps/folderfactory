@@ -144,6 +144,7 @@ class State:
     blackboard: dict[str, Any] = field(default_factory=dict)  # latest value per port name
     error: str | None = None
     aborted: str | None = None  # a person chose "abort" at a gate
+    loop_base: dict[str, int] = field(default_factory=dict)  # how often each loop had run when a person last said "retry": rounds count from there
 
 
 def edge_fires(edge: dict, outputs: dict) -> bool:
@@ -183,6 +184,8 @@ def replay(flow: dict, rec: RunRecord) -> State:
         st.succeeded[n] = st.succeeded.get(n, 0) + 1
         st.outputs[n] = outputs
         st.blackboard.update(outputs)
+        if outputs.get("decision") == "retry" and next((x for x in flow["nodes"] if x["id"] == n), {}).get("kind") == "gate":
+            st.loop_base = {x["id"]: st.succeeded.get(x["id"], 0) for x in flow["nodes"] if x["kind"] == "loop"}  # a person gave it another go: fresh rounds
         pending.discard(n)
         edges = out_edges[n]
         if not edges:
@@ -425,7 +428,7 @@ class Engine:
         activation = st.succeeded.get(nid, 0) + 1
 
         if kind == "loop":
-            count = st.succeeded.get(nid, 0)
+            count = st.succeeded.get(nid, 0) - st.loop_base.get(nid, 0)
             route = "retry" if count < node["maxAttempts"] else "exhausted"
             if nid == "red-loop" and st.blackboard.get("stalled") is True:
                 route = "exhausted"  # red-check gave the same verdict on the same commit twice: ask a person instead of paying for the same round again

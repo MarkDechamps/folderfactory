@@ -427,3 +427,27 @@ def test_input_remarks_are_stored_and_reach_the_agent_prompt(tmp_path):
     assert saved["remarks"] == "Also keep it fast."
     prompt = ContainerAgent(image="x")._resume_prompt(rec.dir, {"inputGate": "a-1-in1"})
     assert "Q: Q1?\nA: A1" in prompt and "Also keep it fast." in prompt
+
+
+def test_a_persons_retry_gives_the_loops_fresh_rounds():
+    import json
+    from factory.engine import replay
+    from factory.runrecord import Fs, RunRecord
+    import tempfile
+    from pathlib import Path
+    from helpers import flow, node
+    f = {"schemaVersion": 1, "revision": 1, "name": "t", "description": "t",
+         "nodes": [{"id": "a", "kind": "script", "outputs": {}}, {"id": "lp", "kind": "loop", "maxAttempts": 3}, {"id": "esc", "kind": "gate", "outputs": {"decision": {"enum": ["retry"]}}}],
+         "edges": [{"from": "a", "to": "lp"}, {"from": "lp", "to": "esc"}]}
+    with tempfile.TemporaryDirectory() as tmp:
+        rec = RunRecord.create(Path(tmp), ticket="t-1", run_id="r", flow=f, fs=Fs(fsync=False))
+
+        def done(nid, outputs):
+            att = rec.start_attempt(nid, implementation="builtin", activation=1)
+            rec.finish_attempt(att, "succeeded", outputs=outputs)
+        for _ in range(3):
+            done("lp", {"route": "retry"})
+        assert replay(f, rec).succeeded["lp"] == 3 and replay(f, rec).loop_base == {}
+        done("esc", {"decision": "retry"})
+        st = replay(f, rec)
+        assert st.loop_base == {"lp": 3}  # from here the loop counts from zero again

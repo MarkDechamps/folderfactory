@@ -151,6 +151,11 @@
       "id": "changes-loop",
       "use": "loop",
       "title": "Changes asked at the merge gate"
+    },
+    {
+      "id": "repair-loop",
+      "use": "loop",
+      "title": "Repair a failed check or a conflict"
     }
   ],
   "edges": [
@@ -402,11 +407,25 @@
     },
     {
       "from": "follow-up",
-      "to": "fix-loop",
+      "to": "repair-loop",
       "when": {
         "output": "state",
         "op": "eq",
         "value": "needs-fix"
+      }
+    },
+    {
+      "from": "repair-loop",
+      "to": "implement",
+      "when": {
+        "route": "retry"
+      }
+    },
+    {
+      "from": "repair-loop",
+      "to": "escalate",
+      "when": {
+        "route": "exhausted"
       }
     }
   ]
