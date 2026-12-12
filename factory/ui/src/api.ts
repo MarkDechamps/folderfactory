@@ -17,6 +17,7 @@ export type InboxItem = {
   merge: { ok: boolean; reason: string | null } | null;
   blocked?: boolean;
   ticketBody?: string | null;
+  overlaps?: { ticket: string; runId: string; status: string; files: string[]; total: number; fromChanges: boolean }[] | null;
   changes?: { total: number; flagged: number; files: { file: string; added: number | null; removed: number | null; flags: string[] }[] } | null;
   context: { completed: string[]; lastOutputs: Record<string, Record<string, unknown>> } | null;
 };
@@ -79,7 +80,7 @@ export const scoutTechDebt = () =>
 export type GlossaryEntry = { slug: string; term: string; definition: string; avoid: string[]; context: string };
 export const getGlossary = () => fetch("/api/glossary").then((r) => json<GlossaryEntry[]>(r));
 
-export type Settings = { maxWorkers: number; limit: number; working: number; queued: number; autoMerge: boolean };
+export type Settings = { maxWorkers: number; limit: number; working: number; queued: number; autoMerge: boolean; waitOnOverlap: boolean };
 export const getSettings = () => fetch("/api/settings").then((r) => json<Settings>(r));
 export const setMaxWorkers = (maxWorkers: number) =>
   fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ maxWorkers }) }).then((r) => json<Settings>(r));
@@ -94,3 +95,5 @@ export const askAbout = (item: InboxItem, question: string) =>
   }).then((r) => json<{ answer: string; task: string | null }>(r));
 export const setAutoMerge = (autoMerge: boolean) =>
   fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ autoMerge }) }).then((r) => json<Settings>(r));
+export const setWaitOnOverlap = (waitOnOverlap: boolean) =>
+  fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ waitOnOverlap }) }).then((r) => json<Settings>(r));

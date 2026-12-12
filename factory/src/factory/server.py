@@ -42,10 +42,13 @@ class Worker:
             except (ValueError, KeyError, TypeError, OSError):
                 pass
         self.auto_merge = False
+        self.wait_on_overlap = False
         self._last_sweep = 0.0
         if self.settings_path and self.settings_path.exists():
             try:
-                self.auto_merge = bool(json.loads(self.settings_path.read_text("utf-8")).get("autoMerge", False))
+                saved = json.loads(self.settings_path.read_text("utf-8"))
+                self.auto_merge = bool(saved.get("autoMerge", False))
+                self.wait_on_overlap = bool(saved.get("waitOnOverlap", False))
             except (ValueError, TypeError, OSError):
                 pass
         self._active: set[str] = set()
@@ -70,7 +73,7 @@ class Worker:
     def _save(self) -> None:
         if self.settings_path:
             self.settings_path.parent.mkdir(parents=True, exist_ok=True)
-            self.settings_path.write_text(json.dumps({"maxWorkers": self.max_workers, "autoMerge": self.auto_merge}), "utf-8")
+            self.settings_path.write_text(json.dumps({"maxWorkers": self.max_workers, "autoMerge": self.auto_merge, "waitOnOverlap": self.wait_on_overlap}), "utf-8")
 
     def set_auto_merge(self, on: bool) -> bool:
         """Policy switch (off by default): the factory merges a pull request itself when every check below is met."""
@@ -78,6 +81,12 @@ class Worker:
         self._save()
         self.wake()
         return self.auto_merge
+
+    def set_wait_on_overlap(self, on: bool) -> bool:
+        """Policy switch (off by default): a ticket waits for an earlier unfinished ticket that changes the same files."""
+        self.wait_on_overlap = bool(on)
+        self._save()
+        return self.wait_on_overlap
 
     def auto_merge_ready(self) -> int:
         """Look at every Run waiting at its merge gate. A pull request that now conflicts with the base branch (another ticket merged first) goes back
@@ -254,6 +263,7 @@ class Worker:
 class SettingsBody(BaseModel):
     maxWorkers: int | None = None
     autoMerge: bool | None = None
+    waitOnOverlap: bool | None = None
 
 
 def _due(iso: str | None) -> bool:
@@ -425,7 +435,7 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None, intake: A
     def get_settings() -> dict:
         queued = sum(1 for d in list_runs(root) if RunRecord.load(d).run["status"] == "queued")
         return {"maxWorkers": worker.max_workers, "limit": worker.MAX_LIMIT, "working": worker.active_count(), "queued": queued,
-                "autoMerge": worker.auto_merge}
+                "autoMerge": worker.auto_merge, "waitOnOverlap": worker.wait_on_overlap}
 
     @app.post("/api/settings")
     def set_settings(body: SettingsBody) -> dict:
@@ -435,6 +445,8 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None, intake: A
             worker.set_max_workers(body.maxWorkers)
         if body.autoMerge is not None:
             worker.set_auto_merge(body.autoMerge)
+        if body.waitOnOverlap is not None:
+            worker.set_wait_on_overlap(body.waitOnOverlap)
         return get_settings()
 
     @app.get("/api/glossary")
@@ -562,6 +574,17 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None, intake: A
         except Exception:  # noqa: BLE001 - the inbox must still load
             return None
 
+    def plan_overlaps(rec: RunRecord, outputs: dict) -> list[dict] | None:
+        """Other unfinished tickets that change the same files as this plan expects to: merge conflicts waiting to happen."""
+        files = [f for f in (outputs.get("plan") or {}).get("files", []) if isinstance(f, str)]
+        if not files:
+            return None
+        try:
+            from .overlap import find_overlaps
+            return find_overlaps(root, rec, files)
+        except Exception:  # noqa: BLE001 - the inbox must still load
+            return None
+
     @app.get("/api/inbox")
     def inbox() -> list[dict]:
         items = []
@@ -585,7 +608,8 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None, intake: A
                               "node": g["node"], "question": g.get("question"), "questions": g.get("questions"), "suggestions": g.get("suggestions"),
                               "blocked": bool(g.get("blocked")), "outputs": g.get("outputs"), "summary": g.get("summary"),
                               "ticketBody": (rec.run.get("inputs", {}).get("ticket") or {}).get("body") if g["node"] == "plan-approval" else None,
-                              "changes": changes_of(context["lastOutputs"]) if context and "merge" in g["node"] else None, "createdAt": g.get("createdAt"),
+                              "changes": changes_of(context["lastOutputs"]) if context and "merge" in g["node"] else None,
+                              "overlaps": plan_overlaps(rec, context["lastOutputs"]) if context and g["node"] == "plan-approval" else None, "createdAt": g.get("createdAt"),
                               "context": context, "proof": proof_rows(context["lastOutputs"]) if context and "merge" in g["node"] else None,
                               "costUsd": progress(rec)["costUsd"] if context and "merge" in g["node"] else None,
                               "merge": merge_check(context["lastOutputs"]) if context and "merge" in json.dumps(g.get("outputs") or {}) else None})

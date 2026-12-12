@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import logoTop from "./logo-top.svg";
 import logoBottom from "./logo-bottom.svg";
-import { answer, askAbout, getGlossary, GlossaryEntry, getInbox, getIssues, getRuns, resumeRun, stopRun, getSettings, setMaxWorkers, setAutoMerge, InboxItem, Issue, pickIssue, RunSummary, scoutTechDebt } from "./api";
+import { answer, askAbout, getGlossary, GlossaryEntry, getInbox, getIssues, getRuns, resumeRun, stopRun, getSettings, setMaxWorkers, setAutoMerge, setWaitOnOverlap, InboxItem, Issue, pickIssue, RunSummary, scoutTechDebt } from "./api";
 
 function usePoll<T>(load: () => Promise<T>, ms = 2000): [T | null, string | null, () => void] {
   const [data, setData] = useState<T | null>(null);
@@ -399,6 +399,21 @@ function GateCard({ item, done }: { item: InboxItem; done: () => void }) {
     <>
       <p className="gate-question">{item.question}</p>
       {(item.node === "escalate" || item.node === "escalate-red") && <StuckHelp item={item} />}
+      {item.overlaps && item.overlaps.length > 0 && (
+        <div className="warnbox" data-testid="overlap-warning" role="alert">
+          <strong>This ticket will probably collide with another one.</strong>
+          <ul>
+            {item.overlaps.map((o) => (
+              <li key={o.runId}>
+                <b>{o.ticket}</b> ({o.status.replace(/_/g, " ")}) {o.fromChanges ? "has already changed" : "is expected to change"}: <code>{o.files.join(", ")}</code>
+                {o.total > o.files.length ? ` and ${o.total - o.files.length} more` : ""}
+              </li>
+            ))}
+          </ul>
+          <span>Two tickets editing the same files end in merge conflicts, which cost more to repair than to avoid. Best: let {item.overlaps.map((o) => o.ticket).join(" and ")} finish first,
+            then approve this plan. In Settings you can make tickets wait for each other automatically.</span>
+        </div>
+      )}
       {plan && <PlanView plan={plan} assumptions={assumptions} />}
       {item.ticketBody && <details className="techplan"><summary>Original ticket text (the plan was written from this: check that they match)</summary><pre className="ticketraw">{item.ticketBody}</pre></details>}
       {draft && (
@@ -810,6 +825,13 @@ function SettingsPage() {
       <p className="muted">Off by default. When on, the factory merges a pull request by itself only if the tests, the guard and the review passed,
         the checks on GitHub are green, GitHub says it merges cleanly onto the exact commit that was reviewed, and no CI, credential or build file
         was changed. Anything else still waits for you in the Inbox.</p>
+      <label className="field check">
+        <input type="checkbox" checked={s.waitOnOverlap} data-testid="wait-on-overlap"
+          onChange={async (e) => { try { await setWaitOnOverlap(e.target.checked); setMsg("Saved."); refresh(); } catch (er) { setMsg(`Could not save: ${er instanceof Error ? er.message : er}`); } }} />
+        <span>Make a ticket wait while an earlier ticket changes the same files</span>
+      </label>
+      <p className="muted">Off by default. When on, after you approve a plan the ticket pauses (it shows why) until the earlier ticket that touches the same files is
+        finished, then carries on from the fresh main branch. This avoids most merge conflicts. Waiting tickets use no AI budget.</p>
       {msg && <small className="muted" data-testid="settings-msg">{msg}</small>}
     </div>
   );

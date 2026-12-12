@@ -113,7 +113,7 @@ def test_ticket_to_merged_pr_with_a_fix_loop(world):
     seq = names(rec)
     # the first implementation was wrong: verify failed, the loop sent the Run back, the second try passed
     assert seq.count("implement") == 2 and seq.count("verify") == 2 and seq.count("fix-loop") == 1
-    assert seq[:5] == ["setup", "grill", "plan", "plan-approval", "test-first"]
+    assert seq[:6] == ["setup", "grill", "plan", "plan-approval", "overlap-check", "test-first"]
     assert seq[-3:] == ["merge-approval", "merge", "retro"]
     # the failure reason reached the agent on the retry
     assert "AC-1" in agent.calls["implement"][1]["reason"]

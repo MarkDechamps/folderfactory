@@ -156,6 +156,11 @@
       "id": "repair-loop",
       "use": "loop",
       "title": "Repair a failed check or a conflict"
+    },
+    {
+      "id": "overlap-check",
+      "use": "overlap-check",
+      "title": "Check for overlapping tickets"
     }
   ],
   "edges": [
@@ -173,7 +178,7 @@
     },
     {
       "from": "plan-approval",
-      "to": "test-first",
+      "to": "overlap-check",
       "when": {
         "output": "decision",
         "op": "eq",
@@ -427,6 +432,10 @@
       "when": {
         "route": "exhausted"
       }
+    },
+    {
+      "from": "overlap-check",
+      "to": "test-first"
     }
   ]
 }

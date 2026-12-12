@@ -1,0 +1,25 @@
+{
+  "kind": "script",
+  "title": "Check for overlapping tickets",
+  "quality": "trivial",
+  "inputs": {
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "x-optional": true
+    }
+  },
+  "outputs": {
+    "overlaps": {
+      "type": "array"
+    }
+  },
+  "implementations": [
+    {
+      "type": "builtin",
+      "name": "overlap-check"
+    }
+  ]
+}

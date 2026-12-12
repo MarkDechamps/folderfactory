@@ -29,7 +29,7 @@ from typing import Any, Callable
 
 from jsonschema import Draft202012Validator
 
-from .agent import Blocked, NeedsInput, UsageLimited
+from .agent import Blocked, NeedsInput, UsageLimited, Waiting
 from .flow import validate_flow
 from .runrecord import Attempt, RunRecord, list_runs, now
 
@@ -505,6 +505,10 @@ class Engine:
         except Blocked as e:
             rec.finish_attempt(att, "interrupted", reason="blocked")
             return self._wait_blocked(rec, nid, activation, e.reason)
+        except Waiting as e:
+            rec.finish_attempt(att, "interrupted", reason="waiting")
+            rec.set_status("paused_limit", resumeAt=e.resume_at, reason=e.reason)
+            return "paused_limit"
         except UsageLimited as e:
             rec.finish_attempt(att, "interrupted", reason="usage_limit",
                                **({"session_id": e.session_id} if e.session_id else {}))

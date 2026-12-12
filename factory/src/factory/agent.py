@@ -40,6 +40,14 @@ class Blocked(Exception):
         self.reason = reason
 
 
+class Waiting(Exception):
+    """A step cannot go on yet and nothing is wrong (for example another ticket must merge first). The Run pauses and tries again at ``resume_at``."""
+
+    def __init__(self, reason: str, resume_at: str):
+        super().__init__(reason)
+        self.reason, self.resume_at = reason, resume_at
+
+
 class UsageLimited(Exception):
     """A usage window is exhausted; the Run pauses (``paused_limit``) and does not burn a retry."""
 

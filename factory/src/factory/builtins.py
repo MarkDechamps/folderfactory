@@ -7,6 +7,7 @@ from JUnit results by script, never from an agent's opinion (ticket 04).
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta, timezone
 import re
 import os
 import subprocess
@@ -75,6 +76,7 @@ class Services:
     sleep: Callable[[float], None] = time.sleep
     poll_interval: float = 30.0
     max_polls: int = 120
+    overlap_poll: float = 120.0
 
 
 def _project(rec) -> dict:
@@ -113,7 +115,7 @@ class Builtins:
         self._table: dict[str, Callable] = {
             "setup-workspace": self.setup_workspace, "red-check": self.red_check, "run-tests": self.run_tests,
             "test-guard": self.test_guard, "open-pr": self.open_pr, "follow-up": self.follow_up, "merge": self.merge,
-            "retro-enqueue": self.retro_enqueue, "list-issues": self.list_issues, "create-issue": self.create_issue,
+            "retro-enqueue": self.retro_enqueue, "overlap-check": self.overlap_check, "list-issues": self.list_issues, "create-issue": self.create_issue,
         }
 
     def run(self, name: str, rec, attempt, inputs: dict, params: dict) -> dict:
@@ -214,6 +216,19 @@ class Builtins:
         changed = _git(repo, "diff", "--name-status", reference, "HEAD", "--", *protected).splitlines() if protected else []
         return {"verdict": "fail" if changed else "pass",
                 "reason": ("acceptance tests were changed after the red check: " + ", ".join(c.replace("\t", " ") for c in changed)) if changed else ""}
+
+    def overlap_check(self, rec, inputs, params) -> dict:
+        """With the person's setting on, a ticket whose files are also being changed by an EARLIER unfinished ticket waits until that one is done.
+        It then starts from the fresh base branch and the conflict never happens. Off by default: the person is warned on the plan card instead."""
+        from .agent import Waiting
+        from .overlap import find_overlaps, wait_enabled
+        mine = [f for f in (inputs.get("files") or []) if isinstance(f, str)]
+        found = find_overlaps(rec.dir.parents[1], rec, mine, only_earlier=True) if mine else []
+        if found and wait_enabled(rec):
+            who = ", ".join(f"{o['ticket']} ({o['files'][0]}{' and more' if o['total'] > 1 else ''})" for o in found)
+            resume = (datetime.now(timezone.utc) + timedelta(seconds=self.s.overlap_poll)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            raise Waiting(f"Waiting for {who} to be finished: it changes the same files.", resume)
+        return {"overlaps": found}
 
     # -- delivery -------------------------------------------------------------------
 
