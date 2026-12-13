@@ -177,8 +177,12 @@ class ContainerAgent:
         session = prev.get("_session") if prev else None
         res = None
         if session:
-            res = self._once(node, impl, run, work, cfg, attempt,
-                             prompt=self._resume_prompt(run_dir, prev), resume=session)
+            prompt = self._resume_prompt(run_dir, prev)
+            if inputs.get("reason"):
+                # A resumed session remembers the old instructions, so say what is different now and restate the current rules.
+                prompt += ("\n\n" + inputs["reason"] + "\n\nYour instructions may have changed since your earlier session. "
+                           "These are the current ones, and they replace what you were told before:\n" + impl["prompt"])
+            res = self._once(node, impl, run, work, cfg, attempt, prompt=prompt, resume=session)
             if res.status == "error" and "No conversation found" in (res.error or ""):
                 res = None  # session is gone: fall back to a fresh session below
         if res is None:

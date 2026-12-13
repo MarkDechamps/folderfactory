@@ -359,8 +359,8 @@ def _blocked_gates(rec: RunRecord, nid: str, activation: int) -> list[dict]:
 def _auto_retry_note(rec: RunRecord, nid: str, activation: int) -> str | None:
     """What to tell the agent when the factory itself sends a blocked step back for another try."""
     for g in _blocked_gates(rec, nid, activation):
-        if g.get("auto") and not g.get("consumed"):
-            return ("Your previous attempt reported that you were blocked: " + g["blockedReason"] + "\n"
+        if (g.get("auto") or g["status"] == "answered") and not g.get("consumed"):
+            return ("Your previous attempt reported that you were blocked: " + g.get("blockedReason", g.get("question", "")) + "\n"
                     "Solve it yourself within your rules (see the instructions about older tests that contradict this ticket). "
                     "Report 'blocked' again only if it is truly impossible, and then name the specific cause and what you tried.")
     return None

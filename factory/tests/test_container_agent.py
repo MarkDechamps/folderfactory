@@ -180,3 +180,16 @@ def test_blocked_reason_is_taken_from_the_summary_output():
     with pytest.raises(Blocked) as e:
         ContainerAgent._to_result(res, None)
     assert "older test contradicts" in e.value.reason
+
+
+def test_a_resumed_session_gets_the_reason_and_the_current_instructions(tmp_path):
+    from factory.container_agent import ContainerAgent
+    seen = {}
+    agent = ContainerAgent.__new__(ContainerAgent)
+    agent._once = lambda *a, prompt, resume, **k: seen.update(prompt=prompt) or __import__("factory.stream", fromlist=["TurnResult"]).TurnResult(status="done", outputs={})
+    agent._previous = lambda *a: {"_session": "s1"}
+    agent._run_dir = lambda att: tmp_path
+    (tmp_path / "run.json").write_text('{"workspace": null, "runId": "r"}')
+    att = type("A", (), {"number": 2})()
+    agent.run({"id": "implement"}, {"prompt": "NEW RULES"}, {"reason": "you were blocked: X"}, att)
+    assert "you were blocked: X" in seen["prompt"] and "NEW RULES" in seen["prompt"]
