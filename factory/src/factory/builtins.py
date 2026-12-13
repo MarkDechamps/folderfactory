@@ -252,8 +252,10 @@ class Builtins:
         if broken:
             shown = ", ".join(broken[:5]) + (f" and {len(broken) - 5} more" if len(broken) > 5 else "")
             problems.append(f"{len(broken)} {'test' if len(broken) == 1 else 'tests'} that passed before this change now fail: {shown}. "
-                            "Change the production code so they pass again. Do not edit, delete or skip a test to hide it; "
-                            "if a test itself is wrong, say so in your summary and a person will look at it")
+                            "Change the production code so they pass again. Never skip a test or weaken it to hide a real defect. "
+                            "But if such a test is from an earlier ticket and asserts something that this ticket's criteria require to become false "
+                            "(for example, that no production file changed against the base branch), you fix the test yourself: "
+                            "scope it to its own situation, keep its purpose, and say which test you changed and why in your summary")
         if res.exit_code != 0 and not problems:
             problems.append(f"test command exited with {res.exit_code}")
         if not res.junit_files:
