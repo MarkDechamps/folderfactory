@@ -105,3 +105,58 @@ def test_the_local_runner_clears_old_results_and_returns_the_output_tail(tmp_pat
     (tmp_path / "junit.xml").write_text("old")
     res = UnsafeLocalRunner().run(tmp_path, ["python3", "-c", "import sys; print('out'); sys.stderr.write('err'); sys.exit(3)"], "junit.xml")
     assert res.exit_code == 3 and res.junit_files == [] and "out" in res.output and "err" in res.output
+
+
+# ---- tests marked with @Tag only (the report shows plain method names) ------------------------------------------------------------------
+
+JAVA_TEST = '''package io.x;
+class RoundsTest {
+    @org.junit.jupiter.api.Test
+    @org.junit.jupiter.api.Tag("AC-1")
+    void rejectsZeroRounds() { }
+}
+'''
+REPORT = ('<testsuite><testcase name="rejectsZeroRounds" classname="io.x.RoundsTest">%s</testcase></testsuite>')
+
+
+class _Report:
+    """A runner whose Maven report names the test by its method only."""
+
+    def __init__(self, repo_xml, body=""):
+        repo_xml.write_text(REPORT % body)
+        self.xml, self.body = repo_xml, body
+
+    def run(self, repo, command, junit_glob, timeout=900):
+        return RunnerResult(0, [self.xml], "")
+
+
+def _commit_java_test(ws):
+    repo = Path(ws["repo"])
+    d = repo / "src/test/java/io/x"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "RoundsTest.java").write_text(JAVA_TEST)
+    from toy import commit_all
+    commit_all(repo, "add Java test")
+
+
+def test_a_test_marked_only_with_a_tag_counts_for_its_criterion(env, tmp_path):
+    call, rec, remote, fake, sleeps, services = env
+    ws = setup(call, rec)
+    _commit_java_test(ws)
+    services.runner = _Report(tmp_path / "report.xml", body="<failure message='boom'/>")
+    red = call("red-check", {"workspace": ws, "acceptanceCriteria": ["AC-1"]})
+    assert red["verdict"] == "pass" and red["reason"] == ""  # AC-1 has a test, and it fails on its assertion: that is a proper red
+
+
+def test_without_any_mark_the_message_says_what_to_do(env, tmp_path):
+    call, rec, remote, fake, sleeps, services = env
+    ws = setup(call, rec)
+    repo = Path(ws["repo"])
+    d = repo / "src/test/java/io/x"
+    d.mkdir(parents=True)
+    (d / "RoundsTest.java").write_text(JAVA_TEST.replace('@org.junit.jupiter.api.Tag("AC-1")', ""))
+    from toy import commit_all
+    commit_all(repo, "add unmarked Java test")
+    services.runner = _Report(tmp_path / "report.xml", body="<failure message='boom'/>")
+    red = call("red-check", {"workspace": ws, "acceptanceCriteria": ["AC-1"]})
+    assert red["verdict"] == "fail" and "AC-1 has no tagged test" in red["reason"]

@@ -19,6 +19,7 @@ from typing import Any, Callable
 from .evidence import build_trace_matrix, parse_junit, render_comment, write_bundle
 from .github import GitHub, publish_evidence
 from .sandbox import Mount, Profile, docker_run_args
+from .testtags import add_source_criteria
 from .workspace import WorkspaceService, branch_name, changed_protected_paths, git_push, sanitize_git, refresh_base_note, merged_baseline, _git
 
 
@@ -121,11 +122,16 @@ def is_test_path(path: str) -> bool:
     return any(p.lower() in _TEST_DIRS for p in parts[:-1]) or bool(_TEST_NAME.search(parts[-1]))
 
 
+def branch_test_files(repo: Path, base: str) -> list[str]:
+    """The test files this ticket added or changed."""
+    names = _git(repo, "diff", "--name-only", f"origin/{base}...HEAD", check=False).splitlines()
+    return [n for n in names if is_test_path(n)]
+
+
 def branch_test_filter(repo: Path, base: str) -> Callable:
     """Evidence for an Acceptance criterion must come from tests this ticket added or changed. Criterion ids are ticket-local ("AC-1"),
     so without this a test of an older ticket that carries the same id would count as proof (or as a baseline that "did not fail")."""
-    names = _git(repo, "diff", "--name-only", f"origin/{base}...HEAD", check=False).splitlines()
-    stems = {Path(n).stem for n in names if is_test_path(n)}
+    stems = {Path(n).stem for n in branch_test_files(repo, base)}
 
     def keep(case) -> bool:
         return any(seg in stems for seg in re.split(r"[.$/]", case.classname or ""))
@@ -179,6 +185,8 @@ class Builtins:
         sanitize_git(repo)
         res = self.s.runner.run(repo, project["testCommand"], project.get("junitGlob", "junit.xml"))
         cases = [c for f in res.junit_files for c in parse_junit(f)]
+        # the report shows method names only; a test may say which criterion it proves with @Tag or @DisplayName in its source
+        cases = add_source_criteria(cases, repo, branch_test_files(repo, ws["base"]))
         keep = branch_test_filter(repo, ws["base"])  # not stored on self: Runs share this object and run in parallel threads
         out = rec.dir / "artifacts"
         out.mkdir(exist_ok=True)
