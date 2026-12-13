@@ -913,7 +913,8 @@ function Glossary({ focus }: { focus: string | null }) {
   if (error) return <p className="error">Cannot load the glossary: {error}</p>;
   if (!entries) return <p className="muted">Loading…</p>;
   const q = filter.trim().toLowerCase();
-  const shown = entries.filter((e) => !q || [e.term, e.definition, e.context, ...e.avoid].some((t) => t.toLowerCase().includes(q)));
+  const sorted = [...entries].sort((a, b) => a.term.localeCompare(b.term, undefined, { sensitivity: "base" }) || a.context.localeCompare(b.context));
+  const shown = sorted.filter((e) => !q || [e.term, e.definition, e.context, ...e.avoid].some((t) => t.toLowerCase().includes(q)));
   return (
     <>
       <input className="filter" type="search" placeholder={`Filter ${entries.length} words`} value={filter} data-testid="glossary-filter"
