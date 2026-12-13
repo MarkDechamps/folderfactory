@@ -1,5 +1,6 @@
 """The use cases on their own: no web server, errors as types, time and GitHub injected."""
 
+import json
 import threading
 
 import pytest
@@ -210,3 +211,16 @@ def test_a_step_that_runs_again_is_marked_as_fixing(tmp_path):
     rec.finish_attempt(first, "failed")
     rec.start_attempt("implement", implementation="agent")
     assert progress(rec)["fixing"] is True
+
+
+def test_progress_tells_since_when_the_step_waits_and_when_the_plan_was_approved(tmp_path):
+    from factory.usecases.overview import progress
+    rec = make_run(tmp_path)
+    assert progress(rec)["planApprovedAt"] is None
+    gates = rec.dir / "gates"
+    gates.mkdir(exist_ok=True)
+    (gates / "plan-approval-1.json").write_text(json.dumps({"id": "plan-approval-1", "node": "plan-approval", "status": "answered", "createdAt": "2026-01-01T10:00:00Z",
+                                                            "answeredAt": "2026-01-01T10:05:00Z", "answer": {"decision": "approve"}}), "utf-8")
+    (gates / "merge-approval-1.json").write_text(json.dumps({"id": "merge-approval-1", "node": "merge-approval", "status": "open", "createdAt": "2026-01-01T11:00:00Z"}), "utf-8")
+    p = progress(rec)
+    assert p["planApprovedAt"] == "2026-01-01T10:05:00Z" and p["stepSince"] == "2026-01-01T11:00:00Z"

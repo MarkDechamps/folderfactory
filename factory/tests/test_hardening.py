@@ -41,6 +41,9 @@ def test_ci_and_build_changes_are_found_and_flagged(tmp_path):
     flags = {r["file"]: r["flags"] for r in d["files"]}
     assert flags[".github/workflows/ci.yml"] == ["ci"] and flags["pom.xml"] == ["build"] and flags["src/FooTest.java"] == ["new-test"]
     assert d["flagged"] == 3
+    # the split for the merge screen: one test file of one line, the rest is production (a binary file would count as a file without lines)
+    assert d["tests"] == {"files": 1, "added": 1, "removed": 0}
+    assert d["production"]["files"] == 2 and d["production"]["added"] == 2 and d["production"]["removed"] == 0
 
 
 def test_only_tests_changed_on_the_branch_count_as_evidence(tmp_path):

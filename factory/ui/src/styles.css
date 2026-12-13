@@ -263,3 +263,9 @@ button.secondary { background: #fff; color: #000; border: 1px solid #000; } butt
 .infobox { margin: 10px 0; padding: 10px 12px; background: #fffbe6; border: 1px solid #ffd814; border-radius: 4px; }
 
 .wrench { color: #b54708; vertical-align: -3px; }
+
+.diffsize { margin-left: 12px; font-size: 13px; white-space: nowrap; }
+.diffsize b { font-weight: 600; }
+.plus { color: #067647; font-weight: 600; }
+.minus { color: #b42318; font-weight: 600; }
+.timers { font-size: 12px; margin: 2px 0 4px; }

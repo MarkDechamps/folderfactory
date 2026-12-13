@@ -172,6 +172,18 @@ def _matches(name: str, patterns: list[str]) -> bool:
     return any(fnmatch.fnmatch(name, p) or fnmatch.fnmatch(Path(name).name, p) for p in patterns)
 
 
+TEST_FILE = re.compile(r"(^|/)(test|tests|__tests__)/|Test\.|Tests\.|IT\.java$|\.(spec|test)\.[jt]sx?$|_test\.py$|^test_")
+
+
+def is_test_file(name: str) -> bool:
+    return bool(TEST_FILE.search(name))
+
+
+def _size(rows: list[dict]) -> dict:
+    """Files and changed lines of some rows. Binary files have no line counts: they count as files only."""
+    return {"files": len(rows), "added": sum(r["added"] or 0 for r in rows), "removed": sum(r["removed"] or 0 for r in rows)}
+
+
 def diff_summary(repo: Path, base: str, red_sha: str | None = None) -> dict:
     """What the agents changed, for the person who approves the merge: every file with its size, and a red flag on the risky ones.
     ``flags`` per file: ci (protected path), build (build or test configuration), new-test (a test file added after the red check)."""
@@ -190,9 +202,11 @@ def diff_summary(repo: Path, base: str, red_sha: str | None = None) -> dict:
     if red_sha:
         late = set(_git(repo, "diff", "--name-only", "--diff-filter=A", f"{red_sha}..HEAD", check=False).splitlines())
         for r in rows:
-            if r["file"] in late and re.search(r"(^|/)(test|tests|__tests__)/|Test\.|Tests\.|IT\.java$|\.(spec|test)\.[jt]sx?$|_test\.py$|^test_", r["file"]):
+            if r["file"] in late and is_test_file(r["file"]):
                 r["flags"].append("new-test")
-    return {"files": rows, "flagged": sum(1 for r in rows if r["flags"]), "total": len(rows)}
+    tests = [r for r in rows if is_test_file(r["file"])]
+    return {"files": rows, "flagged": sum(1 for r in rows if r["flags"]), "total": len(rows),
+            "production": _size([r for r in rows if r not in tests]), "tests": _size(tests)}
 
 
 def _is_ancestor(repo: Path, a: str, b: str) -> bool:

@@ -18,7 +18,7 @@ export type InboxItem = {
   blocked?: boolean;
   ticketBody?: string | null;
   overlaps?: { ticket: string; runId: string; status: string; files: string[]; total: number; fromChanges: boolean }[] | null;
-  changes?: { total: number; flagged: number; files: { file: string; added: number | null; removed: number | null; flags: string[] }[] } | null;
+  changes?: { total: number; flagged: number; production?: Size; tests?: Size; files: { file: string; added: number | null; removed: number | null; flags: string[] }[] } | null;
   context: { completed: string[]; lastOutputs: Record<string, Record<string, unknown>> } | null;
 };
 
@@ -37,6 +37,8 @@ export type RunSummary = {
     current: { node: string; attempt: number; implementation: string | null; startedAt: string | null; failedAttempts: number; lastActivityAt?: string } | null;
     at?: string | null;
     fixing?: boolean;
+    stepSince?: string | null;
+    planApprovedAt?: string | null;
     costUsd: number;
     lastActivity: string | null;
     stepsDone: number;
@@ -98,3 +100,5 @@ export const setAutoMerge = (autoMerge: boolean) =>
   fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ autoMerge }) }).then((r) => json<Settings>(r));
 export const setWaitOnOverlap = (waitOnOverlap: boolean) =>
   fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ waitOnOverlap }) }).then((r) => json<Settings>(r));
+
+export type Size = { files: number; added: number; removed: number };

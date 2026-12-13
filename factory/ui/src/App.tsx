@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import logoTop from "./logo-top.svg";
 import logoBottom from "./logo-bottom.svg";
-import { answer, askAbout, getGlossary, GlossaryEntry, getInbox, getIssues, getRuns, resumeRun, stopRun, getSettings, setMaxWorkers, setAutoMerge, setWaitOnOverlap, InboxItem, Issue, pickIssue, RunSummary, scoutTechDebt } from "./api";
+import { answer, askAbout, getGlossary, GlossaryEntry, getInbox, getIssues, getRuns, resumeRun, stopRun, getSettings, setMaxWorkers, setAutoMerge, setWaitOnOverlap, InboxItem, Size, Issue, pickIssue, RunSummary, scoutTechDebt } from "./api";
 
 function usePoll<T>(load: () => Promise<T>, ms = 2000): [T | null, string | null, () => void] {
   const [data, setData] = useState<T | null>(null);
@@ -434,6 +434,7 @@ function GateCard({ item, done }: { item: InboxItem; done: () => void }) {
         <p className="prlinks">
           <a className="btn" href={prUrl + "/files"} target="_blank" rel="noopener noreferrer" data-testid="pr-code-link">View code changes ↗</a>
           <a className="btn secondary" href={prUrl} target="_blank" rel="noopener noreferrer" data-testid="pr-link">View PR on GitHub ↗</a>
+          {item.changes && <DiffSize changes={item.changes} />}
         </p>
       )}
       {item.context && (
@@ -591,6 +592,34 @@ const VERDICT: Record<string, [string, string]> = {
   pending: ["Not reached yet", "wait"], skipped: ["Not necessary here", "skip"],
 };
 
+function Lines({ added, removed }: { added: number; removed: number }) {
+  return <><span className="plus">+{added}</span> <span className="minus">−{removed}</span></>;
+}
+
+/** How big the change is: production code first, then the tests. */
+function DiffSize({ changes }: { changes: { production?: Size; tests?: Size } }) {
+  const { production: p, tests: t } = changes;
+  if (!p || !t) return null;
+  return (
+    <span className="diffsize" data-testid="diff-size" title="Production code: files and lines added and removed. Tests: lines added and removed in test files.">
+      <b>{p.files} {p.files === 1 ? "file" : "files"}</b> <Lines added={p.added} removed={p.removed} />
+      {" "}<b>Tests</b> <Lines added={t.added} removed={t.removed} />
+    </span>
+  );
+}
+
+/** How long the ticket is in its step, and how long ago the plan was approved. */
+function Timers({ p }: { p: { stepSince?: string | null; planApprovedAt?: string | null } }) {
+  if (!p.stepSince && !p.planApprovedAt) return null;
+  return (
+    <div className="timers muted" data-testid="timers">
+      {p.stepSince && <span title="Time in the current step">⏱ {ago(p.stepSince)} in this step</span>}
+      {p.stepSince && p.planApprovedAt && " · "}
+      {p.planApprovedAt && <span title="Time since the plan was approved">{ago(p.planApprovedAt)} since the plan was approved</span>}
+    </div>
+  );
+}
+
 /** A spanner: shown while a ticket is being fixed because a test, a check or a review sent it back. */
 function Wrench({ title = "Being fixed: a test, a check or a review sent this ticket back" }: { title?: string }) {
   return (
@@ -745,6 +774,7 @@ function Board() {
                 onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(key); } }}>
                 <header><b onClick={(e) => e.stopPropagation()}><Ticket r={r} /></b><span>{p.fixing && <Wrench />} <StatusPill status={r.status} /></span></header>
                 {node && !finished(r) && !stopped(r) && <div className="bnode">{node.title && node.title !== node.id ? node.title : node.id}</div>}
+                {!finished(r) && !stopped(r) && <Timers p={p} />}
                 {r.status === "waiting_gate" && <div className="needs">Waiting for you</div>}
                 {stopped(r) && (
                   <div className="stoppedline" onClick={(e) => e.stopPropagation()}>
@@ -806,7 +836,7 @@ function Runs() {
               <div className="phasebar">{r.progress.steps.map((st) => <StepBox key={st.id} st={st} />)}</div>
               <small>step {Math.min(r.progress.stepsDone + 1, r.progress.stepsTotal)} of {r.progress.stepsTotal}
                 {!!r.progress.stepsSkipped && <> · {r.progress.stepsSkipped} not needed (hover the boxes)</>}
-                {r.progress.current && <> · <b>{r.progress.current.node}</b> #{r.progress.current.attempt}{r.progress.current.failedAttempts > 0 && ` (${r.progress.current.failedAttempts} failed)`} · on node {ago(r.progress.current.startedAt)}{r.progress.current.lastActivityAt && ` · active ${ago(r.progress.current.lastActivityAt)} ago`}</>}</small>
+                {r.progress.current && <> · <b>{r.progress.current.node}</b> #{r.progress.current.attempt}{r.progress.current.failedAttempts > 0 && ` (${r.progress.current.failedAttempts} failed)`} · on node {ago(r.progress.current.startedAt)}{r.progress.planApprovedAt && ` · plan approved ${ago(r.progress.planApprovedAt)} ago`}{r.progress.current.lastActivityAt && ` · active ${ago(r.progress.current.lastActivityAt)} ago`}</>}</small>
               {r.progress.lastActivity && <small className="muted"> · {r.progress.lastActivity}</small>}
             </td>
             <td>${r.progress.costUsd.toFixed(2)}</td><td className="muted">{ago(r.updatedAt)} ago</td>

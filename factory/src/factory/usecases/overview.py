@@ -97,8 +97,10 @@ def progress(rec: RunRecord) -> dict:
         steps.append({"id": nid, "state": state, "attempts": len(atts), **meta[nid], **({"reason": skipped[nid]} if state == "skipped" and not atts else {})})
     at = current["node"] if current else (frontier.pending[0] if frontier and frontier.pending else None)
     # A step that runs again (attempt 2 or later) is working on a fix: a failed test, a failed check or a review remark sent it back.
+    approved_at, waiting_since = _gate_times(rec)
     fixing = bool(current and current["attempt"] > 1 and meta[current["node"]]["kind"] != "gate")
-    return {"steps": steps, "current": current, "at": at, "fixing": fixing, "costUsd": round(cost, 4), "lastActivity": last,
+    return {"steps": steps, "current": current, "at": at, "fixing": fixing,
+            "stepSince": (current or {}).get("startedAt") or waiting_since, "planApprovedAt": approved_at, "costUsd": round(cost, 4), "lastActivity": last,
             "stepsDone": sum(1 for s in steps if s["state"] == "succeeded"),
             "stepsSkipped": sum(1 for s in steps if s["state"] == "skipped"),
             "stepsTotal": sum(1 for s in steps if s["state"] != "skipped")}
@@ -131,3 +133,19 @@ class ShowRun:
         attempts = {n: rec.attempts(n) for n in [nd["id"] for nd in rec.flow()["nodes"]] if rec.attempts(n)}
         return {**summary(rec), "events": rec.events()[-200:], "attempts": attempts,
                 "nodes": [{"id": n["id"], "kind": n["kind"]} for n in rec.flow()["nodes"]]}
+
+
+def _gate_times(rec: RunRecord) -> tuple[str | None, str | None]:
+    """When the plan was approved, and since when the oldest open gate waits."""
+    approved, waiting = None, None
+    gates = rec.dir / "gates"
+    for p in sorted(gates.glob("*.json")) if gates.exists() else []:
+        try:
+            g = json.loads(p.read_text("utf-8"))
+        except (OSError, ValueError):
+            continue
+        if g.get("status") == "answered" and g.get("node", "").startswith("plan") and (g.get("answer") or {}).get("decision") == "approve":
+            approved = g.get("answeredAt")
+        if g.get("status") == "open" and (waiting is None or g.get("createdAt", "") < waiting):
+            waiting = g.get("createdAt")
+    return approved, waiting
