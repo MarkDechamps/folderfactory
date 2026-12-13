@@ -91,6 +91,25 @@ def _project(rec) -> dict:
     return rec.run["inputs"]["project"]
 
 
+def _case_id(c) -> str:
+    return f"{c.classname}.{c.name}"
+
+
+def _failing(cases) -> list[str]:
+    return sorted({_case_id(c) for c in cases if c.status in ("failed", "error")})
+
+
+def _regressions(rec, cases) -> list[str]:
+    """Tests that fail now and did not fail at the red check, which ran the same tests on the unchanged baseline. Without a red check there is no
+    baseline to compare with, so nothing is judged. Failing tests are not stopped by the build itself: projects run Maven with
+    -Dmaven.test.failure.ignore, which makes the exit code 0 whatever happens."""
+    try:
+        before = set(json.loads((rec.dir / "artifacts" / "red.json").read_text("utf-8")).get("failing"))
+    except (OSError, ValueError, TypeError):
+        return []
+    return [t for t in _failing(cases) if t not in before]
+
+
 def _summary(cases) -> dict:
     return {"total": len(cases), "failed": sum(c.status == "failed" for c in cases),
             "errors": sum(c.status == "error" for c in cases), "skipped": sum(c.status == "skipped" for c in cases)}
@@ -211,7 +230,7 @@ class Builtins:
         matrix = build_trace_matrix(criteria, [c for c in cases if keep(c)])
         problems = _red_problems(matrix, res, characterization=bool(inputs.get("characterization")))
         (rec.dir / "artifacts").mkdir(exist_ok=True)
-        (rec.dir / "artifacts" / "red.json").write_text(json.dumps({"sha": sha, "rows": matrix["rows"], "problems": problems}, indent=2))
+        (rec.dir / "artifacts" / "red.json").write_text(json.dumps({"sha": sha, "rows": matrix["rows"], "problems": problems, "failing": _failing(cases)}, indent=2))
         reason = "; ".join(problems)
         return {"verdict": "fail" if problems else "pass", "reason": reason, "redSha": sha, "stalled": self._stalled(rec, sha, reason, problems)}
 
@@ -229,6 +248,12 @@ class Builtins:
         bundle = write_bundle(rec.dir / "evidence", run_id=rec.run["runId"], ticket=ticket["id"], criteria=criteria,
                               junit_files=res.junit_files, keep=keep)
         problems = [f"{r['criterion']}: {r['verdict']}" for r in matrix["rows"] if r["verdict"] != "pass"]
+        broken = _regressions(rec, cases)
+        if broken:
+            shown = ", ".join(broken[:5]) + (f" and {len(broken) - 5} more" if len(broken) > 5 else "")
+            problems.append(f"{len(broken)} {'test' if len(broken) == 1 else 'tests'} that passed before this change now fail: {shown}. "
+                            "Change the production code so they pass again. Do not edit, delete or skip a test to hide it; "
+                            "if a test itself is wrong, say so in your summary and a person will look at it")
         if res.exit_code != 0 and not problems:
             problems.append(f"test command exited with {res.exit_code}")
         if not res.junit_files:

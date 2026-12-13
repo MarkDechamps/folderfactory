@@ -203,3 +203,44 @@ def test_a_build_without_results_fails_a_characterization_check_too(env):
     services.runner = _NoResults()
     out = call("red-check", {"workspace": ws, "acceptanceCriteria": ["AC-1"], "characterization": True})
     assert out["verdict"] == "fail" and "no test results" in out["reason"]
+
+
+# ---- a test that passed on the baseline and fails now is a regression, even when the build exits with 0 ---------------------------------------
+
+TWO = ('<testsuite><testcase name="rejectsZeroRounds" classname="io.x.RoundsTest">%s</testcase>'
+       '<testcase name="oldRule" classname="io.x.OldTest">%s</testcase></testsuite>')
+
+
+class _Two:
+    def __init__(self, xml):
+        self.xml = xml
+
+    def run(self, repo, command, junit_glob, timeout=900):
+        return RunnerResult(0, [self.xml], "")  # exit code 0, as with -Dmaven.test.failure.ignore=true
+
+
+def test_a_test_that_passed_before_and_fails_now_fails_the_verify_step(env, tmp_path):
+    call, rec, remote, fake, sleeps, services = env
+    ws = setup(call, rec)
+    _commit_java_test(ws)
+    xml = tmp_path / "r.xml"
+    services.runner = _Two(xml)
+    xml.write_text(TWO % ("<failure message='red'/>", ""))  # red check: the new test fails, the old one passes
+    assert call("red-check", {"workspace": ws, "acceptanceCriteria": ["AC-1"]})["verdict"] == "pass"
+    xml.write_text(TWO % ("", "<failure message='broken'/>"))  # after the change: the new test passes, the old one broke
+    out = call("run-tests", {"workspace": ws, "acceptanceCriteria": ["AC-1"], "ticket": TICKET})
+    assert out["verdict"] == "fail" and "1 test that passed before this change now fail: io.x.OldTest.oldRule" in out["reason"]
+    xml.write_text(TWO % ("", ""))
+    assert call("run-tests", {"workspace": ws, "acceptanceCriteria": ["AC-1"], "ticket": TICKET})["verdict"] == "pass"
+
+
+def test_a_test_that_already_failed_on_the_baseline_is_not_blamed_on_the_change(env, tmp_path):
+    call, rec, remote, fake, sleeps, services = env
+    ws = setup(call, rec)
+    _commit_java_test(ws)
+    xml = tmp_path / "r.xml"
+    services.runner = _Two(xml)
+    xml.write_text(TWO % ("<failure message='red'/>", "<failure message='old'/>"))
+    call("red-check", {"workspace": ws, "acceptanceCriteria": ["AC-1"]})
+    xml.write_text(TWO % ("", "<failure message='old'/>"))
+    assert call("run-tests", {"workspace": ws, "acceptanceCriteria": ["AC-1"], "ticket": TICKET})["verdict"] == "pass"
