@@ -14,7 +14,7 @@ def flow_with(*nodes, edges=()):
 
 def test_catalogue_lists_its_nodes():
     names = available()
-    for n in ["setup", "grill", "plan", "approval", "test-first", "red-check", "implement", "verify", "guard", "review",
+    for n in ["setup", "grill", "plan", "approval", "test-first", "red-check", "test-review", "implement", "verify", "guard", "review",
               "open-pr", "follow-up", "merge", "retro", "loop"]:
         assert n in names
 

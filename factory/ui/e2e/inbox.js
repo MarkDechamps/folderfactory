@@ -6,7 +6,11 @@ const { chromium } = require('playwright');
   const p = await b.newPage({ viewport: { width: 1100, height: 800 } });
   const log = [];
   try {
-    await p.goto(base);
+    // The container reaches the server through the host; the forward into WSL can appear a moment after the port opens.
+    for (let attempt = 1; ; attempt++) {
+      try { await p.goto(base); break; }
+      catch (e) { if (attempt >= 20 || !String(e).includes('ERR_CONNECTION_REFUSED')) throw e; await p.waitForTimeout(500); }
+    }
     await p.waitForSelector('[data-testid=inbox-item]', { timeout: 20000 });
     log.push('question card shown: ' + (await p.textContent('[data-testid=inbox-item]')).slice(0, 60));
     const term = p.locator('[data-testid=inbox-item] a.term').first();

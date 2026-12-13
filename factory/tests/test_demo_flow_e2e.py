@@ -25,10 +25,11 @@ TICKET = {"id": "gh-12", "number": 12, "title": "Add numbers"}
 class ScriptedAgent:
     """Plays every agent node of the demo flow by editing the Workspace like an agent would."""
 
-    def __init__(self, *, implement_fixes_on_retry=True, review_verdicts=("pass",)):
+    def __init__(self, *, implement_fixes_on_retry=True, review_verdicts=("pass",), test_review_verdicts=("pass",)):
         self.calls: dict[str, list] = {}
         self.fixes = implement_fixes_on_retry
         self.reviews = list(review_verdicts)
+        self.test_reviews = list(test_review_verdicts)
 
     def run(self, node, impl, inputs, attempt):
         nid = node["id"]
@@ -50,6 +51,9 @@ class ScriptedAgent:
             (repo / "calc.py").write_text(IMPLEMENTATION if good else "def add(a, b):\n    return a - b\n")
             commit_all(repo, f"feat: implement add (try {n})")
             return AgentResult({"summary": f"try {n}"})
+        if nid == "test-review":
+            v = self.test_reviews.pop(0) if self.test_reviews else "pass"
+            return AgentResult({"verdict": v, "reason": "" if v == "pass" else "AC-2 has no test that checks it: add one"})
         if nid == "review":
             v = self.reviews.pop(0) if self.reviews else "pass"
             return AgentResult({"verdict": v, "findings": [], "reason": "" if v == "pass" else "fix the thing the reviewer found"})
@@ -264,3 +268,23 @@ def test_a_ticket_not_marked_as_characterization_still_needs_its_tests_to_fail_f
 
     with pytest.raises(KeyError):  # the red check refuses passing tests and, after its rounds, asks a person: that gate is not in `ANSWERS`
         drive(rec, PassingTestsWithoutTheMark(), services)
+
+
+def test_the_tests_are_reviewed_before_they_are_locked_and_a_defect_sends_them_back_to_be_rewritten(world):
+    rec, services, fake, remote = world
+    agent = ScriptedAgent(test_review_verdicts=("fail", "pass"))
+    rec = drive(rec, agent, services)
+    assert rec.run["status"] == "succeeded", (rec.run.get("reason"), names(rec))
+    seq = names(rec)
+    assert seq.count("test-first") == 2 and seq.count("test-review") == 2 and seq.count("red-loop") == 1
+    # the reviewer's reason reached the agent that rewrites the tests, and the order is red check, then test review, then implementation
+    assert "AC-2 has no test" in agent.calls["test-first"][1]["reason"] and not agent.calls["test-first"][0].get("reason")
+    first_pass = seq[seq.index("test-first"):]
+    assert first_pass.index("red-check") < first_pass.index("test-review") < first_pass.index("implement")
+
+
+def test_the_final_review_never_sends_a_run_back_to_change_tests(world):
+    rec, services, fake, remote = world
+    flow = rec.flow()
+    review = next(n for n in flow["nodes"] if n["id"] == "review")
+    assert "locked" in review["implementations"][0]["prompt"]  # the final reviewer is told that tests can no longer change
