@@ -79,7 +79,7 @@ def test_doctor_reports_each_prerequisite(tmp_path, fake, monkeypatch):
     checks = {c.name: c for c in doctor(proj, issue=1)}
     assert checks["bundle"].ok and checks["github token"].ok and checks["github issue 1"].ok
     assert not checks["model credential"].ok and "FACTORY_ANTHROPIC_API_KEY" in checks["model credential"].detail
-    assert checks["docker"].ok  # this machine has Docker running during the test run, or the check says why not
+    assert checks["docker"].ok or checks["docker"].detail  # Docker running, or the check says why not
     monkeypatch.setenv("FACTORY_ANTHROPIC_API_KEY", "sk-x")
     assert {c.name: c for c in doctor(proj, issue=1)}["model credential"].ok
     monkeypatch.delenv("FACTORY_ANTHROPIC_API_KEY")

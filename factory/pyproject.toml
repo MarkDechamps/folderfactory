@@ -8,7 +8,7 @@ dependencies = ["jsonschema>=4", "fastapi>=0.110", "uvicorn>=0.29"]
 factory = "factory.cli:main"
 
 [project.optional-dependencies]
-dev = ["pytest", "httpx"]
+dev = ["pytest", "pytest-cov", "httpx"]
 
 [build-system]
 requires = ["setuptools>=68"]

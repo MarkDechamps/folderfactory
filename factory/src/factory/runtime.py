@@ -88,27 +88,27 @@ def github_for(project: Project) -> GitHub:
     return GitHub(project.doc["github"], token, api=project.doc.get("githubApi", "https://api.github.com"))
 
 
+def _queue_run(project: Project, bundle_dir: Path, ticket: dict, run_id: str) -> Path:
+    """Freeze the bundle into a Flow and create a queued Run for the ticket. Only project facts are recorded, never credentials."""
+    rec = RunRecord.create(project.runs_dir, ticket=ticket["id"], run_id=run_id, flow=instantiate_bundle(bundle_dir), fs=Fs(),
+                           inputs={"ticket": ticket, "project": project.public_inputs()})
+    return rec.dir
+
+
 def enqueue(project: Project, issue: int, run_id: str | None = None) -> Path:
     try:
         data = github_for(project).get_issue(issue)
     except GitHubError as e:
         raise RuntimeError(f"cannot read issue {issue}: {e}") from None
     ticket = {"id": f"gh-{issue}", "number": issue, "title": data["title"], "body": data.get("body") or ""}
-    flow = instantiate_bundle(project.bundle_dir)
-    run_id = run_id or time.strftime("run-%Y%m%d-%H%M%S")
-    rec = RunRecord.create(project.runs_dir, ticket=ticket["id"], run_id=run_id, flow=flow, fs=Fs(),
-                           inputs={"ticket": ticket, "project": project.public_inputs()})
-    return rec.dir
+    return _queue_run(project, project.bundle_dir, ticket, run_id or time.strftime("run-%Y%m%d-%H%M%S"))
 
 
 def enqueue_tech_debt(project: Project) -> Path:
     """Queue a Run of the tech-debt scout flow; it ends at a Gate where a human approves the drafted issue."""
-    flow = instantiate_bundle(project.tech_debt_bundle_dir)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     ticket = {"id": f"debt-{stamp}", "number": 0, "title": "Tech debt scan", "body": ""}
-    rec = RunRecord.create(project.runs_dir, ticket=ticket["id"], run_id=f"run-{stamp}", flow=flow, fs=Fs(),
-                           inputs={"ticket": ticket, "project": project.public_inputs()})
-    return rec.dir
+    return _queue_run(project, project.tech_debt_bundle_dir, ticket, f"run-{stamp}")
 
 
 class GithubIntake:
@@ -156,7 +156,8 @@ def doctor(project: Project, issue: int | None = None) -> list[Check]:
         out.append(Check("docker", False, str(e)))
     for key in ("agentImage", "runnerImage"):
         img = project.doc[key]
-        out.append(Check(f"image {img}", _image_exists(img), "" if _image_exists(img) else "not found locally; build it first"))
+        found = _image_exists(img)
+        out.append(Check(f"image {img}", found, "" if found else "not found locally; build it first"))
     token = os.environ.get("FACTORY_GITHUB_TOKEN")
     out.append(Check("github token", bool(token), "" if token else "FACTORY_GITHUB_TOKEN is not set"))
     if token and issue is not None:

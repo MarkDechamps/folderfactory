@@ -50,7 +50,8 @@ class FakeGitHub:
 
     def add_issue(self, number, title="t", body="", labels=()):
         self.issues[number] = {"number": number, "title": title, "body": body, "state": "open",
-                               "labels": [{"name": l} for l in labels], "comments": []}
+                               "labels": [{"name": l} for l in labels], "comments": [],
+                               "html_url": f"https://github.com/o/r/issues/{number}"}
 
     def _fresh(self, pr):
         if self.resolve_head:
