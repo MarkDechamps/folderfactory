@@ -168,3 +168,15 @@ def test_turn_schema_lists_declared_ports():
     assert s["required"] == ["status", "outputs"] and "anyOf" not in s  # the API refuses combinators at the top level
     assert "a, b" in s["properties"]["outputs"]["description"]
     assert s["properties"]["outputs"]["properties"]["b"] == {"type": "integer"}
+
+
+def test_blocked_reason_is_taken_from_the_summary_output():
+    """The agent explained itself in outputs.summary; the person must not see '(no reason given)'."""
+    import pytest
+    from factory.agent import Blocked
+    from factory.container_agent import ContainerAgent
+    from factory.stream import TurnResult
+    res = TurnResult(status="blocked", outputs={"summary": "an older test contradicts this ticket"})
+    with pytest.raises(Blocked) as e:
+        ContainerAgent._to_result(res, None)
+    assert "older test contradicts" in e.value.reason

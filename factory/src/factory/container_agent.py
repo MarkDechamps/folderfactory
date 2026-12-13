@@ -295,7 +295,7 @@ class ContainerAgent:
         if res.status == "needs_input":
             raise NeedsInput(res.questions or ["(the agent asked for input without questions)"], res.session_id, res.summary, res.suggestions)
         if res.status == "blocked":
-            raise Blocked(res.summary or "(no reason given)")
+            raise Blocked(res.summary or str((res.outputs or {}).get("summary") or "") or "(no reason given)")
         if res.limited:
             raise UsageLimited(res.resets_at_iso, res.session_id)
         raise AgentError(res.error or "agent failed")
