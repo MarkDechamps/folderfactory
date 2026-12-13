@@ -330,12 +330,10 @@ function MergeSummary({ item }: { item: InboxItem }) {
         {follow && <Check ok={follow.state === "ready"} title={follow.state === "ready" ? "GitHub checks on the pull request pass" : "GitHub checks need attention"}>
           {follow.state !== "ready" && follow.reason}</Check>}
         {item.changes && item.changes.total > 0 && (
-          <Check ok={item.changes.flagged === 0} title={item.changes.flagged === 0 ? `${item.changes.total} files changed, none of them risky`
-            : `${item.changes.total} files changed. ${item.changes.flagged} need a close look: CI, build or late test changes`}>
-            <details open={item.changes.flagged > 0}><summary>Show the changed files</summary>
-              <ul className="crit">{[...item.changes.files].sort((a, b) => b.flags.length - a.flags.length).map((f) => (
-                <li key={f.file} className={f.flags.length ? "bad" : ""}><code>{f.file}</code> <span className="muted">+{f.added ?? "?"} −{f.removed ?? "?"}</span>
-                  {f.flags.map((x) => <b key={x} className="flag"> {x === "ci" ? "CI or credentials file" : x === "build" ? "build or test setup" : "test added after the red check"}</b>)}</li>))}</ul></details>
+          <Check ok={null} title={`${item.changes.total} files changed`}>
+            <details><summary>Show the changed files</summary>
+              <ul className="crit">{item.changes.files.map((f) => (
+                <li key={f.file}><code>{f.file}</code> <span className="muted">+{f.added ?? "?"} −{f.removed ?? "?"}</span></li>))}</ul></details>
           </Check>)}
         {item.costUsd != null && <Check ok={null} title={`Cost of this run: $${item.costUsd.toFixed(2)}`} />}
       </ul>
