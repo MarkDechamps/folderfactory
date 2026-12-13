@@ -440,8 +440,12 @@ function GateCard({ item, done }: { item: InboxItem; done: () => void }) {
       {choice && <AskBox item={item} onTask={hasNote ? setNote : undefined} />}
       {choice ? (
         <>
-          {hasNote && <textarea className="note" data-testid="gate-note" rows={2} value={note} onChange={(e) => setNote(e.target.value)}
-            placeholder="Comment (needed when you ask for changes: say what should be different)" />}
+          {hasNote && <>
+            <label className="fieldlabel" htmlFor="gate-note">Your comment <span className="muted">(sent together with the decision you choose below)</span></label>
+            <textarea id="gate-note" className="note" data-testid="gate-note" rows={2} value={note} onChange={(e) => setNote(e.target.value)}
+              placeholder="Needed when you ask for changes: say what should be different" />
+            <p className="muted hint">There is no send button here: write your comment, then press one of the buttons below.</p>
+          </>}
           {item.merge && !item.merge.ok && <p className="error" data-testid="cannot-merge">Cannot merge: {item.merge.reason}</p>}
           <div className="choices">
             {choice[1].enum!.filter((opt) => opt !== "merge" || !item.merge || item.merge.ok).map((opt) => {
@@ -496,8 +500,9 @@ function AskBox({ item, onTask }: { item: InboxItem; onTask?: (task: string) => 
             {m.task && onTask && <button className="secondary" data-testid="ask-use-task" onClick={() => onTask(m.task!)}>Use this as the instruction below</button>}</> : m.err ? <p className="error">{m.err}</p> : <p className="muted">Thinking…</p>}
         </div>
       ))}
+      <label className="fieldlabel" htmlFor="ask-input">Ask the AI <span className="muted">(it only explains; it never decides for you)</span></label>
       <div className="askrow">
-        <input value={q} placeholder="Not sure? Ask the AI about this…" data-testid="ask-input" maxLength={2000}
+        <input id="ask-input" value={q} placeholder="Not sure? Ask the AI about this…" data-testid="ask-input" maxLength={2000}
                onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") send(); }} />
         <button className="secondary" disabled={busy || !q.trim()} onClick={send} data-testid="ask-send">{busy ? "…" : "Ask"}</button>
       </div>
