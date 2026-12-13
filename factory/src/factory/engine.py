@@ -177,7 +177,9 @@ def replay(flow: dict, rec: RunRecord) -> State:
     done.sort(key=lambda a: (a["finishedAt"], order.index(a["node"]), a["number"]))
 
     st = State()
-    pending = {n for n in order if n not in incoming}
+    # Who currently asks for which step ("" is the flow's entry points). A node's newest result replaces what its older result asked for:
+    # if a follow-up first says "needs-fix" and later "ready", the repair step it asked for first is no longer wanted.
+    asked: dict[str, set[str]] = {"": {n for n in order if n not in incoming}}
     for a in done:
         n = a["node"]
         outputs = rec.read_outputs(n, a["number"]) or {}
@@ -186,7 +188,9 @@ def replay(flow: dict, rec: RunRecord) -> State:
         st.blackboard.update(outputs)
         if outputs.get("decision") == "retry" and next((x for x in flow["nodes"] if x["id"] == n), {}).get("kind") == "gate":
             st.loop_base = {x["id"]: st.succeeded.get(x["id"], 0) for x in flow["nodes"] if x["kind"] == "loop"}  # a person gave it another go: fresh rounds
-        pending.discard(n)
+        for wanted in asked.values():
+            wanted.discard(n)  # n has run: every request for it is answered
+        asked[n] = set()
         edges = out_edges[n]
         if not edges:
             continue
@@ -197,7 +201,8 @@ def replay(flow: dict, rec: RunRecord) -> State:
         if not fired:
             st.error = f"node {n!r} finished but no edge matches its outputs"
             continue
-        pending.update(fired)
+        asked[n] = set(fired)
+    pending = set().union(*asked.values())
     st.pending = [n for n in order if n in pending]
     for n in st.pending:
         act = st.succeeded.get(n, 0) + 1
