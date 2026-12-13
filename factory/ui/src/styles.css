@@ -89,7 +89,7 @@ main.wide { max-width: 1280px; }
 .board .phasebar { min-width: 0; }
 .board .phasebar .segwrap { min-width: 0; }
 a.ticketlink { color: #111; text-decoration: none; border-bottom: 1px dotted #667085; }
-a.ticketlink:hover { color: #facf17; border-bottom-color: #facf17; }
+a.ticketlink:hover { color: #111; border-bottom: 2px solid #facf17; background: #fff8d6; }
 .bcard header b { min-width: 0; overflow-wrap: anywhere; }
 
 .toolbar { display: flex; gap: 10px; margin-bottom: 10px; }
