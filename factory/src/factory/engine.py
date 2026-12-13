@@ -297,6 +297,11 @@ def _gate_path(rec: RunRecord, gate_id: str) -> Path:
     return rec.dir / "gates" / f"{gate_id}.json"
 
 
+def _write_gate(rec: RunRecord, gate_id: str, doc: dict) -> None:
+    """Persist a gate file atomically (a crash leaves the old file or the new one, never half of one)."""
+    rec.fs.atomic_write(_gate_path(rec, gate_id), (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode())
+
+
 def answer_gate(rec: RunRecord, gate_id: str, outputs: dict) -> None:
     path = _gate_path(rec, gate_id)
     gate = json.loads(path.read_text("utf-8"))
@@ -305,7 +310,7 @@ def answer_gate(rec: RunRecord, gate_id: str, outputs: dict) -> None:
     if problem:
         raise ValueError(problem.replace("contract mismatch", "invalid answer"))
     gate.update({"status": "answered", "answer": outputs, "answeredAt": now()})
-    rec.fs.atomic_write(path, (json.dumps(gate, indent=2, sort_keys=True) + "\n").encode())
+    _write_gate(rec, gate_id, gate)
     rec._append_event("gate.answered", {"gate": gate_id})
     if rec.run["status"] == "waiting_gate":
         rec.set_status("queued")
@@ -320,7 +325,7 @@ def answer_input(rec: RunRecord, gate_id: str, answers: list[str], remarks: str 
     if len(answers) != len(gate["questions"]):
         raise ValueError(f"expected {len(gate['questions'])} answers, got {len(answers)}")
     gate.update({"status": "answered", "answers": answers, "remarks": remarks.strip(), "answeredAt": now()})
-    rec.fs.atomic_write(path, (json.dumps(gate, indent=2, sort_keys=True) + "\n").encode())
+    _write_gate(rec, gate_id, gate)
     rec._append_event("input.answered", {"gate": gate_id})
     if rec.run["status"] == "waiting_input":
         rec.set_status("queued")
@@ -424,38 +429,65 @@ class Engine:
         return values
 
     def _step(self, rec: RunRecord, flow: dict, node: dict, st: State) -> str | None:
+        """Do the next piece of work of the Run. Returns a status when the Run must stop here, None to go on."""
         nid, kind = node["id"], node["kind"]
         activation = st.succeeded.get(nid, 0) + 1
-
         if kind == "loop":
-            count = st.succeeded.get(nid, 0) - st.loop_base.get(nid, 0)
-            route = "retry" if count < node["maxAttempts"] else "exhausted"
-            if nid == "red-loop" and st.blackboard.get("stalled") is True:
-                route = "exhausted"  # red-check gave the same verdict on the same commit twice: ask a person instead of paying for the same round again
-            att = rec.start_attempt(nid, implementation="builtin", activation=activation)
-            rec.finish_attempt(att, "succeeded", outputs={"route": route, "entered": count + 1})
-            return None
-
+            return self._loop(rec, node, st, activation)
         if kind == "gate":
             return self._gate(rec, node, activation)
 
         inputs = self._inputs(rec, flow, node, st)
-        optional = {p for p, sch in node.get("inputs", {}).items() if isinstance(sch, dict) and sch.get("x-optional")}
-        missing = [p for p in node.get("inputs", {}) if p not in inputs and p not in optional]
-        if missing:
-            return self._fail(rec, f"node {nid!r} is missing input {missing[0]!r}")
-        for port, schema in node.get("inputs", {}).items():
-            if port not in inputs:
-                continue
-            errs = list(Draft202012Validator(schema).iter_errors(inputs[port]))
-            if errs:
-                return self._fail(rec, f"node {nid!r} input {port!r} invalid: {errs[0].message}")
+        problem = self._input_problem(node, inputs)
+        if problem:
+            return self._fail(rec, problem)
+        waiting = self._wait_for_person(rec, nid, activation)
+        if waiting:
+            return waiting
 
+        impls = node["implementations"]
+        idx = st.failed_in_activation.get(nid, 0)
+        if idx >= len(impls):
+            return self._fail(rec, f"node {nid!r}: all {len(impls)} implementations failed")
+        impl = impls[idx]
+        if impl["type"] == "agent" and self.can_start:
+            resume_at = self.can_start(node, impl)
+            if resume_at:
+                rec.set_status("paused_limit", resumeAt=resume_at)
+                return "paused_limit"
+        return self._attempt(rec, node, impl, idx, activation, inputs)
+
+    def _loop(self, rec: RunRecord, node: dict, st: State, activation: int) -> None:
+        nid = node["id"]
+        count = st.succeeded.get(nid, 0) - st.loop_base.get(nid, 0)
+        route = "retry" if count < node["maxAttempts"] else "exhausted"
+        if nid == "red-loop" and st.blackboard.get("stalled") is True:
+            route = "exhausted"  # red-check gave the same verdict on the same commit twice: ask a person instead of paying for the same round again
+        att = rec.start_attempt(nid, implementation="builtin", activation=activation)
+        rec.finish_attempt(att, "succeeded", outputs={"route": route, "entered": count + 1})
+
+    @staticmethod
+    def _input_problem(node: dict, inputs: dict) -> str | None:
+        """Why this node cannot start with these inputs, or None."""
+        declared = node.get("inputs", {})
+        optional = {p for p, sch in declared.items() if isinstance(sch, dict) and sch.get("x-optional")}
+        missing = [p for p in declared if p not in inputs and p not in optional]
+        if missing:
+            return f"node {node['id']!r} is missing input {missing[0]!r}"
+        for port, schema in declared.items():
+            if port in inputs:
+                errs = list(Draft202012Validator(schema).iter_errors(inputs[port]))
+                if errs:
+                    return f"node {node['id']!r} input {port!r} invalid: {errs[0].message}"
+        return None
+
+    def _wait_for_person(self, rec: RunRecord, nid: str, activation: int) -> str | None:
+        """Stop while an agent's question or a 'work is blocked' gate of this activation waits for a person. An answered
+        'retry' lets the node run again once; an answered 'abort' ends the Run."""
         open_gate = _open_input_gate(rec, nid, activation)
         if open_gate:
             rec.set_status("waiting_input", gate=open_gate)
             return "waiting_input"
-
         bg = _pending_blocked_gate(rec, nid, activation)
         if bg:
             if bg["status"] == "open":
@@ -465,20 +497,12 @@ class Engine:
                 rec.set_status("aborted", reason=f"Aborted by you: {nid!r} was blocked.")
                 return "aborted"
             bg["consumed"] = True  # "retry": run the node again, once
-            rec.fs.atomic_write(_gate_path(rec, bg["id"]), (json.dumps(bg, indent=2, sort_keys=True) + "\n").encode())
+            _write_gate(rec, bg["id"], bg)
+        return None
 
-        impls = node["implementations"]
-        idx = st.failed_in_activation.get(nid, 0)
-        if idx >= len(impls):
-            return self._fail(rec, f"node {nid!r}: all {len(impls)} implementations failed")
-        impl = impls[idx]
-
-        if impl["type"] == "agent" and self.can_start:
-            resume_at = self.can_start(node, impl)
-            if resume_at:
-                rec.set_status("paused_limit", resumeAt=resume_at)
-                return "paused_limit"
-
+    def _attempt(self, rec: RunRecord, node: dict, impl: dict, idx: int, activation: int, inputs: dict) -> str | None:
+        """One attempt of one implementation: record it, execute it, record how it ended."""
+        nid = node["id"]
         info: dict[str, Any] = {"activation": activation, "implIndex": idx}
         if impl.get("model"):
             info["model"] = impl["model"]
@@ -487,16 +511,7 @@ class Engine:
             self.before_execute(nid, impl)
         cost, session = None, None
         try:
-            if impl["type"] == "builtin":
-                if self.builtins is None:
-                    raise ImplError("this engine has no built-ins configured")
-                outputs = self.builtins.run(impl["name"], rec, att, inputs, impl.get("params", {}))
-            elif impl["type"] == "script":
-                cwd = Path(rec.run["workspace"]) if rec.run.get("workspace") else rec.dir
-                outputs = run_script(impl, inputs, cwd, att.dir / "stderr.log")
-            else:
-                res = self.agent.run(node, impl, inputs, att)
-                outputs, cost, session = res.outputs, res.cost_usd, res.session_id
+            outputs, cost, session = self._execute(rec, node, impl, inputs, att)
             problem = check_outputs(node, outputs)
             if problem:
                 raise ImplError(problem)
@@ -515,27 +530,42 @@ class Engine:
             rec.set_status("paused_limit", resumeAt=e.resume_at)
             return "paused_limit"
         except Exception as e:  # a failing implementation; BaseException (a kill) propagates
-            if self.cancelled and self.cancelled():
-                rec.finish_attempt(att, "interrupted", reason="stopped")
-                rec.set_status("cancelled", reason="Stopped by you.")
-                return "cancelled"
-            if self.should_stop and self.should_stop():
-                # The factory is shutting down and its teardown killed the container: that is not the implementation's fault.
-                # Keep the attempt out of the failure count and queue the Run, so the next start continues it.
-                rec.finish_attempt(att, "interrupted", reason="shutdown")
-                rec.set_status("queued", interrupted="shutdown")
-                return "queued"
-            extra = {"cost_usd": cost} if cost is not None else {}
-            if "no result event" in str(e):  # the agent process died (killed, crashed, OOM, network down): try again, up to TRANSIENT_FREE times
-                extra["transient"] = True
-            rec.finish_attempt(att, "failed", error=str(e), **extra)
-            return None
+            return self._attempt_failed(rec, att, e, cost)
         extra = {}
         if cost is not None:
             extra["cost_usd"] = cost
         if session:
             extra["session_id"] = session
         rec.finish_attempt(att, "succeeded", outputs=outputs, **extra)
+        return None
+
+    def _execute(self, rec: RunRecord, node: dict, impl: dict, inputs: dict, att: Attempt) -> tuple[dict, float | None, str | None]:
+        """Run the implementation. Returns its outputs, what it cost and the agent session (the last two only for agents)."""
+        if impl["type"] == "builtin":
+            if self.builtins is None:
+                raise ImplError("this engine has no built-ins configured")
+            return self.builtins.run(impl["name"], rec, att, inputs, impl.get("params", {})), None, None
+        if impl["type"] == "script":
+            cwd = Path(rec.run["workspace"]) if rec.run.get("workspace") else rec.dir
+            return run_script(impl, inputs, cwd, att.dir / "stderr.log"), None, None
+        res = self.agent.run(node, impl, inputs, att)
+        return res.outputs, res.cost_usd, res.session_id
+
+    def _attempt_failed(self, rec: RunRecord, att: Attempt, e: Exception, cost: float | None) -> str | None:
+        if self.cancelled and self.cancelled():
+            rec.finish_attempt(att, "interrupted", reason="stopped")
+            rec.set_status("cancelled", reason="Stopped by you.")
+            return "cancelled"
+        if self.should_stop and self.should_stop():
+            # The factory is shutting down and its teardown killed the container: that is not the implementation's fault.
+            # Keep the attempt out of the failure count and queue the Run, so the next start continues it.
+            rec.finish_attempt(att, "interrupted", reason="shutdown")
+            rec.set_status("queued", interrupted="shutdown")
+            return "queued"
+        extra = {"cost_usd": cost} if cost is not None else {}
+        if "no result event" in str(e):  # the agent process died (killed, crashed, OOM, network down): try again, up to TRANSIENT_FREE times
+            extra["transient"] = True
+        rec.finish_attempt(att, "failed", error=str(e), **extra)
         return None
 
     def _wait_for_input(self, rec: RunRecord, att: Attempt, nid: str, activation: int, e: NeedsInput) -> str:
@@ -548,7 +578,7 @@ class Engine:
         # attempt first (carries the session), then the gate file, then the status: each step is resumable
         extra = {"session_id": e.session_id} if e.session_id else {}
         rec.finish_attempt(att, "interrupted", reason="needs_input", input_gate=gid, **extra)
-        rec.fs.atomic_write(_gate_path(rec, gid), (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode())
+        _write_gate(rec, gid, doc)
         rec.set_status("waiting_input", gate=gid)
         return "waiting_input"
 
@@ -560,7 +590,7 @@ class Engine:
         doc = {"id": gid, "kind": "gate", "node": nid, "activation": activation, "status": "open", "blocked": True,
                "question": "The factory cannot go on with this ticket as it is. Fix the cause, then choose Retry. Or abort this Run.\n\nWhy it is blocked: " + reason,
                "outputs": {"decision": {"enum": ["retry", "abort"]}}, "createdAt": now()}
-        rec.fs.atomic_write(_gate_path(rec, gid), (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode())
+        _write_gate(rec, gid, doc)
         rec.set_status("waiting_gate", gate=gid)
         return "waiting_gate"
 
@@ -573,7 +603,7 @@ class Engine:
             doc = {"id": gid, "node": nid, "activation": activation, "status": "open",
                    "question": node.get("settings", {}).get("question", ""),
                    "outputs": node.get("outputs", {}), "createdAt": now()}
-            rec.fs.atomic_write(path, (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode())
+            _write_gate(rec, gid, doc)
         gate = json.loads(path.read_text("utf-8"))
         if gate["status"] == "answered":
             att = rec.start_attempt(nid, implementation="gate", activation=activation, gate=gid)
