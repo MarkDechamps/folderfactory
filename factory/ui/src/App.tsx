@@ -634,14 +634,14 @@ function Timers({ p }: { p: { stepSince?: string | null; planApprovedAt?: string
   );
 }
 
-/** A spanner: shown while a ticket is being fixed because a test, a check or a review sent it back. */
+/** A wrench: shown while a ticket is being fixed because a test, a check or a review sent it back.
+ *  Icon: "wrench" from Lucide (https://lucide.dev), ISC licence, see THIRD-PARTY-NOTICES.md. */
 function Wrench({ title = "Being fixed: a test, a check or a review sent this ticket back" }: { title?: string }) {
   return (
-    <svg className="wrench" data-testid="fixing" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"
+    <svg className="wrench" data-testid="fixing" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
       strokeLinecap="round" strokeLinejoin="round" role="img" aria-label={title}>
       <title>{title}</title>
-      <path d="M9.6 3.5 8.2 3 6.5 5.6l1.1 2.3-.1 3.1c0 1 .5 2 1.3 2.6L9 13.7v4.1a3 3 0 1 0 6 0v-4.1l.2-.1c.8-.6 1.3-1.6 1.3-2.6l-.1-3.1 1.1-2.3L15.8 3l-1.4.5-1.1 2.2h-2.6z" />
-      <circle cx="12" cy="17.8" r="1.2" />
+      <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z" />
     </svg>
   );
 }
