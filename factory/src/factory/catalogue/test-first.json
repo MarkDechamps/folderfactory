@@ -17,6 +17,10 @@
     "reason": {
       "type": "string",
       "x-optional": true
+    },
+    "characterization": {
+      "type": "boolean",
+      "x-optional": true
     }
   },
   "outputs": {
@@ -27,7 +31,7 @@
   "implementations": [
     {
       "type": "agent",
-      "prompt": "Write automated tests only, no production code. Every Acceptance criterion gets at least one test tagged with its id (AC-n) so it shows up in the JUnit results. The tests must fail on assertions today, which means the build must be able to run them: if the build or module does not exist yet, add only the minimal scaffolding (a build file with the test dependencies, empty stubs or interfaces for the types the tests reference, no behaviour) so the tests compile and run, and run them yourself to see them fail for the right reason. If `reason` is given, your previous attempt was rejected for it: fix exactly that. If the ticket only asks for tests of behaviour that already exists (characterization tests), those tests pass today and cannot fail: do NOT report blocked and do not break them on purpose. Finish normally, say in the summary that they pass by design, and the person will waive the fail-first rule. Commit everything in a single commit.",
+      "prompt": "Write automated tests only, no production code. Every Acceptance criterion gets at least one test marked with its id (AC-n). The JUnit report shows only method names, so START THE TEST METHOD NAME WITH THE ID (for example AC_1_rejects_zero_rounds) and, in JUnit 5, also add @Tag(\"AC-1\"). A test without its id in the method name or in a @Tag does not count as proof. The tests must fail on assertions today, which means the build must be able to run them: if the build or module does not exist yet, add only the minimal scaffolding (a build file with the test dependencies, empty stubs or interfaces for the types the tests reference, no behaviour) so the tests compile and run, and run them yourself to see them fail for the right reason. If `reason` is given, your previous attempt was rejected for it: fix exactly that. If `characterization` is true, or the ticket only asks for tests of behaviour that already exists (characterization tests), those tests pass today and cannot fail: do NOT report blocked and do not break them on purpose. Finish normally and say in the summary that they pass by design. (When the plan says `characterization`, the person approved that the fail-first rule does not apply.) Commit everything in a single commit.",
       "maxTurns": 30,
       "maxBudgetUsd": 3
     }

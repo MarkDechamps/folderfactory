@@ -33,12 +33,16 @@
         "type": "string"
       },
       "x-optional": true
+    },
+    "characterization": {
+      "type": "boolean",
+      "x-optional": true
     }
   },
   "implementations": [
     {
       "type": "agent",
-      "prompt": "Write a short test-first plan in exactly two sections. `## In short`: at most 5 plain sentences for a product owner who has not seen the code. Say what the user will be able to do after this change, what they will see, and what is not included yet. Do not use class names, file paths, package names or tool names there; use the words of the project's glossary (the GLOSSARY.md and CONTEXT.md files). If one thing needs the person's OK (for example an assumption about test data), end this section with one sentence that starts with `Please check:` and states it in plain words. `## Details`: for the engineers: one failing test per Acceptance criterion, then the smallest implementation steps, and the files you expect to touch. If `note` is given, it is the human's feedback on your previous plan: change the plan to answer it. Use Simplified Technical English (ASD-STE100): short sentences, simple words, active voice. Also set `files`: every repository path you expect to change or add (a directory ends with /). The factory uses it to warn about tickets that would collide.",
+      "prompt": "Write a short test-first plan in exactly two sections. `## In short`: at most 5 plain sentences for a product owner who has not seen the code. Say what the user will be able to do after this change, what they will see, and what is not included yet. Do not use class names, file paths, package names or tool names there; use the words of the project's glossary (the GLOSSARY.md and CONTEXT.md files). If one thing needs the person's OK (for example an assumption about test data), end this section with one sentence that starts with `Please check:` and states it in plain words. `## Details`: for the engineers: one failing test per Acceptance criterion, then the smallest implementation steps, and the files you expect to touch. If `note` is given, it is the human's feedback on your previous plan: change the plan to answer it. Use Simplified Technical English (ASD-STE100): short sentences, simple words, active voice. Also set `files`: every repository path you expect to change or add (a directory ends with /). The factory uses it to warn about tickets that would collide. Set `characterization` to true ONLY when the behaviour the ticket describes already exists in the code, so the tests you plan will pass from the start and no production code has to be written (the ticket asks for tests of existing behaviour). Check the code before you decide. In that case `## In short` must say so in its first sentence, in plain words: \"No new behaviour is built: this adds tests for what already works.\" The person's approval of the plan then waives the rule that tests must fail first. When the ticket asks for something that does not exist yet, set it to false or leave it out.",
       "maxTurns": 10
     }
   ]

@@ -219,3 +219,48 @@ def test_a_pull_request_that_starts_conflicting_at_the_merge_gate_goes_back_to_b
     rec = drive(RunRecord.load(rec.dir, fs=Fs(fsync=False)), agent, services, ANSWERS)
     assert rec.run["status"] == "succeeded"
     assert any("merge conflicts" in (c.get("reason") or "") for c in agent.calls["implement"])
+
+
+class Characterizing(ScriptedAgent):
+    """A ticket that asks for tests of behaviour that already exists: the plan says so, the tests pass from the start, nothing is built."""
+
+    def run(self, node, impl, inputs, attempt):
+        nid = node["id"]
+        if nid == "plan":
+            self.calls.setdefault(nid, []).append(inputs)
+            return AgentResult({"plan": "## In short\nNo new behaviour is built: this adds tests for what already works.", "characterization": True})
+        if nid == "test-first":
+            self.calls.setdefault(nid, []).append(inputs)
+            repo = Path(inputs["workspace"]["repo"])
+            (repo / "calc.py").write_text(IMPLEMENTATION)  # the behaviour that already exists in the code base
+            (repo / "test_calc.py").write_text(TEST_GREEN_AFTER)
+            commit_all(repo, "test: pin the existing behaviour")
+            return AgentResult({"summary": "the tests pass by design"})
+        if nid == "implement":
+            self.calls.setdefault(nid, []).append(inputs)
+            return AgentResult({"summary": "nothing to build: the behaviour exists"})
+        return super().run(node, impl, inputs, attempt)
+
+
+def test_a_ticket_about_existing_behaviour_goes_from_plan_approval_to_merge_without_a_stuck_gate(world):
+    rec, services, fake, remote = world
+    # `drive` answers only the plan and merge gates; any escalation would raise KeyError, i.e. a gate the person cannot do anything useful with
+    rec = drive(rec, Characterizing(), services)
+    assert rec.run["status"] == "succeeded", (rec.run.get("reason"), names(rec))
+    seq = names(rec)
+    assert not any(n.startswith("escalate") for n in seq) and seq.count("red-check") == 1 and seq.count("red-loop") == 0  # the red loop is only entered when the check fails
+    assert fake.prs[1]["merged"] is True
+
+
+def test_a_ticket_not_marked_as_characterization_still_needs_its_tests_to_fail_first(world):
+    rec, services, fake, remote = world
+
+    class PassingTestsWithoutTheMark(Characterizing):
+        def run(self, node, impl, inputs, attempt):
+            if node["id"] == "plan":
+                self.calls.setdefault("plan", []).append(inputs)
+                return AgentResult({"plan": "1. tests. 2. implement."})  # does not claim the behaviour exists
+            return super().run(node, impl, inputs, attempt)
+
+    with pytest.raises(KeyError):  # the red check refuses passing tests and, after its rounds, asks a person: that gate is not in `ANSWERS`
+        drive(rec, PassingTestsWithoutTheMark(), services)

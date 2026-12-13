@@ -96,14 +96,25 @@ def _summary(cases) -> dict:
             "errors": sum(c.status == "error" for c in cases), "skipped": sum(c.status == "skipped" for c in cases)}
 
 
-def _red_problems(matrix: dict, res: RunnerResult) -> list[str]:
-    """Why the red check is not red yet: every Acceptance criterion needs a tagged test that FAILS by assertion on the unchanged baseline."""
+MARK_HELP = ('Mark each test with the id of its criterion: start the test method name with it (for example AC_1_rejects_zero_rounds) '
+             'or add @Tag("AC-1") above it.')
+
+
+def _red_problems(matrix: dict, res: RunnerResult, characterization: bool = False) -> list[str]:
+    """Why the red check is not red yet: every Acceptance criterion needs a marked test that FAILS by assertion on the unchanged baseline.
+    For a ticket whose plan says the behaviour already exists (``characterization``), the tests must PASS instead: they pin what works today."""
     if not res.junit_files:
         return ["the build produced no test results, so no test could run (build or compile error?). Build output tail:\n" + res.output[-1500:]]
     problems = []
     for row in matrix["rows"]:
         if row["verdict"] == "untested":
-            problems.append(f"{row['criterion']} has no tagged test")
+            problems.append(f"{row['criterion']} has no test marked with its id. {MARK_HELP}")
+            continue
+        if characterization:
+            bad = [f"{t['name']} ({t['status']})" for t in row["tests"] if t["status"] in ("failed", "error")]
+            if bad:
+                problems.append(f"{row['criterion']}: the plan says this behaviour already exists, but its tests fail on the unchanged code: {', '.join(bad)}. "
+                                "Either the behaviour is missing (then the plan is wrong) or the test is wrong: fix the test.")
             continue
         bad = [f"{t['name']} ({t['status']})" for t in row["tests"] if t["status"] != "failed"]
         if bad:
@@ -198,7 +209,7 @@ class Builtins:
         repo, res, cases, keep = self._run_tests(rec, ws)
         sha = _git(repo, "rev-parse", "HEAD")
         matrix = build_trace_matrix(criteria, [c for c in cases if keep(c)])
-        problems = _red_problems(matrix, res)
+        problems = _red_problems(matrix, res, characterization=bool(inputs.get("characterization")))
         (rec.dir / "artifacts").mkdir(exist_ok=True)
         (rec.dir / "artifacts" / "red.json").write_text(json.dumps({"sha": sha, "rows": matrix["rows"], "problems": problems}, indent=2))
         reason = "; ".join(problems)

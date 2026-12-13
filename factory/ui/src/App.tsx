@@ -414,6 +414,12 @@ function GateCard({ item, done }: { item: InboxItem; done: () => void }) {
             then approve this plan. In Settings you can make tickets wait for each other automatically.</span>
         </div>
       )}
+      {item.node.includes("plan") && last.plan?.characterization === true && (
+        <p className="infobox" data-testid="characterization-note">
+          <strong>Nothing new will be built.</strong> The plan says this behaviour already exists, so the tests are expected to pass from the start.
+          Approving the plan also agrees to that. If you think the behaviour does not exist yet, ask for changes instead.
+        </p>
+      )}
       {plan && <PlanView plan={plan} assumptions={assumptions} />}
       {item.ticketBody && <details className="techplan"><summary>Original ticket text (the plan was written from this: check that they match)</summary><pre className="ticketraw">{item.ticketBody}</pre></details>}
       {draft && (

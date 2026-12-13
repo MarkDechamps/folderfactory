@@ -159,4 +159,47 @@ def test_without_any_mark_the_message_says_what_to_do(env, tmp_path):
     commit_all(repo, "add unmarked Java test")
     services.runner = _Report(tmp_path / "report.xml", body="<failure message='boom'/>")
     red = call("red-check", {"workspace": ws, "acceptanceCriteria": ["AC-1"]})
-    assert red["verdict"] == "fail" and "AC-1 has no tagged test" in red["reason"]
+    assert red["verdict"] == "fail" and "AC-1 has no test marked with its id" in red["reason"]
+
+
+# ---- characterization tickets: the plan says the behaviour already exists, so the tests are expected to pass ---------------------------------
+
+def _java_report(tmp_path, body):
+    return _Report(tmp_path / "report.xml", body=body)
+
+
+def test_when_the_plan_says_the_behaviour_exists_passing_tests_are_the_proof(env, tmp_path):
+    call, rec, remote, fake, sleeps, services = env
+    ws = setup(call, rec)
+    _commit_java_test(ws)
+    services.runner = _java_report(tmp_path, "")  # the test passes
+    normal = call("red-check", {"workspace": ws, "acceptanceCriteria": ["AC-1"]})
+    assert normal["verdict"] == "fail" and "did not fail on the baseline" in normal["reason"]
+    pinned = call("red-check", {"workspace": ws, "acceptanceCriteria": ["AC-1"], "characterization": True})
+    assert pinned["verdict"] == "pass" and pinned["reason"] == "" and pinned["redSha"] == normal["redSha"]
+
+
+def test_a_characterization_test_that_fails_means_the_behaviour_is_not_there(env, tmp_path):
+    call, rec, remote, fake, sleeps, services = env
+    ws = setup(call, rec)
+    _commit_java_test(ws)
+    services.runner = _java_report(tmp_path, "<failure message='boom'/>")
+    out = call("red-check", {"workspace": ws, "acceptanceCriteria": ["AC-1"], "characterization": True})
+    assert out["verdict"] == "fail" and "the plan says this behaviour already exists" in out["reason"] and "rejectsZeroRounds (failed)" in out["reason"]
+
+
+def test_a_characterization_criterion_still_needs_a_test(env, tmp_path):
+    call, rec, remote, fake, sleeps, services = env
+    ws = setup(call, rec)
+    _commit_java_test(ws)
+    services.runner = _java_report(tmp_path, "")
+    out = call("red-check", {"workspace": ws, "acceptanceCriteria": ["AC-1", "AC-2"], "characterization": True})
+    assert out["verdict"] == "fail" and out["reason"].startswith("AC-2 has no test marked with its id") and "AC-1 has" not in out["reason"]
+
+
+def test_a_build_without_results_fails_a_characterization_check_too(env):
+    call, rec, remote, fake, sleeps, services = env
+    ws = setup(call, rec)
+    services.runner = _NoResults()
+    out = call("red-check", {"workspace": ws, "acceptanceCriteria": ["AC-1"], "characterization": True})
+    assert out["verdict"] == "fail" and "no test results" in out["reason"]

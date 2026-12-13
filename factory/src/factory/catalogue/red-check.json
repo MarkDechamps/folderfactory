@@ -11,6 +11,10 @@
       "items": {
         "type": "string"
       }
+    },
+    "characterization": {
+      "type": "boolean",
+      "x-optional": true
     }
   },
   "outputs": {
