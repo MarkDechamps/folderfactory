@@ -19,7 +19,7 @@ from typing import Any, Callable
 from .evidence import build_trace_matrix, parse_junit, render_comment, write_bundle
 from .github import GitHub, publish_evidence
 from .sandbox import Mount, Profile, docker_run_args
-from .workspace import WorkspaceService, branch_name, changed_protected_paths, git_push, sanitize_git, fetch_base, merged_baseline, _git
+from .workspace import WorkspaceService, branch_name, changed_protected_paths, git_push, sanitize_git, refresh_base_note, merged_baseline, _git
 
 
 @dataclass
@@ -29,16 +29,24 @@ class RunnerResult:
     output: str = ""
 
 
+def _clear_results(repo: Path, junit_glob: str) -> None:
+    """Old results must never be mistaken for the results of this run."""
+    for old in repo.glob(junit_glob):
+        old.unlink()
+
+
+def _result(repo: Path, junit_glob: str, done: subprocess.CompletedProcess) -> RunnerResult:
+    return RunnerResult(done.returncode, sorted(repo.glob(junit_glob)), (done.stdout + done.stderr)[-4000:])
+
+
 class UnsafeLocalRunner:
     """Runs the test command directly on the host. Tests only: Workspace-derived code belongs in a container."""
 
     def run(self, repo: Path, command: list[str], junit_glob: str, timeout: int = 900) -> RunnerResult:
-        for old in repo.glob(junit_glob):
-            old.unlink()
+        _clear_results(repo, junit_glob)
         # no bytecode: an edit of the same size within the same second would otherwise run a stale .pyc
         env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
-        r = subprocess.run(command, cwd=repo, capture_output=True, text=True, timeout=timeout, env=env)
-        return RunnerResult(r.returncode, sorted(repo.glob(junit_glob)), (r.stdout + r.stderr)[-4000:])
+        return _result(repo, junit_glob, subprocess.run(command, cwd=repo, capture_output=True, text=True, timeout=timeout, env=env))
 
 
 class ContainerRunner:
@@ -53,8 +61,7 @@ class ContainerRunner:
         self.mounts = mounts or []
 
     def run(self, repo: Path, command: list[str], junit_glob: str, timeout: int = 900) -> RunnerResult:
-        for old in repo.glob(junit_glob):
-            old.unlink()
+        _clear_results(repo, junit_glob)
         name = f"fx-test-{os.getpid()}-{int(time.time() * 1000) % 10_000_000}"
         args = docker_run_args(name=name, run_id="runner", image=self.image, profile=self.profile,
                                mounts=[Mount(repo, "/work", False), *self.mounts], env={"PYTHONDONTWRITEBYTECODE": "1", **self.env},
@@ -64,7 +71,7 @@ class ContainerRunner:
         except subprocess.TimeoutExpired:
             subprocess.run([self.docker, "rm", "-f", name], capture_output=True)
             return RunnerResult(124, [], f"timed out after {timeout}s")
-        return RunnerResult(r.returncode, sorted(repo.glob(junit_glob)), (r.stdout + r.stderr)[-4000:])
+        return _result(repo, junit_glob, r)
 
 
 @dataclass
@@ -86,6 +93,22 @@ def _project(rec) -> dict:
 def _summary(cases) -> dict:
     return {"total": len(cases), "failed": sum(c.status == "failed" for c in cases),
             "errors": sum(c.status == "error" for c in cases), "skipped": sum(c.status == "skipped" for c in cases)}
+
+
+def _red_problems(matrix: dict, res: RunnerResult) -> list[str]:
+    """Why the red check is not red yet: every Acceptance criterion needs a tagged test that FAILS by assertion on the unchanged baseline."""
+    if not res.junit_files:
+        return ["the build produced no test results, so no test could run (build or compile error?). Build output tail:\n" + res.output[-1500:]]
+    problems = []
+    for row in matrix["rows"]:
+        if row["verdict"] == "untested":
+            problems.append(f"{row['criterion']} has no tagged test")
+            continue
+        bad = [f"{t['name']} ({t['status']})" for t in row["tests"] if t["status"] != "failed"]
+        if bad:
+            kind = "errored instead of failing" if any("(error)" in b for b in bad) else "did not fail on the baseline"
+            problems.append(f"{row['criterion']}: {kind}: {', '.join(bad)}")
+    return problems
 
 
 _TEST_DIRS = {"test", "tests", "__tests__", "e2e", "spec", "specs", "it", "integration-test"}
@@ -167,25 +190,18 @@ class Builtins:
         repo, res, cases, keep = self._run_tests(rec, ws)
         sha = _git(repo, "rev-parse", "HEAD")
         matrix = build_trace_matrix(criteria, [c for c in cases if keep(c)])
-        problems = []
-        if not res.junit_files:
-            problems.append("the build produced no test results, so no test could run (build or compile error?). Build output tail:\n" + res.output[-1500:])
-        for row in matrix["rows"] if res.junit_files else []:
-            if row["verdict"] == "untested":
-                problems.append(f"{row['criterion']} has no tagged test")
-                continue
-            bad = [f"{t['name']} ({t['status']})" for t in row["tests"] if t["status"] != "failed"]
-            if bad:
-                kind = "errored instead of failing" if any("(error)" in b for b in bad) else "did not fail on the baseline"
-                problems.append(f"{row['criterion']}: {kind}: {', '.join(bad)}")
+        problems = _red_problems(matrix, res)
         (rec.dir / "artifacts").mkdir(exist_ok=True)
         (rec.dir / "artifacts" / "red.json").write_text(json.dumps({"sha": sha, "rows": matrix["rows"], "problems": problems}, indent=2))
         reason = "; ".join(problems)
-        # Same commit, same complaint as the previous red-check: another test-first round cannot change the outcome. Say so, so the flow escalates.
+        return {"verdict": "fail" if problems else "pass", "reason": reason, "redSha": sha, "stalled": self._stalled(rec, sha, reason, problems)}
+
+    @staticmethod
+    def _stalled(rec, sha: str, reason: str, problems: list[str]) -> bool:
+        """Same commit, same complaint as the previous red-check: another test-first round cannot change the outcome. Say so, so the flow escalates."""
         prev = [a for a in rec.attempts("red-check") if a["status"] == "succeeded"]
         last = (rec.read_outputs("red-check", prev[-1]["number"]) or {}) if prev else {}
-        stalled = bool(problems) and last.get("redSha") == sha and last.get("reason") == reason
-        return {"verdict": "fail" if problems else "pass", "reason": reason, "redSha": sha, "stalled": stalled}
+        return bool(problems) and last.get("redSha") == sha and last.get("reason") == reason
 
     def run_tests(self, rec, inputs, params) -> dict:
         ws, criteria, ticket = inputs["workspace"], inputs["acceptanceCriteria"], inputs["ticket"]
@@ -250,6 +266,7 @@ class Builtins:
         """Watch the PR until it can merge. Failed checks and merge conflicts are the factory's job: they go back to the fix loop."""
         gh, n = self.s.github, inputs["prNumber"]
         for i in range(self.s.max_polls):
+            last_poll = i == self.s.max_polls - 1
             c = gh.checks(n)
             if c["state"] == "failure":
                 return {"state": "needs-fix", "failed": c["failed"], "reason": "The checks on the pull request failed: " + ", ".join(c["failed"])
@@ -257,25 +274,22 @@ class Builtins:
             if c["state"] == "success":
                 pr = gh.get_pr(n)
                 if pr.get("mergeable") is False or pr.get("mergeable_state") == "dirty":
-                    base = (inputs.get("workspace") or {}).get("base") or pr.get("base", {}).get("ref", "main")
-                    ws = inputs.get("workspace")
-                    note = ""
-                    if ws:
-                        try:
-                            fetch_base(Path(ws["repo"]), base, token=self.s.token)
-                        except Exception as e:  # noqa: BLE001 - the fix loop can still try; never fail the Run over a refresh
-                            note = f" (The factory could not refresh origin/{base}: {e})"
-                    return {"state": "needs-fix", "failed": [], "reason": (
-                        f"The branch has merge conflicts with `{base}`. origin/{base} is already up to date in the working tree: run `git merge origin/{base}`, "
-                        "resolve every conflict so that both the new behaviour on the base branch and this ticket's change stay correct (never delete the "
-                        "other side's work), run the tests, and commit the merge.") + note}
-                if pr.get("mergeable") is None and i < self.s.max_polls - 1:
+                    return {"state": "needs-fix", "failed": [], "reason": self._conflict_instructions(pr, inputs.get("workspace"))}
+                if pr.get("mergeable") is None and not last_poll:
                     self.s.sleep(self.s.poll_interval)  # GitHub is still working out mergeability
                     continue
                 return {"state": "ready", "failed": [], "reason": ""}
-            if i < self.s.max_polls - 1:
+            if not last_poll:
                 self.s.sleep(self.s.poll_interval)
         return {"state": "needs-human", "failed": [], "reason": f"timed out waiting for checks after {self.s.max_polls} polls"}
+
+    def _conflict_instructions(self, pr: dict, ws: dict | None) -> str:
+        """What the fix loop's agent is told when the branch conflicts with its base. The base is refreshed first, so the agent can merge it offline."""
+        base = (ws or {}).get("base") or pr.get("base", {}).get("ref", "main")
+        note = refresh_base_note(Path(ws["repo"]), base, token=self.s.token) if ws else ""
+        return (f"The branch has merge conflicts with `{base}`. origin/{base} is already up to date in the working tree: run `git merge origin/{base}`, "
+                "resolve every conflict so that both the new behaviour on the base branch and this ticket's change stay correct (never delete the "
+                "other side's work), run the tests, and commit the merge.") + note
 
     def merge(self, rec, inputs, params) -> dict:
         self.s.github.merge_pr(inputs["prNumber"], inputs["headSha"], params.get("method", "squash"))

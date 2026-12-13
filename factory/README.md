@@ -14,7 +14,8 @@ results. Design and decisions live in `../map/` (start with `MAP.md`) and `../GL
 | Container agent adapter, sandbox profile, stream parser, model gateway, isolated network | `container_agent.py`, `sandbox.py`, `stream.py`, `gateway.py`, `sandboxnet.py` |
 | Workspace service, GitHub adapter, evidence bundle | `workspace.py`, `github.py`, `evidence.py` |
 | Built-in nodes (setup, red-check, run-tests, guard, open-pr, follow-up, merge, retro stub) | `builtins.py` |
-| Web inbox (API, worker) and React UI | `server.py`, `ui/` |
+| Use cases (what a person or the worker can ask: stop, resume, answer, pick an issue, merge sweep...), free of HTTP | `usecases/` |
+| Web server (thin HTTP face of the use cases, plus the worker) and React UI | `server.py`, `ui/` |
 | CLI | `cli.py` (`factory validate | doctor | enqueue | start`) |
 | Demo flow | `examples/demo-bundle/` |
 

@@ -9,7 +9,7 @@ from typing import Any, Callable
 
 from ..engine import answer_gate, replay
 from ..runrecord import RunRecord, list_runs
-from ..workspace import diff_summary, fetch_base
+from ..workspace import diff_summary, refresh_base_note
 
 
 def github_of(builtins: Any) -> Any:
@@ -125,11 +125,7 @@ class SweepMergeGates:
         if "changes" not in choices or not ws.get("repo"):  # runs started before the fix loop existed cannot be sent back
             return 0
         base = ws.get("base", "main")
-        reason = _conflict_reason(base)
-        try:
-            fetch_base(Path(ws["repo"]), base, token=getattr(self.builtins.s, "token", None))
-        except Exception as e:  # noqa: BLE001 - the agent can still try; say so
-            reason += f" (The factory could not refresh origin/{base}: {e})"
+        reason = _conflict_reason(base) + refresh_base_note(Path(ws["repo"]), base, token=getattr(self.builtins.s, "token", None))
         answer_gate(rec, gate["id"], {"decision": "changes", "reason": reason})
         return 1
 

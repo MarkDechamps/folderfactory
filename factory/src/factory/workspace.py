@@ -227,6 +227,15 @@ def fetch_base(repo: Path, base: str, token: str | None = None, remote: str = "o
     _git(repo, "repack", "-a", "-d", "-q")
 
 
+def refresh_base_note(repo: Path, base: str, token: str | None = None) -> str:
+    """Fetch the base branch for the agent that has to merge it. Never raises: returns '' when it worked, else a note to add to the agent's instructions."""
+    try:
+        fetch_base(repo, base, token=token)
+    except Exception as e:  # noqa: BLE001 - the fix loop can still try; never fail the Run over a refresh
+        return f" (The factory could not refresh origin/{base}: {e})"
+    return ""
+
+
 def git_push(repo: Path, branch: str, token: str | None = None, remote: str = "origin") -> None:
     """Push as the engine: sanitized repo, clean config, token only in a one-shot header."""
     sanitize_git(repo)
