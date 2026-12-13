@@ -44,7 +44,8 @@
     {
       "id": "red-loop",
       "use": "loop",
-      "title": "Rewrite the tests"
+      "title": "Rewrite the tests",
+      "maxAttempts": 5
     },
     {
       "id": "implement",
