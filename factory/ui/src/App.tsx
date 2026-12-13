@@ -311,10 +311,27 @@ function MergeSummary({ item }: { item: InboxItem }) {
   const proven = proof.filter((r) => r.verdict === "pass").length;
   const findings = review?.findings ?? [];
   const r = verify?.report;
+  // The factory's advice, from the same checks that are listed below. Merge only when none of them is open.
+  const problems = [
+    verify && verify.verdict !== "pass" && "the tests fail",
+    guard && guard.verdict !== "pass" && "the guard objected",
+    proof.length > 0 && proven !== proof.length && `${proof.length - proven} of ${proof.length} acceptance criteria are not proven by a test`,
+    review && review.verdict !== "pass" && "the AI review found problems",
+    follow && follow.state !== "ready" && "the GitHub checks need attention",
+    item.merge && !item.merge.ok && `GitHub cannot merge it: ${item.merge.reason}`,
+  ].filter(Boolean) as string[];
+  const failedOutside = verify?.verdict === "pass" ? (r?.failed ?? 0) + (r?.errors ?? 0) : 0;
   return (
     <div className="mergesum" data-testid="merge-summary">
+      <div className={`recommend ${problems.length ? "wait" : "go"}`} data-testid="recommendation">
+        {problems.length === 0
+          ? <><b>We recommend: merge it.</b> The tests pass, every acceptance criterion is proven, the review found no real problems and the GitHub checks pass.
+              {failedOutside > 0 && <> One note: {failedOutside} {failedOutside === 1 ? "test" : "tests"} failed that {failedOutside === 1 ? "is" : "are"} not tied to a criterion. Look at it, but it does not block the merge.</>}</>
+          : <><b>We recommend: do not merge yet.</b> {problems.join("; ")}.</>}
+      </div>
       <ul className="checks">
-        {verify && <Check ok={verify.verdict === "pass"} title={verify.verdict === "pass" ? "All tests pass" : "Some tests fail"}>
+        {verify && <Check ok={verify.verdict !== "pass" ? false : failedOutside > 0 ? null : true}
+          title={verify.verdict !== "pass" ? "Some tests fail" : failedOutside > 0 ? "The acceptance tests pass; other tests failed" : "All tests pass"}>
           {r && `${r.total ?? 0} tests ran, ${r.failed ?? 0} failed${r.errors ? `, ${r.errors} errors` : ""}${r.skipped ? `, ${r.skipped} skipped` : ""}.`}</Check>}
         {proof.length > 0 && <Check ok={proven === proof.length} title={`${proven} of ${proof.length} acceptance criteria are proven by a test`}>
           <details><summary>Show each criterion</summary>

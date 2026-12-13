@@ -269,3 +269,7 @@ button.secondary { background: #fff; color: #000; border: 1px solid #000; } butt
 .plus { color: #067647; font-weight: 600; }
 .minus { color: #b42318; font-weight: 600; }
 .timers { font-size: 12px; margin: 2px 0 4px; }
+
+.recommend { margin: 8px 0 12px; padding: 10px 12px; border-radius: 4px; border: 1px solid; }
+.recommend.go { background: #ecfdf3; border-color: #12b76a; color: #054f31; }
+.recommend.wait { background: #fff6ed; border-color: #f79009; color: #7a2e0e; }
