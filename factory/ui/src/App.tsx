@@ -451,7 +451,6 @@ function GateCard({ item, done }: { item: InboxItem; done: () => void }) {
             <label className="fieldlabel" htmlFor="gate-note">Your comment <span className="muted">(sent together with the decision you choose below)</span></label>
             <textarea id="gate-note" className="note" data-testid="gate-note" rows={2} value={note} onChange={(e) => setNote(e.target.value)}
               placeholder="Needed when you ask for changes: say what should be different" />
-            <p className="muted hint">There is no send button here: write your comment, then press one of the buttons below.</p>
           </>}
           {item.merge && !item.merge.ok && <p className="error" data-testid="cannot-merge">Cannot merge: {item.merge.reason}</p>}
           <div className="choices">
