@@ -36,6 +36,7 @@ export type RunSummary = {
     steps: { id: string; state: string; attempts: number; reason?: string; title?: string; kind?: string; about?: string }[];
     current: { node: string; attempt: number; implementation: string | null; startedAt: string | null; failedAttempts: number; lastActivityAt?: string } | null;
     at?: string | null;
+    fixing?: boolean;
     costUsd: number;
     lastActivity: string | null;
     stepsDone: number;

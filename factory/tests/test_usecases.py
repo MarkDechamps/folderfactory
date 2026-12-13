@@ -198,3 +198,15 @@ def test_progress_of_a_running_step_shows_what_the_agent_did_last(tmp_path):
     p = progress(rec)
     assert p["current"]["node"] == "grill" and p["current"]["lastActivityAt"].endswith("Z") and p["lastActivity"] == "Bash mvn -q test"
     assert [s["state"] for s in p["steps"]] == ["running", "pending", "pending"] and p["at"] == "grill"
+
+
+def test_a_step_that_runs_again_is_marked_as_fixing(tmp_path):
+    from factory.usecases.overview import progress
+    from helpers import agent_impl, flow, node
+    rec = RunRecord.create(tmp_path / "runs", ticket="gh-1", run_id="r1", flow=flow([node("implement", impls=[agent_impl()])], []), fs=Fs(fsync=False))
+    assert progress(rec)["fixing"] is False
+    first = rec.start_attempt("implement", implementation="agent")
+    assert progress(rec)["fixing"] is False  # the first attempt builds, it fixes nothing
+    rec.finish_attempt(first, "failed")
+    rec.start_attempt("implement", implementation="agent")
+    assert progress(rec)["fixing"] is True

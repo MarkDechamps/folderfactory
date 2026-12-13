@@ -591,6 +591,18 @@ const VERDICT: Record<string, [string, string]> = {
   pending: ["Not reached yet", "wait"], skipped: ["Not necessary here", "skip"],
 };
 
+/** A spanner: shown while a ticket is being fixed because a test, a check or a review sent it back. */
+function Wrench({ title = "Being fixed: a test, a check or a review sent this ticket back" }: { title?: string }) {
+  return (
+    <svg className="wrench" data-testid="fixing" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"
+      strokeLinecap="round" strokeLinejoin="round" role="img" aria-label={title}>
+      <title>{title}</title>
+      <path d="M9.6 3.5 8.2 3 6.5 5.6l1.1 2.3-.1 3.1c0 1 .5 2 1.3 2.6L9 13.7v4.1a3 3 0 1 0 6 0v-4.1l.2-.1c.8-.6 1.3-1.6 1.3-2.6l-.1-3.1 1.1-2.3L15.8 3l-1.4.5-1.1 2.2h-2.6z" />
+      <circle cx="12" cy="17.8" r="1.2" />
+    </svg>
+  );
+}
+
 function StepBox({ st }: { st: Step }) {
   const [at, setAt] = useState<{ x: number; y: number } | null>(null);
   const [label, tone] = VERDICT[st.state] ?? [st.state, "wait"];
@@ -731,7 +743,7 @@ function Board() {
               <article key={key + name} className={`bcard ${r.status} ${isOpen ? "open" : ""}`} data-testid="board-card" role="button" tabIndex={0}
                 title={isOpen ? "Click to hide details" : "Click for details"} onClick={() => toggle(key)}
                 onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(key); } }}>
-                <header><b onClick={(e) => e.stopPropagation()}><Ticket r={r} /></b><StatusPill status={r.status} /></header>
+                <header><b onClick={(e) => e.stopPropagation()}><Ticket r={r} /></b><span>{p.fixing && <Wrench />} <StatusPill status={r.status} /></span></header>
                 {node && !finished(r) && !stopped(r) && <div className="bnode">{node.title && node.title !== node.id ? node.title : node.id}</div>}
                 {r.status === "waiting_gate" && <div className="needs">Waiting for you</div>}
                 {stopped(r) && (
@@ -789,7 +801,7 @@ function Runs() {
         {runs.map((r) => r.progress ? (
           <tr key={r.ticket + r.runId} data-testid="run-row">
             <td><Ticket r={r} /></td><td>{r.runId}</td>
-            <td><StatusPill status={r.status} testid="run-status" />{r.reason && <small className="muted"> {r.reason}</small>}</td>
+            <td>{r.progress.fixing && <Wrench />} <StatusPill status={r.status} testid="run-status" />{r.reason && <small className="muted"> {r.reason}</small>}</td>
             <td data-testid="run-progress">
               <div className="phasebar">{r.progress.steps.map((st) => <StepBox key={st.id} st={st} />)}</div>
               <small>step {Math.min(r.progress.stepsDone + 1, r.progress.stepsTotal)} of {r.progress.stepsTotal}

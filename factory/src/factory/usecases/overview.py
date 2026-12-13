@@ -96,7 +96,9 @@ def progress(rec: RunRecord) -> dict:
             state = "pending"
         steps.append({"id": nid, "state": state, "attempts": len(atts), **meta[nid], **({"reason": skipped[nid]} if state == "skipped" and not atts else {})})
     at = current["node"] if current else (frontier.pending[0] if frontier and frontier.pending else None)
-    return {"steps": steps, "current": current, "at": at, "costUsd": round(cost, 4), "lastActivity": last,
+    # A step that runs again (attempt 2 or later) is working on a fix: a failed test, a failed check or a review remark sent it back.
+    fixing = bool(current and current["attempt"] > 1 and meta[current["node"]]["kind"] != "gate")
+    return {"steps": steps, "current": current, "at": at, "fixing": fixing, "costUsd": round(cost, 4), "lastActivity": last,
             "stepsDone": sum(1 for s in steps if s["state"] == "succeeded"),
             "stepsSkipped": sum(1 for s in steps if s["state"] == "skipped"),
             "stepsTotal": sum(1 for s in steps if s["state"] != "skipped")}
