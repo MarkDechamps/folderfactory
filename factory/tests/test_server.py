@@ -290,7 +290,7 @@ def test_dispatch_runs_at_most_max_workers_at_the_same_time(tmp_path):
 
 def _blocked_env(tmp_path):
     from factory.agent import Blocked
-    agent = FakeAgent({"grill": [Blocked("ticket #2 is not merged"), {"spec": "ok"}]})
+    agent = FakeAgent({"grill": [Blocked("ticket #2 is not merged"), Blocked("ticket #2 is not merged"), {"spec": "ok"}]})  # same reason twice: the factory cannot solve it
     root = tmp_path / "runs"
     RunRecord.create(root, ticket="gh-9", run_id="r1", flow=ask_flow(), fs=Fs(fsync=False))
     worker = Worker(root, lambda: agent)
@@ -306,6 +306,17 @@ def test_a_blocked_agent_asks_the_human_instead_of_failing_the_run(tmp_path):
     assert client.post(f"/api/inbox/gh-9/r1/{item['gateId']}/answer", json={"outputs": {"decision": "retry"}}).status_code == 200
     worker.tick()  # grill runs again and now succeeds; the plan gate is next
     assert [i["node"] for i in client.get("/api/inbox").json()] == ["approve"]
+
+
+def test_a_blocked_agent_is_sent_back_by_the_factory_without_bothering_the_human(tmp_path):
+    from factory.agent import Blocked
+    agent = FakeAgent({"grill": [Blocked("an older test contradicts this ticket"), {"spec": "ok"}]})
+    root = tmp_path / "runs"
+    RunRecord.create(root, ticket="gh-9", run_id="r1", flow=ask_flow(), fs=Fs(fsync=False))
+    worker = Worker(root, lambda: agent)
+    client = TestClient(create_app(root, worker))
+    worker.tick()
+    assert [i["node"] for i in client.get("/api/inbox").json()] == ["approve"]  # no blocked item
 
 
 def test_aborting_a_blocked_run_ends_it_as_aborted(tmp_path):

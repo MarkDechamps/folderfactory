@@ -348,6 +348,24 @@ def _pending_blocked_gate(rec: RunRecord, nid: str, activation: int) -> dict | N
     return None
 
 
+MAX_AUTO_RETRIES = 2
+
+
+def _blocked_gates(rec: RunRecord, nid: str, activation: int) -> list[dict]:
+    d = rec.dir / "gates"
+    return [json.loads(p.read_text("utf-8")) for p in sorted(d.glob(f"{nid}-{activation}-blocked*.json"))] if d.exists() else []
+
+
+def _auto_retry_note(rec: RunRecord, nid: str, activation: int) -> str | None:
+    """What to tell the agent when the factory itself sends a blocked step back for another try."""
+    for g in _blocked_gates(rec, nid, activation):
+        if g.get("auto") and not g.get("consumed"):
+            return ("Your previous attempt reported that you were blocked: " + g["blockedReason"] + "\n"
+                    "Solve it yourself within your rules (see the instructions about older tests that contradict this ticket). "
+                    "Report 'blocked' again only if it is truly impossible, and then name the specific cause and what you tried.")
+    return None
+
+
 def _open_input_gate(rec: RunRecord, nid: str, activation: int) -> str | None:
     d = rec.dir / "gates"
     if not d.exists():
@@ -446,9 +464,12 @@ class Engine:
         problem = self._input_problem(node, inputs)
         if problem:
             return self._fail(rec, problem)
+        note = _auto_retry_note(rec, nid, activation)
         waiting = self._wait_for_person(rec, nid, activation)
         if waiting:
             return waiting
+        if note and "reason" in node.get("inputs", {}):
+            inputs["reason"] = (inputs.get("reason", "") + "\n\n" + note).strip()
 
         impls = node["implementations"]
         idx = st.failed_in_activation.get(nid, 0)
@@ -587,15 +608,23 @@ class Engine:
         rec.set_status("waiting_input", gate=gid)
         return "waiting_input"
 
-    def _wait_blocked(self, rec: RunRecord, nid: str, activation: int, reason: str) -> str:
+    def _wait_blocked(self, rec: RunRecord, nid: str, activation: int, reason: str) -> str | None:
+        """A blocked step is first sent back to the agent by the factory itself, with the reason. A person is asked only when that did not help:
+        the limit is reached, or the agent gives the same reason again."""
         d = rec.dir / "gates"
         rec.fs.mkdir(d)
-        k = len(list(d.glob(f"{nid}-{activation}-blocked*.json"))) + 1
-        gid = f"{nid}-{activation}-blocked{k}"
-        doc = {"id": gid, "kind": "gate", "node": nid, "activation": activation, "status": "open", "blocked": True,
-               "question": "The factory cannot go on with this ticket as it is. Fix the cause, then choose Retry. Or abort this Run.\n\nWhy it is blocked: " + reason,
+        before = _blocked_gates(rec, nid, activation)
+        gid = f"{nid}-{activation}-blocked{len(before) + 1}"
+        doc = {"id": gid, "kind": "gate", "node": nid, "activation": activation, "blocked": True, "blockedReason": reason,
                "outputs": {"decision": {"enum": ["retry", "abort"]}}, "createdAt": now()}
-        _write_gate(rec, gid, doc)
+        repeated = bool(before) and before[-1].get("blockedReason") == reason
+        if len(before) < MAX_AUTO_RETRIES and not repeated:
+            _write_gate(rec, gid, {**doc, "status": "answered", "auto": True, "answer": {"decision": "retry"}, "answeredAt": now(),
+                                   "question": "The factory sends this step back to the agent by itself.\n\nWhy it was blocked: " + reason})
+            return None
+        _write_gate(rec, gid, {**doc, "status": "open", "question":
+                               "The factory tried to solve this itself and did not succeed.\n\nWhat is blocking it: " + reason
+                               + "\n\nChoose Retry to let the factory try again, or abort this Run."})
         rec.set_status("waiting_gate", gate=gid)
         return "waiting_gate"
 
