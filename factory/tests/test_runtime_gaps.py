@@ -45,9 +45,11 @@ def test_only_project_facts_enter_a_run_record(tmp_path, fake):
     assert "shh" not in json.dumps(inputs)
 
 
-def test_glossary_entries_fall_back_to_the_factorys_own_glossary(tmp_path, fake):
-    entries = load_project(write_project(tmp_path, fake)).glossary_entries()
-    assert entries and all("term" in e for e in entries)
+def test_a_project_glossary_holds_the_projects_words_not_the_factorys(tmp_path, fake):
+    assert load_project(write_project(tmp_path, fake)).glossary_entries() == []  # no repo glossary yet, no project file: nothing
+    (tmp_path / "words.md").write_text("**Shift**:\nA period of work.\n", "utf-8")
+    entries = load_project(write_project(tmp_path, fake, glossary="words.md")).glossary_entries()
+    assert [e["term"] for e in entries] == ["Shift"]
 
 
 # ---- intake ------------------------------------------------------------------------------------------------------------------------

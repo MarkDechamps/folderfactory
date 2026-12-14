@@ -44,3 +44,23 @@ Docker-dependent tests need these local images (built once):
    and open http://127.0.0.1:8765. The inbox shows the questions and the two Gates (plan, merge).
 
 The server has no authentication and binds to localhost: do not expose it.
+
+### Tickets in Jira, private Maven repositories
+
+Code, pull requests and merges always stay on GitHub; tickets may live in Jira instead of GitHub issues (`src/factory/tracker.py`):
+
+    "tracker": { "kind": "jira", "site": "https://example.atlassian.net", "project": "KEY",
+                 "jql": "(optional; default: Stories and Bugs in the open sprint, status category To Do)",
+                 "statuses": { "started": "In Progress", "prOpened": "In Review" } }   (defaults; use your workflow's names)
+
+Credentials: `FACTORY_JIRA_EMAIL` and `FACTORY_JIRA_TOKEN` (an API token from id.atlassian.com; `start_server.sh` asks for them).
+What the factory may change on a ticket is chosen on the Settings page: **Update ticket comments** and **Update ticket status**,
+both off until switched on. With comments off, the comment it would have posted is kept as `evidence/<run>/jira-comment.json`.
+
+Private Maven repositories (needs `"runnerNetwork": "proxy"` and `"buildCaches": {"mvn": "/cache"}`):
+
+    "maven": { "localRepository": "/cache/repository",
+               "servers": { "repo-id": { "username": "x", "passwordEnv": "SOME_PACKAGE_TOKEN", "origin": "https://maven.pkg.github.com" } } }
+
+The token is passed to the runner and the agents by name only (`docker run -e NAME`), never by value. `start_server.sh` reads a missing one
+from Windows (`scripts/windows_env.sh NAME`). Every host the build downloads from, redirects included, must be in `allowDomains`.

@@ -17,7 +17,9 @@ class GetSettings:
         queued = sum(1 for d in list_runs(self.root) if RunRecord.load(d).run["status"] == "queued")
         w = self.worker
         return {"maxWorkers": w.max_workers, "limit": w.MAX_LIMIT, "working": w.active_count(), "queued": queued,
-                "autoMerge": w.auto_merge, "waitOnOverlap": w.wait_on_overlap}
+                "autoMerge": w.auto_merge, "waitOnOverlap": w.wait_on_overlap,
+                "updateTicketComments": getattr(w, "update_ticket_comments", False), "updateTicketStatus": getattr(w, "update_ticket_status", False),
+                "tracker": getattr(w, "tracker_kind", None)}
 
 
 class ChangeSettings:
@@ -26,7 +28,8 @@ class ChangeSettings:
     def __init__(self, worker: Any, current: GetSettings):
         self.worker, self.current = worker, current
 
-    def execute(self, *, max_workers: int | None = None, auto_merge: bool | None = None, wait_on_overlap: bool | None = None) -> dict:
+    def execute(self, *, max_workers: int | None = None, auto_merge: bool | None = None, wait_on_overlap: bool | None = None,
+                update_ticket_comments: bool | None = None, update_ticket_status: bool | None = None) -> dict:
         if max_workers is not None:
             if not 1 <= max_workers <= self.worker.MAX_LIMIT:
                 raise Invalid(f"maxWorkers must be between 1 and {self.worker.MAX_LIMIT}")
@@ -35,4 +38,8 @@ class ChangeSettings:
             self.worker.set_auto_merge(auto_merge)
         if wait_on_overlap is not None:
             self.worker.set_wait_on_overlap(wait_on_overlap)
+        if update_ticket_comments is not None:
+            self.worker.set_update_ticket_comments(update_ticket_comments)
+        if update_ticket_status is not None:
+            self.worker.set_update_ticket_status(update_ticket_status)
         return self.current.execute()

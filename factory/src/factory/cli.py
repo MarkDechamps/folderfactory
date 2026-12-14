@@ -47,7 +47,7 @@ def _enqueue(args: argparse.Namespace) -> int:
 def _start_project(args: argparse.Namespace) -> int:
     import uvicorn
 
-    from .runtime import GithubIntake, build_worker, load_project
+    from .runtime import TrackerIntake, build_worker, load_project
     from .server import create_app
 
     project = load_project(args.project)
@@ -56,7 +56,7 @@ def _start_project(args: argparse.Namespace) -> int:
     ui = Path(__file__).resolve().parents[2] / "ui" / "dist"
     print(f"factory: project {project.name}, runs in {project.runs_dir}, http://{args.host}:{args.port}", flush=True)
     try:
-        uvicorn.run(create_app(project.runs_dir, worker, ui_dir=ui, intake=GithubIntake(project), glossary=project.glossary_entries), host=args.host, port=args.port, log_level="warning")
+        uvicorn.run(create_app(project.runs_dir, worker, ui_dir=ui, intake=TrackerIntake(project), glossary=project.glossary_entries), host=args.host, port=args.port, log_level="warning")
     finally:
         worker.stop()  # from here on, an agent that dies is "interrupted by shutdown", not "failed"
         teardown()  # removes the agent containers
@@ -105,10 +105,10 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--check", action="store_true", help=argparse.SUPPRESS)
     d = sub.add_parser("doctor", help="check that everything a project needs is in place")
     d.add_argument("--project", type=Path, required=True)
-    d.add_argument("--issue", type=int)
-    q = sub.add_parser("enqueue", help="create a queued Run from a GitHub issue")
+    d.add_argument("--issue", help="a GitHub issue number or a Jira key to check")
+    q = sub.add_parser("enqueue", help="create a queued Run from a ticket (GitHub issue number or Jira key)")
     q.add_argument("--project", type=Path, required=True)
-    q.add_argument("--issue", type=int, required=True)
+    q.add_argument("--issue", required=True)
     args = p.parse_args(argv)
     if args.cmd == "validate":
         return _validate(args.path)

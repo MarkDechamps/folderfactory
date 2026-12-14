@@ -113,6 +113,9 @@
         "issueNumber": {
           "type": "integer"
         },
+        "issueKey": {
+          "type": "string"
+        },
         "issueUrl": {
           "type": "string"
         }

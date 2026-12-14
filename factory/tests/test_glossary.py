@@ -77,4 +77,4 @@ def test_project_glossary_reads_context_files_from_the_cache_clone_and_keeps_bot
     by = [(e["slug"], e["context"]) for e in entries]
     assert by[0] == ("tournament", "Tournament Administration")      # most specific context first
     assert ("tournament-pairing", "Pairing") in by and ("round", "Pairing") in by
-    assert ("run", "Title") in by                                    # the factory's own words come last
+    assert ("run", "Title") in by                                    # the project's own glossary file comes last

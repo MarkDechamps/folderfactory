@@ -6,12 +6,13 @@ import json
 import os
 import subprocess
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from .bundle import check_bundle, instantiate_bundle
 from .github import GitHub, GitHubError
 from .runrecord import Fs, RunRecord
+from .tracker import GitHubTracker, Jira, JiraTracker, TicketPolicy, TrackerError
 
 REQUIRED = ["name", "github", "bundle", "repos", "testCommand", "agentImage", "runnerImage", "dataDir"]
 
@@ -30,8 +31,9 @@ class Project:
         return Path(self.doc["dataDir"]).expanduser()
 
     def glossary_entries(self) -> list[dict]:
-        """The domain language of this Project: the CONTEXT.md / GLOSSARY.md files of its change and reference
-        repositories (read from the engine's cache clone, on the base branch), then the factory's own glossary."""
+        """The domain language of this Project: the CONTEXT.md / GLOSSARY.md files of its change and reference repositories (read from
+        the engine's cache clone, on the base branch), then the project's own ``glossary`` file if set. The factory's own words (Run,
+        Gate, ...) are not the project's language and are left out."""
         from . import glossary as g
 
         groups: list[list[dict]] = []
@@ -39,7 +41,8 @@ class Project:
             cache = self.data_dir / "cache" / f"{name}.git"
             if cache.exists():
                 groups += g.load_git(cache, self.doc.get("baseBranch", "main"))
-        groups.append(g.load(self.glossary_path))
+        if "glossary" in self.doc:
+            groups.append(g.load(self.glossary_path))
         return g.merge(groups)
 
     @property
@@ -88,6 +91,25 @@ def github_for(project: Project) -> GitHub:
     return GitHub(project.doc["github"], token, api=project.doc.get("githubApi", "https://api.github.com"))
 
 
+def tracker_for(project: Project, policy: TicketPolicy | None = None):
+    """Where the Project's tickets live: ``"tracker": {"kind": "jira", ...}`` in project.json, else the GitHub issues of ``github``.
+    Jira needs FACTORY_JIRA_EMAIL and FACTORY_JIRA_TOKEN (an API token from id.atlassian.com)."""
+    conf = project.doc.get("tracker") or {"kind": "github"}
+    policy = policy or TicketPolicy(project.data_dir / "settings.json")
+    if conf.get("kind", "github") == "github":
+        return GitHubTracker(github_for(project), policy)
+    if conf["kind"] != "jira":
+        raise ValueError(f"unknown tracker kind {conf['kind']!r} (github or jira)")
+    email, token = os.environ.get("FACTORY_JIRA_EMAIL"), os.environ.get("FACTORY_JIRA_TOKEN")
+    if not email or not token:
+        raise RuntimeError("FACTORY_JIRA_EMAIL and FACTORY_JIRA_TOKEN are not set (your Atlassian email and an API token from "
+                           "https://id.atlassian.com/manage-profile/security/api-tokens)")
+    for key in ("site", "project"):
+        if key not in conf:
+            raise ValueError(f"tracker.{key} is missing in project.json (for example \"site\": \"https://example.atlassian.net\")")
+    return JiraTracker(Jira(conf["site"], email, token), conf, policy)
+
+
 def _queue_run(project: Project, bundle_dir: Path, ticket: dict, run_id: str) -> Path:
     """Freeze the bundle into a Flow and create a queued Run for the ticket. Only project facts are recorded, never credentials."""
     rec = RunRecord.create(project.runs_dir, ticket=ticket["id"], run_id=run_id, flow=instantiate_bundle(bundle_dir), fs=Fs(),
@@ -95,13 +117,21 @@ def _queue_run(project: Project, bundle_dir: Path, ticket: dict, run_id: str) ->
     return rec.dir
 
 
-def enqueue(project: Project, issue: int, run_id: str | None = None) -> Path:
+def enqueue(project: Project, issue: int | str, run_id: str | None = None, tracker=None) -> Path:
+    """Queue a Run for one ticket: a GitHub issue number or a Jira key. Moving the ticket's status (when that setting is on) happens here,
+    when a person picks it up."""
+    tracker = tracker or tracker_for(project)
     try:
-        data = github_for(project).get_issue(issue)
-    except GitHubError as e:
-        raise RuntimeError(f"cannot read issue {issue}: {e}") from None
-    ticket = {"id": f"gh-{issue}", "number": issue, "title": data["title"], "body": data.get("body") or ""}
-    return _queue_run(project, project.bundle_dir, ticket, run_id or time.strftime("run-%Y%m%d-%H%M%S"))
+        ticket = tracker.get(issue)
+    except (GitHubError, TrackerError) as e:
+        raise RuntimeError(f"cannot read ticket {issue}: {e}") from None
+    d = _queue_run(project, project.bundle_dir, ticket, run_id or time.strftime("run-%Y%m%d-%H%M%S"))
+    try:
+        tracker.started(ticket)
+    except (GitHubError, TrackerError) as e:  # the Run is queued either way; a status the workflow refuses must not stop the work
+        (d / "artifacts").mkdir(exist_ok=True)
+        (d / "artifacts" / "tracker.log").write_text(f"could not mark the ticket started: {e}\n")
+    return d
 
 
 def enqueue_tech_debt(project: Project) -> Path:
@@ -111,24 +141,25 @@ def enqueue_tech_debt(project: Project) -> Path:
     return _queue_run(project, project.tech_debt_bundle_dir, ticket, f"run-{stamp}")
 
 
-class GithubIntake:
-    """What the web UI's Issues tab uses: list the project's open issues, pick one up (queue a Run for it)."""
+class TrackerIntake:
+    """What the web UI's Issues tab uses: list the project's pickable tickets, pick one up (queue a Run for it)."""
 
     def __init__(self, project: Project):
         self.project = project
-        self.gh = github_for(project)
+        self.tracker = tracker_for(project)
+        self.kind = self.tracker.kind
 
     def list(self) -> list[dict]:
-        return [{"number": i["number"], "title": i["title"], "url": i["html_url"], "createdAt": i.get("created_at"),
-                 "labels": [{"name": l["name"], "color": l.get("color") or "ededed"} for l in i.get("labels", [])],
-                 "body": i.get("body") or ""}
-                for i in self.gh.list_open_issues()]
+        return self.tracker.list_open()
 
-    def pick(self, number: int) -> Path:
-        return enqueue(self.project, number)
+    def pick(self, ref: int | str) -> Path:
+        return enqueue(self.project, ref, tracker=self.tracker)
 
     def scout(self) -> Path:
         return enqueue_tech_debt(self.project)
+
+
+GithubIntake = TrackerIntake  # the old name
 
 
 @dataclass
@@ -160,12 +191,23 @@ def doctor(project: Project, issue: int | None = None) -> list[Check]:
         out.append(Check(f"image {img}", found, "" if found else "not found locally; build it first"))
     token = os.environ.get("FACTORY_GITHUB_TOKEN")
     out.append(Check("github token", bool(token), "" if token else "FACTORY_GITHUB_TOKEN is not set"))
-    if token and issue is not None:
+    kind = (project.doc.get("tracker") or {}).get("kind", "github")
+    if kind == "github" and token and issue is not None:
         try:
-            github_for(project).get_issue(issue)
+            github_for(project).get_issue(int(issue))
             out.append(Check(f"github issue {issue}", True))
         except GitHubError as e:
             out.append(Check(f"github issue {issue}", False, str(e)))
+    if kind != "github":
+        try:
+            t = tracker_for(project)
+            out.append(Check("tracker", True, t.preflight()))
+            if issue is not None:
+                out.append(Check(f"ticket {issue}", True, t.get(issue)["title"][:80]))
+        except (RuntimeError, ValueError, TrackerError) as e:
+            out.append(Check("tracker", False, str(e)))
+    for name in build_secret_names(project):
+        out.append(Check(f"build secret {name}", bool(os.environ.get(name)), "" if os.environ.get(name) else "not set in the environment"))
     cred = model_credential()
     out.append(Check("model credential", bool(cred),
                      f"mode: {cred[0]}" + (" (token is exposed to the agent container)" if cred[0] == "oauth" else " (held by the gateway)")
@@ -173,9 +215,53 @@ def doctor(project: Project, issue: int | None = None) -> list[Check]:
     return out
 
 
-def maven_proxy_settings(host: str, port: int) -> str:
+def maven_proxy_settings(host: str, port: int, maven: dict | None = None) -> str:
+    """settings.xml for the runner and the agents: the allowlist proxy, plus the project's private repositories (``maven.servers``) and local
+    repository. A server's password is written as ``${env.NAME}``: the secret itself never lands in the file, only in the container's environment.
+    ``repositoryOrigins`` is required by Maven 3.10, which sends no credentials to a server without it."""
+    from xml.sax.saxutils import escape
+
     one = "<proxy><id>{i}</id><active>true</active><protocol>{p}</protocol><host>%s</host><port>%d</port></proxy>" % (host, port)
-    return "<settings><proxies>" + one.format(i="factory-http", p="http") + one.format(i="factory-https", p="https") + "</proxies></settings>\n"
+    out = "<settings>"
+    maven = maven or {}
+    if maven.get("localRepository"):
+        out += f"<localRepository>{escape(maven['localRepository'])}</localRepository>"
+    out += "<proxies>" + one.format(i="factory-http", p="http") + one.format(i="factory-https", p="https") + "</proxies>"
+    servers = maven.get("servers") or {}
+    if servers:
+        out += "<servers>"
+        for sid, conf in servers.items():
+            origin = f"<repositoryOrigins><repositoryOrigin>{escape(conf['origin'])}</repositoryOrigin></repositoryOrigins>" if conf.get("origin") else ""
+            out += (f"<server><id>{escape(sid)}</id><username>{escape(conf.get('username', 'factory'))}</username>"
+                    f"<password>${{env.{conf['passwordEnv']}}}</password>{origin}</server>")
+        out += "</servers>"
+    return out + "</settings>\n"
+
+
+def container_limits(project: Project) -> dict:
+    """``containerLimits`` (pids, memory, cpus) for the agent and runner containers: a large test suite (many cached Spring contexts) needs more
+    threads than the default 512."""
+    given = project.doc.get("containerLimits") or {}
+    unknown = set(given) - {"pids", "memory", "cpus"}
+    if unknown:
+        raise ValueError(f"containerLimits: unknown {', '.join(sorted(unknown))} (pids, memory, cpus)")
+    return {k: (int(v) if k == "pids" else str(v)) for k, v in given.items()}
+
+
+def build_secret_names(project: Project) -> list[str]:
+    return sorted({c["passwordEnv"] for c in ((project.doc.get("maven") or {}).get("servers") or {}).values()})
+
+
+def build_secrets(project: Project) -> dict[str, str]:
+    """The build secrets the project names (``maven.servers.*.passwordEnv``), passed by name to the runner and the agents (a read-only package
+    token is what a build needs). A missing one is an error now rather than a 401 in the middle of a Run."""
+    from .sandbox import FROM_ENGINE
+
+    names = build_secret_names(project)
+    missing = [n for n in names if not os.environ.get(n)]
+    if missing:
+        raise RuntimeError(f"build secret {', '.join(missing)} is not set (start_server.sh reads it from Windows when it can)")
+    return {n: FROM_ENGINE for n in names}
 
 
 def model_credential() -> tuple[str, str] | None:
@@ -203,9 +289,11 @@ def build_worker(project: Project):
     mode, secret = cred
     remove_leftovers()  # janitor: containers a dead engine left behind
     net = SandboxNet(project.name.lower(), image=project.doc["agentImage"], api_key=secret if mode == "api_key" else None,
-                     allow=project.doc.get("allowDomains", []))
-    profile = net.up()
-    build_env = dict(project.doc.get("buildEnv", {}))
+                     allow=project.doc.get("allowDomains", []),
+                     test_images=(project.doc["testDocker"].get("images", []) if "testDocker" in project.doc else None))
+    limits = container_limits(project)
+    profile = replace(net.up(), **limits)
+    build_env = {**project.doc.get("buildEnv", {}), **build_secrets(project)}
     build_mounts = []
     for cache, cpath in project.doc.get("buildCaches", {}).items():
         host = project.data_dir / "cache" / cache
@@ -213,17 +301,22 @@ def build_worker(project: Project):
         build_mounts.append(Mount(host, cpath, False))
     runner_profile = None
     if project.doc.get("runnerNetwork") == "proxy":
-        runner_profile = net.runner_profile()
+        runner_profile = replace(net.runner_profile(), **limits)
         host, port = net.proxy_url.split("//")[1].split(":")
-        build_env.setdefault("MAVEN_OPTS", f"-Dhttp.proxyHost={host} -Dhttp.proxyPort={port} -Dhttps.proxyHost={host} -Dhttps.proxyPort={port}")
+        # user.home points Maven (and the Maven wrapper's download) at the shared cache: the image's own home is read-only, and a wrapper that
+        # runs Maven inside its own JVM (MavenWrapperMain) never reads MAVEN_ARGS, while ~/.m2/settings.xml is read in every case.
+        build_env.setdefault("MAVEN_OPTS", f"-Duser.home=/cache/mavenhome "
+                                           f"-Dhttp.proxyHost={host} -Dhttp.proxyPort={port} -Dhttps.proxyHost={host} -Dhttps.proxyPort={port}")
         # Maven's resolver ignores the JVM proxy properties; only a settings.xml proxy works on an internal network.
         mh = project.data_dir / "cache" / "mvn" / "mavenhome"
-        mh.mkdir(parents=True, exist_ok=True)
-        (mh / "settings.xml").write_text(maven_proxy_settings(host, int(port)))
+        (mh / ".m2").mkdir(parents=True, exist_ok=True)
+        settings = maven_proxy_settings(host, int(port), project.doc.get("maven"))
+        (mh / "settings.xml").write_text(settings)
+        (mh / ".m2" / "settings.xml").write_text(settings)
         build_env.setdefault("MAVEN_ARGS", "-s /cache/mavenhome/settings.xml")
-    services = Services(workspaces=WorkspaceService(project.data_dir),
+    services = Services(workspaces=WorkspaceService(project.data_dir, token=os.environ["FACTORY_GITHUB_TOKEN"]),
                         runner=ContainerRunner(project.doc["runnerImage"], profile=runner_profile, env=build_env, mounts=build_mounts),
-                        github=gh, token=os.environ["FACTORY_GITHUB_TOKEN"])
+                        github=gh, token=os.environ["FACTORY_GITHUB_TOKEN"], tracker=tracker_for(project))
     extra_env = dict(build_env)  # the agent builds and tests with the same tools, caches and proxy as the runner
     if mode == "oauth":
         extra_env["CLAUDE_CODE_OAUTH_TOKEN"] = secret
@@ -231,4 +324,10 @@ def build_worker(project: Project):
                            skills_dir=(project.bundle_dir / "skills") if (project.bundle_dir / "skills").exists() else None,
                            lessons_path=project.data_dir / "lessons.md")
     worker = Worker(project.runs_dir, lambda: agent, builtins=Builtins(services), settings_path=project.data_dir / "settings.json")
+    worker.tracker_kind = services.tracker.kind
+    # The cache clones carry the repositories' glossaries: refresh them now, in the background, so the Glossary tab shows the project's
+    # words before the first ticket is picked up.
+    import threading
+    repos = {n: r["url"] for n, r in project.doc.get("repos", {}).items()}
+    threading.Thread(target=services.workspaces.refresh_caches, args=(repos,), name="cache-refresh", daemon=True).start()
     return worker, net.down

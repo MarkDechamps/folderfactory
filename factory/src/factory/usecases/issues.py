@@ -16,14 +16,27 @@ DEPENDS = re.compile(r"(?:blocked by|depends on|needs|requires|after|waits for)\
 FINISHED = ("succeeded", "failed", "aborted", "cancelled")
 
 
-def _runs_by_issue(root: Path) -> dict[int, list[dict]]:
-    out: dict[int, list[dict]] = {}
+def _runs_by_ticket(root: Path) -> dict[str, list[dict]]:
+    out: dict[str, list[dict]] = {}
     for d in list_runs(root):
         r = RunRecord.load(d).run
-        m = re.fullmatch(r"gh-(\d+)", r.get("ticket", ""))
-        if m:
-            out.setdefault(int(m[1]), []).append({"ticket": r["ticket"], "runId": r["runId"], "status": r["status"], "updatedAt": r.get("updatedAt")})
+        if r.get("ticket"):
+            out.setdefault(r["ticket"], []).append({"ticket": r["ticket"], "runId": r["runId"], "status": r["status"], "updatedAt": r.get("updatedAt")})
     return out
+
+
+def _normal(i: dict) -> dict:
+    """A tracker item with its Run-record id and display key. A GitHub item may come with only a number (and its dependencies in the body)."""
+    if "id" in i:
+        return {"dependsOn": [], **i}
+    n = i["number"]
+    return {**i, "id": f"gh-{n}", "key": f"#{n}", "dependsOn": [f"gh-{d}" for d in DEPENDS.findall(i.get("body") or "")]}
+
+
+def ticket_id(ref: str | int) -> str:
+    """What the pick route gets: a GitHub issue number ("12") or a ticket id ("gh-12", "PROJ-123")."""
+    ref = str(ref).strip()
+    return f"gh-{ref.lstrip('#')}" if ref.lstrip("#").isdigit() else ref
 
 
 def _blocking(runs: list[dict]) -> dict | None:
@@ -45,15 +58,16 @@ class ListIssues:
 
     def execute(self, refresh: bool = False) -> list[dict]:
         if self.intake is None:
-            raise NotConfigured("this server was started without a GitHub project, so it cannot list issues")
+            raise NotConfigured("this server was started without a project, so it cannot list tickets")
         if refresh or self.clock() - self._at > self.ttl:
             try:
                 self._items, self._at = self.intake.list(), self.clock()
             except Exception as e:
-                raise Upstream(f"cannot read issues from GitHub: {e}") from None
-        runs = _runs_by_issue(self.root)
-        return [{**i, "held": any(l["name"] == HOLD_LABEL for l in i["labels"]), "runs": runs.get(i["number"], []),
-                 "run": _blocking(runs.get(i["number"], []))} for i in self._items]
+                raise Upstream(f"cannot read tickets from {getattr(self.intake, 'kind', 'the tracker')}: {e}") from None
+        runs = _runs_by_ticket(self.root)
+        items = [_normal(i) for i in self._items]
+        return [{**i, "held": any(l["name"] == HOLD_LABEL for l in i.get("labels", [])), "runs": runs.get(i["id"], []),
+                 "run": _blocking(runs.get(i["id"], []))} for i in items]
 
 
 class PickIssue:
@@ -62,28 +76,30 @@ class PickIssue:
     def __init__(self, intake: Any, issues: ListIssues, lock: threading.Lock):
         self.intake, self.issues, self.lock = intake, issues, lock
 
-    def execute(self, number: int) -> dict:
+    def execute(self, ref: str | int) -> dict:
         if self.intake is None:
-            raise NotConfigured("this server was started without a GitHub project")
+            raise NotConfigured("this server was started without a project")
+        tid = ticket_id(ref)
         with self.lock:
             listed = self.issues.execute(refresh=True)
-            item = next((i for i in listed if i["number"] == number), None)
+            item = next((i for i in listed if i["id"] == tid), None)
             if item is None:
-                raise NotFound(f"issue {number} is not open")
+                raise NotFound(f"ticket {tid} is not open or not pickable")
+            name = item["key"]
             if item["held"]:
-                raise Conflict(f"issue {number} is labelled {HOLD_LABEL}; remove the label first")
-            open_numbers = {i["number"] for i in listed}
-            waiting_on = sorted({int(n) for n in DEPENDS.findall(item.get("body") or "") if int(n) in open_numbers and int(n) != number})
+                raise Conflict(f"ticket {name} is labelled {HOLD_LABEL}; remove the label first")
+            keys = {i["id"]: i["key"] for i in listed}
+            waiting_on = [keys[d] for d in dict.fromkeys(item.get("dependsOn") or []) if d in keys and d != tid]
             if waiting_on:
-                raise Conflict(f"issue {number} waits for " + ", ".join(f"#{n}" for n in waiting_on) + ", which is still open. Finish and merge that first.")
+                raise Conflict(f"ticket {name} waits for " + ", ".join(waiting_on) + ", which is still open. Finish and merge that first.")
             if item["run"]:
-                raise Conflict(f"issue {number} already has Run {item['run']['runId']} ({item['run']['status']})")
+                raise Conflict(f"ticket {name} already has Run {item['run']['runId']} ({item['run']['status']})")
             try:
-                d = Path(self.intake.pick(number))
+                d = Path(self.intake.pick(item["number"] if tid.startswith("gh-") and "number" in item else tid))
             except Exception as e:
                 raise Upstream(str(e)) from None
         self.issues.invalidate()
-        return {"ticket": f"gh-{number}", "runId": d.name}
+        return {"ticket": tid, "runId": d.name}
 
 
 class ScoutTechDebt:
@@ -94,7 +110,7 @@ class ScoutTechDebt:
 
     def execute(self) -> dict:
         if self.intake is None or not hasattr(self.intake, "scout"):
-            raise NotConfigured("this server was started without a GitHub project")
+            raise NotConfigured("this server was started without a project")
         with self.lock:
             for d in list_runs(self.root):
                 r = RunRecord.load(d).run

@@ -53,9 +53,11 @@ def describe_step(node: dict) -> str:
 
 
 def ticket_link(run: dict) -> tuple[str | None, str | None]:
-    """Title and GitHub issue URL of the ticket, from the inputs the Run was started with."""
+    """Title and URL of the ticket (GitHub issue or Jira), from the inputs the Run was started with."""
     inputs = run.get("inputs") or {}
     title = (inputs.get("ticket") or {}).get("title")
+    if (inputs.get("ticket") or {}).get("url"):
+        return title, inputs["ticket"]["url"]
     m = re.fullmatch(r"gh-(\d+)", run.get("ticket", ""))
     repos = ((inputs.get("project") or {}).get("repos") or {}).values()
     repo = next((x.get("url", "") for x in repos if x.get("role", "change") == "change"), "")

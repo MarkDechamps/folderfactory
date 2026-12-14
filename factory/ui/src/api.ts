@@ -64,7 +64,11 @@ export const answer = (item: InboxItem, payload: { answers?: string[]; remarks?:
   }).then((r) => json<{ status: string }>(r));
 
 export type Issue = {
-  number: number;
+  id: string;            // the Run-record id: "gh-12" or "PROJ-123"
+  key: string;           // what a person reads: "#12" or "PROJ-123"
+  number?: number;       // GitHub only
+  status?: string;       // Jira only
+  type?: string;         // Jira only
   title: string;
   url: string;
   createdAt: string | null;
@@ -75,15 +79,16 @@ export type Issue = {
 };
 
 export const getIssues = () => fetch("/api/issues").then((r) => json<Issue[]>(r));
-export const pickIssue = (n: number) =>
-  fetch(`/api/issues/${n}/pick`, { method: "POST" }).then((r) => json<{ ticket: string; runId: string }>(r));
+export const pickIssue = (id: string | number) =>
+  fetch(`/api/issues/${encodeURIComponent(String(id))}/pick`, { method: "POST" }).then((r) => json<{ ticket: string; runId: string }>(r));
 export const scoutTechDebt = () =>
   fetch("/api/tech-debt", { method: "POST" }).then((r) => json<{ ticket: string; runId: string }>(r));
 
 export type GlossaryEntry = { slug: string; term: string; definition: string; avoid: string[]; context: string };
 export const getGlossary = () => fetch("/api/glossary").then((r) => json<GlossaryEntry[]>(r));
 
-export type Settings = { maxWorkers: number; limit: number; working: number; queued: number; autoMerge: boolean; waitOnOverlap: boolean };
+export type Settings = { maxWorkers: number; limit: number; working: number; queued: number; autoMerge: boolean; waitOnOverlap: boolean;
+  updateTicketComments: boolean; updateTicketStatus: boolean; tracker: "github" | "jira" | null };
 export const getSettings = () => fetch("/api/settings").then((r) => json<Settings>(r));
 export const setMaxWorkers = (maxWorkers: number) =>
   fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ maxWorkers }) }).then((r) => json<Settings>(r));
@@ -98,6 +103,8 @@ export const askAbout = (item: InboxItem, question: string) =>
   }).then((r) => json<{ answer: string; task: string | null }>(r));
 export const setAutoMerge = (autoMerge: boolean) =>
   fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ autoMerge }) }).then((r) => json<Settings>(r));
+export const setTicketUpdates = (change: { updateTicketComments?: boolean; updateTicketStatus?: boolean }) =>
+  fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change) }).then((r) => json<Settings>(r));
 export const setWaitOnOverlap = (waitOnOverlap: boolean) =>
   fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ waitOnOverlap }) }).then((r) => json<Settings>(r));
 

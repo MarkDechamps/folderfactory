@@ -6,6 +6,7 @@ and environment are checked against deny lists before a command line is produced
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,6 +20,9 @@ FORBIDDEN_ENV = re.compile(
 )
 # Allowed even though they look like secrets: the model credential is the engine's explicit choice.
 ALLOWED_AUTH_ENV = {"CLAUDE_CODE_OAUTH_TOKEN"}
+# A build secret the project declared (e.g. a read-only package token): the env value is this marker, and docker gets ``-e NAME`` only, so the
+# value comes from the engine's own environment and never appears on a command line, in a Run record or in a log.
+FROM_ENGINE = "\x00from-engine-environment"
 
 
 class SandboxError(Exception):
@@ -38,6 +42,7 @@ class Profile:
     network: str | None = None  # None = no network at all
     proxy: str | None = None  # allowlisting CONNECT proxy
     gateway: str | None = None  # model gateway holding the real key
+    docker_host: str | None = None  # the per-server test Docker daemon (Testcontainers), never the host's daemon
     memory: str = "4g"
     cpus: str = "2"
     pids: int = 512
@@ -70,8 +75,12 @@ def check_mount(m: Mount) -> None:
 
 
 def check_env(env: dict[str, str], gateway: bool = False) -> None:
-    for key in env:
+    for key, value in env.items():
         if key in ALLOWED_AUTH_ENV:
+            continue
+        if value == FROM_ENGINE:
+            if not os.environ.get(key):
+                raise SandboxError(f"build secret {key} is not set in the engine's environment")
             continue
         if FORBIDDEN_ENV.match(key) or (gateway and key.startswith("ANTHROPIC_")):
             raise SandboxError(f"environment variable {key} may not be passed to an agent container")
@@ -104,12 +113,17 @@ def docker_run_args(*, name: str, run_id: str, image: str, profile: Profile, mou
         full_env["ANTHROPIC_BASE_URL"] = profile.gateway
         full_env["ANTHROPIC_API_KEY"] = DUMMY_KEY
         no_proxy.append(urlparse(profile.gateway).hostname or "")
+    if profile.docker_host:
+        # Set by the engine, after check_env: a project or an agent can never point DOCKER_HOST anywhere else.
+        full_env.update(DOCKER_HOST=f"tcp://{profile.docker_host}:2375", TESTCONTAINERS_HOST_OVERRIDE=profile.docker_host,
+                        TESTCONTAINERS_RYUK_DISABLED="true")  # the daemon is thrown away with the server: nothing to reap
+        no_proxy.append(profile.docker_host)
     if no_proxy:
         full_env["NO_PROXY"] = ",".join(no_proxy)
         full_env["no_proxy"] = ",".join(no_proxy)
     full_env.update(env)
     for k, v in full_env.items():
-        a += ["-e", f"{k}={v}"]
+        a += ["-e", k if v == FROM_ENGINE else f"{k}={v}"]
     for m in mounts:
         a += ["-v", f"{m.host}:{m.container}" + (":ro" if m.read_only else "")]
     a += ["-w", workdir, image, *command]

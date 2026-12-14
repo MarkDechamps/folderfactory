@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .evidence import build_trace_matrix, parse_junit, render_comment, write_bundle
-from .github import GitHub, publish_evidence
+from .github import GitHub
 from .sandbox import Mount, Profile, docker_run_args
 from .testtags import add_source_criteria
 from .workspace import WorkspaceService, branch_name, changed_protected_paths, git_push, sanitize_git, refresh_base_note, merged_baseline, _git
@@ -81,10 +81,18 @@ class Services:
     runner: Any
     github: GitHub | None = None
     token: str | None = None
+    tracker: Any = None  # where tickets live; None = the GitHub issues of ``github``
     sleep: Callable[[float], None] = time.sleep
     poll_interval: float = 30.0
     max_polls: int = 120
     overlap_poll: float = 120.0
+
+
+def _tracker(s: Services):
+    if s.tracker is None:
+        from .tracker import GitHubTracker
+        s.tracker = GitHubTracker(s.github)
+    return s.tracker
 
 
 def _project(rec) -> dict:
@@ -299,11 +307,16 @@ class Builtins:
         ws, ticket, evidence = inputs["workspace"], inputs["ticket"], Path(inputs["evidence"])
         repo = Path(ws["repo"])
         git_push(repo, ws["branch"], token=self.s.token)
-        body = f"factory-run: {rec.run['runId']}\n\nCloses #{ticket['number']}"
-        pr = gh.open_pr(head=ws["branch"], base=params.get("base", ws["base"]), title=ticket["title"], body=body)
+        tracker = _tracker(self.s)
+        body = f"factory-run: {rec.run['runId']}\n\n{tracker.pr_reference(ticket)}"
+        pr = gh.open_pr(head=ws["branch"], base=params.get("base", ws["base"]), title=tracker.pr_title(ticket), body=body)
         matrix = json.loads((evidence / "trace.json").read_text())
-        (evidence / "comment.md").write_text(render_comment(rec.run["runId"], ticket["id"], matrix, [pr["html_url"]]))
-        publish_evidence(gh, ticket["number"], evidence)
+        (evidence / "comment.md").write_text(render_comment(rec.run["runId"], ticket.get("key", ticket["id"]), matrix, [pr["html_url"]]))
+        try:
+            result = tracker.report_pr(ticket, evidence, pr["html_url"])
+        except Exception as e:  # noqa: BLE001 - the pull request is open; a tracker that refuses a comment must not undo that
+            result = f"failed: {e}"
+        (evidence / "tracker.txt").write_text(result + "\n")
         # The commit we pushed, not what the API answers: right after a push the reply to updating an existing pull request can still show the old head,
         # and the merge approval is pinned to this sha.
         return {"prNumber": pr["number"], "prUrl": pr["html_url"], "headSha": _git(repo, "rev-parse", "HEAD")}
@@ -344,14 +357,11 @@ class Builtins:
     # -- tech debt scout ------------------------------------------------------------
 
     def list_issues(self, rec, inputs, params) -> dict:
-        issues = self.s.github.list_open_issues()[: params.get("max", 100)]
-        return {"existingIssues": [f"#{i['number']} {i['title']}" for i in issues]}
+        return {"existingIssues": _tracker(self.s).summaries(params.get("max", 100))}
 
     def create_issue(self, rec, inputs, params) -> dict:
-        gh, title = self.s.github, inputs["title"].strip()
-        same = next((i for i in gh.list_open_issues() if i["title"].strip().lower() == title.lower()), None)
-        issue = same or gh.create_issue(title, inputs["body"], sorted({*params.get("labels", []), *inputs.get("labels", [])}))
-        return {"issueNumber": issue["number"], "issueUrl": issue.get("html_url", "")}
+        made = _tracker(self.s).create(inputs["title"].strip(), inputs["body"], sorted({*params.get("labels", []), *inputs.get("labels", [])}))
+        return {"issueNumber": made.get("number", 0), "issueKey": made["key"], "issueUrl": made.get("url", "")}
 
     def retro_enqueue(self, rec, inputs, params) -> dict:
         q = rec.dir / "retro-queue.json"

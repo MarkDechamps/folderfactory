@@ -34,7 +34,7 @@ HARDEN = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", 
 
 def _git_env(extra: dict | None = None) -> dict:
     """The engine's environment without its own credentials: a git call must never see FACTORY_* tokens or API keys."""
-    env = {k: v for k, v in os.environ.items() if not re.search(r"(TOKEN|SECRET|API_KEY|PASSWORD)", k.upper()) and not k.upper().startswith("FACTORY_")}
+    env = {k: v for k, v in os.environ.items() if not re.search(r"(TOKEN|SECRET|API_KEY|PASSWORD|_PAT$)", k.upper()) and not k.upper().startswith("FACTORY_")}
     return {**env, **CLEAN_ENV, **(extra or {})}
 
 
@@ -75,20 +75,32 @@ def _readonly(top: Path) -> None:
 
 
 class WorkspaceService:
-    def __init__(self, data_dir: Path):
+    def __init__(self, data_dir: Path, token: str | None = None):
         self.data = Path(data_dir)
+        self.token = token  # for private repositories: sent as a one-shot header on clone and update, never stored in git config
         if str(self.data.resolve()).startswith("/mnt/"):
             raise WorkspaceError(f"{data_dir}: Workspaces must live on the WSL filesystem, never under /mnt (Windows drives)")
 
     # -- cache ---------------------------------------------------------------
 
+    def refresh_caches(self, repos: dict[str, str]) -> dict[str, str]:
+        """Create or update the cache clone of each repository; returns the error per repository that failed (best effort)."""
+        failed = {}
+        for name, url in repos.items():
+            try:
+                self._cache(name, url)
+            except WorkspaceError as e:
+                failed[name] = str(e)
+        return failed
+
     def _cache(self, name: str, url: str) -> Path:
         cache = self.data / "cache" / f"{name}.git"
+        auth = _auth_args(self.token)
         if cache.exists():
-            _git(cache, "remote", "update", "--prune")
+            _git(cache, *auth, "remote", "update", "--prune")
         else:
             cache.parent.mkdir(parents=True, exist_ok=True)
-            _git(None, "clone", "--mirror", url, str(cache))
+            _git(None, *auth, "clone", "--mirror", url, str(cache))
         return cache
 
     @staticmethod
@@ -250,11 +262,14 @@ def refresh_base_note(repo: Path, base: str, token: str | None = None) -> str:
     return ""
 
 
+def _auth_args(token: str | None) -> list[str]:
+    if not token:
+        return []
+    basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+    return ["-c", f"http.extraheader=Authorization: Basic {basic}"]
+
+
 def git_push(repo: Path, branch: str, token: str | None = None, remote: str = "origin") -> None:
     """Push as the engine: sanitized repo, clean config, token only in a one-shot header."""
     sanitize_git(repo)
-    args = []
-    if token:
-        basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
-        args += ["-c", f"http.extraheader=Authorization: Basic {basic}"]
-    _git(repo, *args, "push", "--no-verify", remote, f"{branch}:{branch}")
+    _git(repo, *_auth_args(token), "push", "--no-verify", remote, f"{branch}:{branch}")

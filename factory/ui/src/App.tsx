@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import logoTop from "./logo-top.svg";
 import logoBottom from "./logo-bottom.svg";
-import { answer, askAbout, getGlossary, GlossaryEntry, getInbox, getIssues, getRuns, resumeRun, stopRun, getSettings, setMaxWorkers, setAutoMerge, setWaitOnOverlap, InboxItem, Size, Issue, pickIssue, RunSummary, scoutTechDebt } from "./api";
+import { answer, askAbout, getGlossary, GlossaryEntry, getInbox, getIssues, getRuns, resumeRun, stopRun, getSettings, setMaxWorkers, setAutoMerge, setWaitOnOverlap, setTicketUpdates, InboxItem, Size, Issue, pickIssue, RunSummary, scoutTechDebt } from "./api";
 
 function usePoll<T>(load: () => Promise<T>, ms = 2000): [T | null, string | null, () => void] {
   const [data, setData] = useState<T | null>(null);
@@ -688,52 +688,54 @@ function phaseOf(steps: Step[], nodeId: string): string {
 
 function Ticket({ r }: { r: RunSummary }) {
   return r.ticketUrl
-    ? <a className="ticketlink" href={r.ticketUrl} target="_blank" rel="noopener noreferrer" title="Open the ticket on GitHub">{r.ticket}{r.ticketTitle ? `: ${r.ticketTitle}` : ""}</a>
+    ? <a className="ticketlink" href={r.ticketUrl} target="_blank" rel="noopener noreferrer" title="Open the ticket">{r.ticket}{r.ticketTitle ? `: ${r.ticketTitle}` : ""}</a>
     : <>{r.ticket}{r.ticketTitle ? `: ${r.ticketTitle}` : ""}</>;
 }
 
 function Issues() {
   const [issues, error, refresh] = usePoll<Issue[]>(getIssues, 15000);
-  const [busy, setBusy] = useState<number | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [q, setQ] = useState("");
   const scout = async () => {
-    setBusy(-1); setMsg(null);
-    try { await scoutTechDebt(); setMsg("Scanning the code base for tech debt. This takes a few minutes; the drafted issue will appear in your Inbox for approval. Nothing is created on GitHub until you approve it."); }
+    setBusy("scout"); setMsg(null);
+    try { await scoutTechDebt(); setMsg("Scanning the code base for tech debt. This takes a few minutes; the drafted ticket will appear in your Inbox for approval. Nothing is created until you approve it."); }
     catch (e) { setMsg((e as Error).message); }
     setBusy(null);
   };
-  if (error) return <p className="error">Cannot load issues: {error}</p>;
+  if (error) return <p className="error">Cannot load tickets: {error}</p>;
   if (!issues) return <p className="muted">Loading…</p>;
-  const shown = issues.filter((i) => `${i.number} ${i.title} ${i.labels.map((l) => l.name).join(" ")}`.toLowerCase().includes(q.toLowerCase()));
+  const shown = issues.filter((i) => `${i.key} ${i.title} ${i.status ?? ""} ${i.labels.map((l) => l.name).join(" ")}`.toLowerCase().includes(q.toLowerCase()));
+  const withStatus = issues.some((i) => i.status);
   const pick = async (i: Issue) => {
-    setBusy(i.number); setMsg(null);
-    try { const r = await pickIssue(i.number); setMsg(`Picked up #${i.number}: Run ${r.runId} is queued. Watch it on the Board; questions arrive in the Inbox.`); }
+    setBusy(i.id); setMsg(null);
+    try { const r = await pickIssue(i.id); setMsg(`Picked up ${i.key}: Run ${r.runId} is queued. Watch it on the Board; questions arrive in the Inbox.`); }
     catch (e) { setMsg((e as Error).message); }
     setBusy(null); refresh();
   };
   return (
     <div>
       <div className="toolbar">
-        <input className="filter" placeholder="Filter by number, title or label" value={q} onChange={(e) => setQ(e.target.value)} />
-        <button disabled={busy === -1} onClick={scout} data-testid="scout-debt" title="An agent reads the code base, finds one small piece of tech debt and drafts an issue for you to approve">
-          {busy === -1 ? "Starting…" : "Create tech debt issue"}</button>
+        <input className="filter" placeholder="Filter by key, title, status or label" value={q} onChange={(e) => setQ(e.target.value)} />
+        <button disabled={busy === "scout"} onClick={scout} data-testid="scout-debt" title="An agent reads the code base, finds one small piece of tech debt and drafts a ticket for you to approve">
+          {busy === "scout" ? "Starting…" : "Create tech debt issue"}</button>
       </div>
       {msg && <p className="notice" data-testid="issues-msg">{msg}</p>}
       <table>
-        <thead><tr><th>#</th><th>Issue</th><th>Labels</th><th>Factory</th><th></th></tr></thead>
+        <thead><tr><th>Key</th><th>Ticket</th>{withStatus && <th>Status</th>}<th>Labels</th><th>Factory</th><th></th></tr></thead>
         <tbody>
           {shown.map((i) => (
-            <tr key={i.number} className={i.held ? "held" : ""} data-testid="issue-row">
-              <td><a className="ticketlink" href={i.url} target="_blank" rel="noopener noreferrer">#{i.number}</a></td>
-              <td>{i.title}</td>
+            <tr key={i.id} className={i.held ? "held" : ""} data-testid="issue-row">
+              <td><a className="ticketlink" href={i.url} target="_blank" rel="noopener noreferrer">{i.key}</a></td>
+              <td>{i.title}{i.type && <span className="muted"> ({i.type})</span>}</td>
+              {withStatus && <td>{i.status}</td>}
               <td>{i.labels.map((l) => <span key={l.name} className="label" style={{ borderColor: `#${l.color}`, background: `#${l.color}33` }}>{l.name}</span>)}</td>
               <td>{i.run ? <StatusPill status={i.run.status} /> : i.held ? <span className="muted">on hold</span> : <span className="muted">not started</span>}</td>
-              <td>{!i.run && !i.held && <button disabled={busy === i.number} onClick={() => pick(i)} data-testid={`pick-${i.number}`}>
-                {busy === i.number ? "Picking up…" : i.runs.length ? "Pick up again" : "Pick up"}</button>}</td>
+              <td>{!i.run && !i.held && <button disabled={busy === i.id} onClick={() => pick(i)} data-testid={`pick-${i.number ?? i.id}`}>
+                {busy === i.id ? "Picking up…" : i.runs.length ? "Pick up again" : "Pick up"}</button>}</td>
             </tr>
           ))}
-          {shown.length === 0 && <tr><td colSpan={5} className="muted">No open issues match.</td></tr>}
+          {shown.length === 0 && <tr><td colSpan={withStatus ? 6 : 5} className="muted">No pickable tickets match.</td></tr>}
         </tbody>
       </table>
     </div>
@@ -756,7 +758,7 @@ function Board() {
   const retry = async (r: RunSummary) => {
     const k = r.ticket + r.runId;
     setRetrying((m) => ({ ...m, [k]: "Starting…" }));
-    try { await pickIssue(Number(r.ticket.slice(3))); setRetrying((m) => ({ ...m, [k]: "A new Run is queued." })); }
+    try { await pickIssue(r.ticket); setRetrying((m) => ({ ...m, [k]: "A new Run is queued." })); }
     catch (e) { setRetrying((m) => ({ ...m, [k]: `Could not retry: ${e instanceof Error ? e.message : e}` })); }
   };
   const toggle = (k: string) => setOpen((o) => { const n = new Set(o); if (!n.delete(k)) n.add(k); return n; });
@@ -899,6 +901,22 @@ function SettingsPage() {
       </label>
       <p className="muted">Off by default. When on, after you approve a plan the ticket pauses (it shows why) until the earlier ticket that touches the same files is
         finished, then carries on from the fresh main branch. This avoids most merge conflicts. Waiting tickets use no AI budget.</p>
+      <h3>The ticket{s.tracker === "jira" ? " in Jira" : s.tracker === "github" ? " on GitHub" : ""}</h3>
+      <label className="field check">
+        <input type="checkbox" checked={s.updateTicketComments} data-testid="update-ticket-comments"
+          onChange={async (e) => { try { await setTicketUpdates({ updateTicketComments: e.target.checked }); setMsg("Saved."); refresh(); } catch (er) { setMsg(`Could not save: ${er instanceof Error ? er.message : er}`); } }} />
+        <span>Update ticket comments</span>
+      </label>
+      <p className="muted">Off by default. When on, the factory posts one comment per Run on the ticket, with the pull request and a table of the
+        acceptance criteria and the tests that prove them, and keeps it up to date. When off, nothing is posted: the comment it would have posted is
+        kept with the Run's evidence, so you can show it to the team first.</p>
+      <label className="field check">
+        <input type="checkbox" checked={s.updateTicketStatus} data-testid="update-ticket-status"
+          onChange={async (e) => { try { await setTicketUpdates({ updateTicketStatus: e.target.checked }); setMsg("Saved."); refresh(); } catch (er) { setMsg(`Could not save: ${er instanceof Error ? er.message : er}`); } }} />
+        <span>Update ticket status</span>
+      </label>
+      <p className="muted">Off by default. When on, a ticket you pick up moves to its working status, and to its review status when the pull request
+        opens. Pull requests are never merged by this switch.</p>
       {msg && <small className="muted" data-testid="settings-msg">{msg}</small>}
     </div>
   );
