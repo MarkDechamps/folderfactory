@@ -92,13 +92,7 @@ class GitHub:
                 raise
 
     def upsert_marker_comment(self, number: int, run_id: str, body: str) -> int:
-        marker = MARKER.format(run=run_id)
-        for c in self._paged(f"issues/{number}/comments"):
-            if marker in c["body"]:
-                if c["body"] != body:
-                    self._call("PATCH", f"issues/comments/{c['id']}", {"body": body})
-                return c["id"]
-        return self._call("POST", f"issues/{number}/comments", {"body": body})["id"]
+        return self.upsert_comment(number, MARKER.format(run=run_id), body)
 
     # -- pull requests -------------------------------------------------------
 
@@ -123,13 +117,55 @@ class GitHub:
             raise
         return True
 
+    def pr_remarks(self, number: int) -> list[dict]:
+        """What people wrote on the pull request: conversation comments, inline review comments and review texts, oldest first.
+        Bots and the factory's own comments (they carry a ``<!-- factory:`` marker) are left out. Ids are prefixed by kind, so they never clash."""
+        def remark(kind: str, c: dict, **extra) -> dict | None:
+            body, user = (c.get("body") or "").strip(), c.get("user") or {}
+            if not body or "<!-- factory:" in body or user.get("type") == "Bot":
+                return None
+            return {"id": f"{kind}{c['id']}", "author": user.get("login", "?"), "url": c.get("html_url", ""), "body": body,
+                    "at": c.get("submitted_at") or c.get("created_at") or "", **extra}
+
+        found = [remark("c", c) for c in self._paged(f"issues/{number}/comments")]
+        found += [remark("l", c, path=c.get("path"), line=c.get("line") or c.get("original_line")) for c in self._paged(f"pulls/{number}/comments")]
+        found += [remark("r", r) for r in self._paged(f"pulls/{number}/reviews") if r.get("state") != "PENDING"]
+        return sorted((r for r in found if r), key=lambda r: r["at"])
+
+    def upsert_comment(self, number: int, marker: str, body: str) -> int:
+        """One comment per ``marker`` (an HTML comment in its body): updated when it exists, so a repeated step never posts twice."""
+        for c in self._paged(f"issues/{number}/comments"):
+            if marker in c["body"]:
+                if c["body"] != body:
+                    self._call("PATCH", f"issues/comments/{c['id']}", {"body": body})
+                return c["id"]
+        return self._call("POST", f"issues/{number}/comments", {"body": body})["id"]
+
     def checks(self, pr_number: int) -> dict:
+        """The checks on the pull request's head commit. On a failure, ``details`` says what each failed check reported (its summary and
+        annotations: a test reporter lists the failed tests and their messages there), so the agent knows what to fix and which tests to run."""
         pr = self.get_pr(pr_number)
         runs = self._call("GET", f"commits/{pr['head']['sha']}/check-runs")["check_runs"]
-        failed = [r["name"] for r in runs if r["status"] == "completed" and r["conclusion"] not in ("success", "neutral", "skipped")]
+        bad = [r for r in runs if r["status"] == "completed" and r["conclusion"] not in ("success", "neutral", "skipped")]
         pending = [r["name"] for r in runs if r["status"] != "completed"]
-        state = "failure" if failed else "pending" if pending else "success"
-        return {"state": state, "total": len(runs), "failed": failed, "pending": pending}
+        state = "failure" if bad else "pending" if pending else "success"
+        return {"state": state, "total": len(runs), "failed": [r["name"] for r in bad], "pending": pending,
+                "details": "\n\n".join(self._failure_details(r) for r in bad)}
+
+    def _failure_details(self, run: dict, max_notes: int = 20, room: int = 3000) -> str:
+        out = run.get("output") or {}
+        lines = [f"Check {run['name']!r}: {run.get('conclusion')}" + (f" ({out['title']})" if out.get("title") else "")]
+        if out.get("summary"):
+            lines.append(out["summary"].strip()[:room])
+        if out.get("annotations_count") and run.get("id") is not None:
+            try:
+                notes = self._call("GET", f"check-runs/{run['id']}/annotations?per_page={max_notes}") or []
+            except GitHubError:
+                notes = []
+            for a in notes[:max_notes]:
+                where = f"{a.get('path', '')}:{a.get('start_line', '')}".strip(":")
+                lines.append(f"- {where} {a.get('title') or ''}: {(a.get('message') or '').strip()[:600]}".replace("  ", " "))
+        return "\n".join(lines)
 
     def preflight(self, issue: int) -> dict:
         """Cheap permission probe before publishing: can we read the ticket and comment on it?"""

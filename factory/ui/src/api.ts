@@ -26,6 +26,7 @@ export type RunSummary = {
   ticket: string;
   ticketTitle?: string | null;
   ticketUrl?: string | null;
+  ticketKey?: string | null; // the ticket a tech-debt Run created (e.g. a Jira key): shown instead of the Run's own id
   runId: string;
   status: string;
   completed: string[];
@@ -37,6 +38,7 @@ export type RunSummary = {
     current: { node: string; attempt: number; implementation: string | null; startedAt: string | null; failedAttempts: number; lastActivityAt?: string } | null;
     at?: string | null;
     fixing?: boolean;
+    doing?: string | null;
     stepSince?: string | null;
     planApprovedAt?: string | null;
     costUsd: number;
@@ -69,6 +71,7 @@ export type Issue = {
   number?: number;       // GitHub only
   status?: string;       // Jira only
   type?: string;         // Jira only
+  group?: string;        // an extra backlog from project.json (Jira only): shown as its own list
   title: string;
   url: string;
   createdAt: string | null;
@@ -81,14 +84,15 @@ export type Issue = {
 export const getIssues = () => fetch("/api/issues").then((r) => json<Issue[]>(r));
 export const pickIssue = (id: string | number) =>
   fetch(`/api/issues/${encodeURIComponent(String(id))}/pick`, { method: "POST" }).then((r) => json<{ ticket: string; runId: string }>(r));
-export const scoutTechDebt = () =>
-  fetch("/api/tech-debt", { method: "POST" }).then((r) => json<{ ticket: string; runId: string }>(r));
+export const scoutTechDebt = (idea?: string) =>
+  fetch("/api/tech-debt", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(idea ? { idea } : {}) })
+    .then((r) => json<{ ticket: string; runId: string }>(r));
 
 export type GlossaryEntry = { slug: string; term: string; definition: string; avoid: string[]; context: string };
 export const getGlossary = () => fetch("/api/glossary").then((r) => json<GlossaryEntry[]>(r));
 
 export type Settings = { maxWorkers: number; limit: number; working: number; queued: number; autoMerge: boolean; waitOnOverlap: boolean;
-  updateTicketComments: boolean; updateTicketStatus: boolean; tracker: "github" | "jira" | null };
+  updateTicketComments: boolean; updateTicketStatus: boolean; runFullTestSuite: boolean; runModuleTests: boolean; tracker: "github" | "jira" | null };
 export const getSettings = () => fetch("/api/settings").then((r) => json<Settings>(r));
 export const setMaxWorkers = (maxWorkers: number) =>
   fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ maxWorkers }) }).then((r) => json<Settings>(r));
@@ -101,9 +105,14 @@ export const askAbout = (item: InboxItem, question: string) =>
   fetch(`/api/inbox/${item.ticket}/${item.runId}/${item.gateId}/ask`, {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question }),
   }).then((r) => json<{ answer: string; task: string | null }>(r));
+export const explain = (item: InboxItem) =>
+  fetch(`/api/inbox/${item.ticket}/${item.runId}/${item.gateId}/explain`, { method: "POST" })
+    .then((r) => json<{ answer: string; task: string | null }>(r));
 export const setAutoMerge = (autoMerge: boolean) =>
   fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ autoMerge }) }).then((r) => json<Settings>(r));
 export const setTicketUpdates = (change: { updateTicketComments?: boolean; updateTicketStatus?: boolean }) =>
+  fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change) }).then((r) => json<Settings>(r));
+export const setTestScope = (change: { runFullTestSuite?: boolean; runModuleTests?: boolean }) =>
   fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change) }).then((r) => json<Settings>(r));
 export const setWaitOnOverlap = (waitOnOverlap: boolean) =>
   fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ waitOnOverlap }) }).then((r) => json<Settings>(r));

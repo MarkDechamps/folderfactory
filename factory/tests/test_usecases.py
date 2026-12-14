@@ -150,6 +150,25 @@ def test_asking_needs_a_question_and_an_ai(tmp_path):
     assert ask.execute("gh-1", "r1", gate_id, "why?") == {"answer": "Pick A.", "task": "write it down"}
 
 
+
+def test_wait_what_explains_an_item_once_and_reads_it_back_after(tmp_path):
+    from factory.agent import NeedsInput
+    from factory.fakes import FakeAgent
+    from factory.server import Worker
+    make_run(tmp_path)
+    agent = FakeAgent({"grill": [NeedsInput(["Which?"], session_id="s")]})
+    Worker(tmp_path / "runs", lambda: agent).tick()
+    gates = tmp_path / "runs" / "gh-1" / "r1" / "gates"
+    gate_id = next(gates.glob("*.json")).stem
+    prompts = []
+    agent.ask = lambda run_id, prompt: prompts.append(prompt) or "**What is happening:** it waits for you."
+    ask = AskAboutInboxItem(tmp_path / "runs", lambda: agent)
+    assert ask.explain("gh-1", "r1", gate_id)["answer"] == "**What is happening:** it waits for you."
+    assert ask.explain("gh-1", "r1", gate_id)["answer"] == "**What is happening:** it waits for you."
+    assert len(prompts) == 1 and "plain words" in prompts[0]
+    assert [p.name for p in gates.glob("*.json")] == [f"{gate_id}.json"]  # the inbox lists *.json: the answer must not become an item
+
+
 # ---- the run overview: pure functions of the record and the agent log -----------------------------------------------------------------
 
 def test_last_activity_describes_the_newest_tool_call_or_sentence(tmp_path):
@@ -173,7 +192,6 @@ def test_a_step_is_described_by_its_kind_prompt_or_name():
     from factory.usecases.overview import describe_step
     assert describe_step({"kind": "gate", "settings": {"question": "Ship?"}}) == "Ship?"
     assert describe_step({"kind": "gate"}) == "Waits for a human decision."
-    assert "up to 3 times" in describe_step({"kind": "loop", "maxAttempts": 3})
     assert describe_step({"implementations": [{"prompt": "Write the test. Then stop."}]}) == "Write the test."
     assert describe_step({"implementations": [{"prompt": "x" * 200}]}).endswith("...")
     assert describe_step({"implementations": [{"name": "run-tests"}]}) == "Runs run-tests." and describe_step({}) == ""
@@ -213,6 +231,20 @@ def test_a_step_that_runs_again_is_marked_as_fixing(tmp_path):
     assert progress(rec)["fixing"] is True
 
 
+def test_progress_leaves_out_retry_loops_and_escalations_that_were_not_reached(tmp_path):
+    from factory.usecases.overview import progress
+    from helpers import agent_impl, flow, node
+    f = flow([node("setup"), node("build", impls=[agent_impl()]), node("check"), node("loop", kind="loop", maxAttempts=3), node("escalate", kind="gate")],
+             [{"from": "setup", "to": "build"}, {"from": "build", "to": "check"}, {"from": "check", "to": "loop", "when": {"op": "eq", "output": "ok", "value": False}},
+              {"from": "loop", "to": "build", "when": {"route": "retry"}}, {"from": "loop", "to": "escalate", "when": {"route": "exhausted"}}])
+    rec = RunRecord.create(tmp_path / "runs", ticket="gh-1", run_id="r1", flow=f, fs=Fs(fsync=False))
+    p = progress(rec)
+    assert [s["id"] for s in p["steps"]] == ["setup", "build", "check"] and p["stepsTotal"] == 3
+    att = rec.start_attempt("escalate", implementation="gate")
+    rec.finish_attempt(att, "succeeded", outputs={"decision": "retry"})
+    assert [s["id"] for s in progress(rec)["steps"]] == ["setup", "build", "check", "escalate"]  # reached: shown
+
+
 def test_progress_tells_since_when_the_step_waits_and_when_the_plan_was_approved(tmp_path):
     from factory.usecases.overview import progress
     rec = make_run(tmp_path)
@@ -224,3 +256,58 @@ def test_progress_tells_since_when_the_step_waits_and_when_the_plan_was_approved
     (gates / "merge-approval-1.json").write_text(json.dumps({"id": "merge-approval-1", "node": "merge-approval", "status": "open", "createdAt": "2026-01-01T11:00:00Z"}), "utf-8")
     p = progress(rec)
     assert p["planApprovedAt"] == "2026-01-01T10:05:00Z" and p["stepSince"] == "2026-01-01T11:00:00Z"
+
+
+def test_a_tech_debt_run_links_to_the_ticket_it_created(tmp_path):
+    from factory.usecases.overview import summary
+    from helpers import flow, node
+    f = flow([node("scout", kind="agent", outputs={"title": {"type": "string"}}),
+              node("create-issue", impls=[{"kind": "builtin", "name": "create-issue"}])], [{"from": "scout", "to": "create-issue"}])
+    rec = RunRecord.create(tmp_path / "runs", ticket="debt-1", run_id="r1", flow=f, fs=Fs(fsync=False),
+                           inputs={"ticket": {"id": "debt-1", "title": "Tech debt scan"}})
+    assert summary(rec)["ticketKey"] is None and summary(rec)["ticketTitle"] == "Tech debt scan"
+    a = rec.start_attempt("scout", implementation="agent")
+    rec.finish_attempt(a, "succeeded", outputs={"title": "Extract the helper"})
+    a = rec.start_attempt("create-issue", implementation="builtin")
+    rec.finish_attempt(a, "succeeded", outputs={"issueKey": "PROJ-9", "issueNumber": 0, "issueUrl": "https://x.atlassian.net/browse/PROJ-9"})
+    s = summary(rec)
+    assert (s["ticketKey"], s["ticketUrl"], s["ticketTitle"]) == ("PROJ-9", "https://x.atlassian.net/browse/PROJ-9", "Extract the helper")
+
+
+# ---- what the board says a ticket is doing ---------------------------------------------------------------------------------------------
+
+def test_the_board_says_in_plain_words_why_work_was_sent_back():
+    from factory.usecases.doing import sent_back
+    follow, verify = {"id": "follow-up", "implementations": [{"type": "builtin", "name": "follow-up"}]}, \
+        {"id": "verify", "implementations": [{"type": "builtin", "name": "run-tests"}]}
+    assert sent_back(follow, {"state": "needs-fix", "reviewRemarks": [{"id": "c1"}]}, "main") == "Fixing the PR review remarks"
+    assert sent_back(follow, {"state": "needs-fix", "failed": ["Test results"]}, "main") == "Fixing the build: a test failed on the pull request"
+    assert sent_back(follow, {"state": "needs-fix", "failed": ["lint"]}, "main") == "Fixing the build: lint failed on the pull request"
+    assert sent_back(follow, {"state": "needs-fix", "failed": [], "reason": "The branch has merge conflicts with `main`."}, "master") == "Fixing a merge conflict with master"
+    assert sent_back({"id": "merge-approval", "kind": "gate"}, {"decision": "changes", "reason": "Rename it."}, "main") == "Making the changes you asked for"
+    assert sent_back(verify, {"verdict": "fail", "reason": "AC-1: fail"}, "main") == "Fixing failing tests"
+    assert sent_back(verify, {"verdict": "fail", "reason": "2 tests that passed before this change now fail"}, "main") == "Fixing tests that this change broke"
+    assert sent_back({"id": "review"}, {"verdict": "fail"}, "main") == "Fixing the remarks of the code review"
+    assert sent_back(verify, {"verdict": "pass"}, "main") is None and sent_back(follow, {"state": "ready"}, "main") is None
+
+
+def test_a_ticket_in_progress_says_what_it_is_doing_not_which_node_runs(tmp_path):
+    from factory.usecases.overview import progress
+    from helpers import agent_impl, flow, node
+    f = flow([node("test-first", impls=[agent_impl()]), node("implement", impls=[agent_impl()]),
+              node("follow-up", impls=[{"type": "builtin", "name": "follow-up"}]), node("repair-loop", kind="loop", maxAttempts=3),
+              node("merge-approval", kind="gate", settings={"question": "Merge this PR?"})],
+             [{"from": "test-first", "to": "implement"}, {"from": "implement", "to": "follow-up"},
+              {"from": "follow-up", "to": "repair-loop", "when": {"output": "state", "op": "eq", "value": "needs-fix"}},
+              {"from": "repair-loop", "to": "implement", "when": {"route": "retry"}},
+              {"from": "follow-up", "to": "merge-approval", "when": {"output": "state", "op": "eq", "value": "ready"}}])
+    rec = RunRecord.create(tmp_path / "runs", ticket="gh-1", run_id="r1", flow=f, fs=Fs(fsync=False))
+    assert progress(rec)["doing"] == "Adding tests"
+    for nid, out in (("test-first", {}), ("implement", {})):
+        rec.finish_attempt(rec.start_attempt(nid, implementation="agent"), "succeeded", outputs=out)
+    assert progress(rec)["doing"] == "Waiting for the build on the pull request"
+    rec.finish_attempt(rec.start_attempt("follow-up", implementation="builtin"), "succeeded",
+                       outputs={"state": "needs-fix", "failed": [], "reason": "The branch has merge conflicts with `main`."})
+    rec.finish_attempt(rec.start_attempt("repair-loop", implementation="builtin"), "succeeded", outputs={"route": "retry"})
+    rec.start_attempt("implement", implementation="agent")
+    assert progress(rec)["doing"] == "Fixing a merge conflict with main"

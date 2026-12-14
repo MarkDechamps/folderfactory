@@ -105,9 +105,18 @@ def test_with_both_switches_off_the_factory_changes_nothing_on_jira(tmp_path):
     assert t.report_pr(ticket, ev, "https://github.com/o/r/pull/7").startswith("not posted")
     assert not [c for c in jira.calls if c[0] in ("POST", "PUT")]
     doc = json.loads((ev / "jira-comment.json").read_text())  # what it would have posted, for a person to see
-    assert "all criteria proven" in json.dumps(doc) and "factory-run: run-1" in adf_to_text(doc)
-    with pytest.raises(TrackerError, match="Update ticket comments"):
-        t.create("A debt", "body", [])
+    assert "proven by tests that pass" in json.dumps(doc) and "factory-run: run-1" in adf_to_text(doc)
+
+
+def test_an_approved_tech_debt_ticket_is_created_as_the_configured_type_under_its_parent(tmp_path):
+    jira = FakeJira([])
+    posted = []
+    plain = jira.call
+    jira.call = lambda method, path, body=None, **kw: posted.append(body) or {"key": "PROJ-900"} if (method, path) == ("POST", "issue") else plain(method, path, body, **kw)
+    t = JiraTracker(jira, {"project": "PROJ", "createType": "Task", "createParent": "PROJ-262"}, settings(tmp_path))  # both switches off
+    assert t.create("A debt", "Why.\n\nHow.", ["tech debt"]) == {"key": "PROJ-900", "url": "https://example.atlassian.net/browse/PROJ-900"}
+    [f] = [b["fields"] for b in posted]
+    assert f["issuetype"] == {"name": "Task"} and f["parent"] == {"key": "PROJ-262"} and f["labels"] == ["tech-debt"]
 
 
 def test_comments_switch_posts_one_comment_per_run_and_links_the_pr_without_moving_status(tmp_path):
@@ -141,7 +150,17 @@ def test_a_status_the_workflow_does_not_offer_is_explained(tmp_path):
 def test_the_evidence_comment_keeps_agent_text_inert():
     doc = evidence_adf("run-1", "PROJ-1", {"summary": {"ok": False, "pass": 0, "fail": 1, "unproven": 0, "untested": 0},
                                            "rows": [{"criterion": "AC-1 [x](http://evil)", "verdict": "fail", "tests": []}]}, None)
-    assert '"marks"' not in json.dumps(doc) and '"mention"' not in json.dumps(doc)  # without a PR URL, nothing is a link or a mention
+    assert '"link"' not in json.dumps(doc) and '"mention"' not in json.dumps(doc)  # without a PR URL, nothing is a link or a mention
+
+
+def test_the_evidence_comment_starts_in_plain_words_and_keeps_test_names_for_the_engineer():
+    matrix = {"summary": {"ok": True, "pass": 1, "fail": 0, "unproven": 0, "untested": 0},
+              "rows": [{"criterion": "AC-1 a zero is refused", "verdict": "pass", "tests": [{"name": "be.x.RoundsTest.rejectsZero", "status": "passed"}]}]}
+    text = adf_to_text(evidence_adf("run-1", "PROJ-1", matrix, "https://gh/pr/1")).replace("**", "")
+    people, engineer = text.split("For the engineer")
+    assert "What is happening: The work on this ticket is done. Its acceptance criterion is proven" in people and "AC-1 a zero is refused: proven (1 test passes)" in people
+    assert "What you can do:" in people and "RoundsTest" not in people and "run-1" not in people
+    assert "be.x.RoundsTest.rejectsZero" in engineer and "factory-run: run-1" in engineer
 
 
 def test_github_tracker_follows_the_comments_switch(tmp_path):
@@ -197,3 +216,18 @@ def test_the_two_ticket_switches_are_settings_that_are_remembered(tmp_path):
     assert json.loads(path.read_text())["updateTicketComments"] is True and TicketPolicy(path).comments and not TicketPolicy(path).status
     again = TestClient(create_app(root, Worker(root, lambda: FakeAgent(), settings_path=path)))
     assert again.get("/api/settings").json()["updateTicketComments"] is True
+
+
+def test_the_drafted_markdown_becomes_jira_headings_lists_and_paragraphs():
+    from factory.tracker import markdown_adf
+    doc = markdown_adf("## Context\nWhy it\nmatters.\n\n## Acceptance criteria\n- [ ] AC-1 one\n- [ ] AC-2 two\n")
+    assert [n["type"] for n in doc["content"]] == ["heading", "paragraph", "heading", "bulletList"]
+    assert adf_to_text(doc).count("AC-") == 2 and "Why it matters." in adf_to_text(doc)
+
+
+def test_an_extra_backlog_is_listed_as_its_own_group_without_repeating_a_ticket(tmp_path):
+    jira = FakeJira([issue("PROJ-123")])
+    debt = [issue("PROJ-123"), issue("PROJ-900")]
+    jira.search = lambda jql, fields, limit=200: debt if "parent" in jql else [issue("PROJ-123")]
+    t = JiraTracker(jira, {"project": "PROJ", "backlogs": [{"title": "Tech debt backlog (PROJ-262)", "parent": "PROJ-262"}]}, settings(tmp_path))
+    assert [(i["key"], i.get("group")) for i in t.list_open()] == [("PROJ-123", None), ("PROJ-900", "Tech debt backlog (PROJ-262)")]

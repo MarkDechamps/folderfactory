@@ -96,3 +96,11 @@ def test_waiting_is_off_unless_the_settings_file_next_to_the_runs_says_so(tmp_pa
     assert overlap.wait_enabled(rec) is True
     (tmp_path / "settings.json").write_text("{broken")
     assert overlap.wait_enabled(rec) is False
+
+
+def test_a_step_that_writes_for_people_gets_the_plain_words_rules():
+    from factory.container_agent import ContainerAgent
+    from factory.plainwords import RULES
+    a = ContainerAgent(image="x")
+    assert RULES in a._fresh_prompt({}, {"prompt": "Write the ticket.", "writesForPeople": True}, {})
+    assert RULES not in a._fresh_prompt({}, {"prompt": "Write the code."}, {})

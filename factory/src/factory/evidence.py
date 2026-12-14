@@ -79,15 +79,52 @@ def _md(text: object, limit: int = 160) -> str:
     return re.sub(r"([\[\]()!*_~#])", r"\\\1", s)
 
 
+SHOWN = 12  # criteria listed in the part people read; the rest are in the engineer's table
+
+
+def _proof_words(row: dict) -> str:
+    n = sum(1 for t in row["tests"] if t["status"] == "passed")
+    return {"pass": f"proven ({n} {'test passes' if n == 1 else 'tests pass'})", "fail": "not proven: a test fails",
+            "unproven": "not proven: its tests did not run", "untested": "not proven: no test checks it yet"}[row["verdict"]]
+
+
+def plain_evidence(matrix: dict, pr_url: str | None = None) -> dict:
+    """The part of the evidence comment that people read, the same on GitHub and on Jira (see ``plainwords``): what is happening,
+    how it is proven, what you can do. Criteria are named as the plan wrote them (AC-1 ...); test names stay in the engineer's part."""
+    rows, s = matrix["rows"], matrix["summary"]
+    n = len(rows)
+    if s["ok"]:
+        happening = "The work on this ticket is done. " + (f"All {n} acceptance criteria are" if n != 1 else "Its acceptance criterion is") + \
+            " proven by tests that pass." + (" The change is in a pull request." if pr_url else "")
+        can = "Nothing is needed from you here. The pull request waits for review and merge."
+    else:
+        happening = f"{n - s['pass']} of {n} acceptance criteria are not proven yet. The factory keeps working on it."
+        can = "Nothing yet. If the factory gets stuck, it asks for help in its Inbox."
+    proven = [(r["criterion"], _proof_words(r)) for r in rows[:SHOWN]]
+    more = f"and {n - SHOWN} more criteria, listed for the engineer below" if n > SHOWN else ""
+    return {"happening": happening, "proven": proven, "more": more, "can": can}
+
+
+def render_pr_body(run_id: str, title: str, reference: str, matrix: dict) -> str:
+    """The pull request's description, in plain words (see ``plainwords``): what the ticket asks, how it is proven, what a reviewer can do."""
+    p = plain_evidence(matrix)
+    return "\n".join([
+        f"**What the ticket asks:** {_md(title, 200)}. {reference}", "",
+        "**How it is proven:**", *[f"- **{_md(c, 200)}**: {w}" for c, w in p["proven"]], *([f"- {p['more']}"] if p["more"] else []), "",
+        "**What you can do:** review the change. When something must change, write a remark on this pull request: the factory picks it up "
+        "within a minute, makes the change and answers here.", "",
+        "#### For the engineer", f"factory-run: {run_id}. The tests behind each criterion are listed in the evidence comment on the ticket.", ""])
+
+
 def render_comment(run_id: str, ticket: str, matrix: dict, pr_urls: list[str] | None = None,
                    limit: int = COMMENT_LIMIT) -> str:
-    s = matrix["summary"]
-    head = [f"<!-- factory:evidence run={run_id} -->", f"### Evidence for {ticket} (run `{run_id}`)", ""]
-    head.append(f"**{'All criteria proven' if s['ok'] else 'Not yet proven'}**: {s['pass']} pass, {s['fail']} fail, "
-                f"{s['unproven']} unproven, {s['untested']} without a test.")
-    for u in pr_urls or []:
-        head.append(f"- PR: {u}")
-    head += ["", "| Criterion | Result | Tests |", "|---|---|---|"]
+    p = plain_evidence(matrix, (pr_urls or [None])[0])
+    head = [f"<!-- factory:evidence run={run_id} -->", f"### The factory's work on {ticket}", "",
+            f"**What is happening:** {p['happening']}" + "".join(f" Pull request: {u}" for u in pr_urls or []), "",
+            "**How it is proven:**", *[f"- **{_md(c, 200)}**: {w}" for c, w in p["proven"]], *([f"- {p['more']}"] if p["more"] else []), "",
+            f"**What you can do:** {p['can']}", "",
+            "#### For the engineer", f"Run `{run_id}`. The tests behind each criterion:", "",
+            "| Criterion | Result | Tests |", "|---|---|---|"]
     budget = int(limit * 0.9)
     lines, size = [], len("\n".join(head))
     shown = 0

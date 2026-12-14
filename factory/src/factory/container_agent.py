@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .agent import AgentError, AgentResult, Blocked, NeedsInput, UsageLimited
+from . import plainwords
+from .testscope import agent_note
 from .workspace import sanitize_git
 from .sandbox import Mount, Profile, docker_run_args
 from .stream import TurnResult, parse_stream
@@ -100,8 +102,9 @@ class ContainerAgent:
     def __init__(self, *, image: str, profile: Profile | None = None, claude_bin: str = "claude",
                  extra_mounts: list[Mount] | None = None, extra_env: dict[str, str] | None = None,
                  skills_dir: Path | None = None, docker: str = "docker", timeout: float = 1800.0,
-                 config_mount: str | None = None, lessons_path: Path | None = None):
+                 config_mount: str | None = None, lessons_path: Path | None = None, test_scope: Any = None):
         self.lessons_path = lessons_path
+        self.test_scope = test_scope  # None: the agent is told nothing about which tests to run
         self.image = image
         self.profile = profile or Profile(name="agent", uid=os.getuid())
         self.claude_bin = claude_bin
@@ -148,6 +151,8 @@ class ContainerAgent:
 
     def _fresh_prompt(self, node: dict, impl: dict, inputs: dict, notes: str = "") -> str:
         parts = [impl["prompt"]]
+        if impl.get("writesForPeople"):
+            parts.append(plainwords.FOR_AGENTS)
         if notes:
             parts.append("Project notes:\n" + notes)
         from .retro import lessons_for_prompt
@@ -173,6 +178,8 @@ class ContainerAgent:
         cfg = run_dir / "claude-home"
         cfg.mkdir(exist_ok=True)
 
+        project = run.get("inputs", {}).get("project") or {}
+        tests = agent_note(project["testCommand"], self.test_scope) if self.test_scope and project.get("testCommand") else ""
         prev = self._previous(run_dir, attempt)
         session = prev.get("_session") if prev else None
         res = None
@@ -182,11 +189,13 @@ class ContainerAgent:
                 # A resumed session remembers the old instructions, so say what is different now and restate the current rules.
                 prompt += ("\n\n" + inputs["reason"] + "\n\nYour instructions may have changed since your earlier session. "
                            "These are the current ones, and they replace what you were told before:\n" + impl["prompt"])
+            if tests:
+                prompt += "\n\n" + tests
             res = self._once(node, impl, run, work, cfg, attempt, prompt=prompt, resume=session)
             if res.status == "error" and "No conversation found" in (res.error or ""):
                 res = None  # session is gone: fall back to a fresh session below
         if res is None:
-            notes = (run.get("inputs", {}).get("project") or {}).get("notes", "")
+            notes = "\n\n".join(n for n in (project.get("notes", ""), tests) if n)
             prompt = self._fresh_prompt(node, impl, inputs, notes)
             if session:
                 prompt += "\n\nNote: an earlier session on this task was lost; check the working tree for existing progress."

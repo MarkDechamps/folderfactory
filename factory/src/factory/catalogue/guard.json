@@ -8,6 +8,10 @@
     },
     "redSha": {
       "type": "string"
+    },
+    "reviewRemarks": {
+      "type": "array",
+      "x-optional": true
     }
   },
   "outputs": {

@@ -9,6 +9,22 @@
     "workspace": {
       "type": "object",
       "x-optional": true
+    },
+    "seenRemarks": {
+      "type": "array",
+      "x-optional": true
+    },
+    "reviewRemarks": {
+      "type": "array",
+      "x-optional": true
+    },
+    "summary": {
+      "type": "string",
+      "x-optional": true
+    },
+    "headSha": {
+      "type": "string",
+      "x-optional": true
     }
   },
   "outputs": {
@@ -24,6 +40,12 @@
     },
     "reason": {
       "type": "string"
+    },
+    "reviewRemarks": {
+      "type": "array"
+    },
+    "seenRemarks": {
+      "type": "array"
     }
   },
   "implementations": [

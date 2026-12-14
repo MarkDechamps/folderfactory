@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any, Callable
 
+from .. import plainwords
 from ..engine import answer_gate, answer_input, replay
 from ..runrecord import RunRecord, list_runs
 from ..workspace import diff_summary
@@ -148,6 +149,21 @@ class AskAboutInboxItem:
             raise Upstream(str(e)) from None
         answer_text, _, task = text.rpartition("\nTASK:")
         return {"answer": (answer_text or text).strip(), "task": task.strip() or None} if answer_text else {"answer": text, "task": None}
+
+    WAIT_WHAT = ("Wait, what? I do not understand this. Explain it to me in plain words, for someone who is not a programmer:\n"
+                 "1. **What is happening:** one or two sentences on where the run is and what it needs from me.\n"
+                 "2. **Why:** the reason, in everyday words.\n"
+                 "3. **What I can do:** what each choice means here, and which one you would pick and why.\n" + plainwords.RULES)
+
+    def explain(self, ticket: str, run_id: str, gate_id: str) -> dict:
+        """The "wait, what?" answer: the item in plain words. Asked once per item, then read back from beside the gate file."""
+        rec = find_run(self.root, ticket, run_id)
+        cache = _gate_file(rec, gate_id).with_suffix(".explanation.md")
+        if cache.exists():
+            return {"answer": cache.read_text("utf-8"), "task": None}
+        result = self.execute(ticket, run_id, gate_id, self.WAIT_WHAT)
+        cache.write_text(result["answer"], "utf-8")
+        return {"answer": result["answer"], "task": None}
 
     def _prompt(self, rec: RunRecord, gate: dict, question: str) -> str:
         inputs = rec.run.get("inputs", {})

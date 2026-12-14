@@ -281,3 +281,42 @@ def test_guard_still_catches_weakened_tests_after_a_base_merge(env):
     commit_all(repo, "weaken")
     out = call("test-guard", {"workspace": ws, "redSha": red})
     assert out["verdict"] == "fail" and "test_calc.py" in out["reason"]
+
+
+OLD_TEST = "from calc import add\n\n\ndef test_old_behaviour():\n    assert add(0, 0) == 0\n"
+
+
+def _base_with_an_old_test(call, rec, remote):
+    """origin/main already has test_calc.py with an older test; the test-first step appends the acceptance tests to that same file."""
+    seed = remote.parent / "seed-old"
+    subprocess.run(["git", "clone", "-q", str(remote), str(seed)], check=True)
+    (seed / "test_calc.py").write_text(OLD_TEST)
+    for cmd in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "old test"], ["push", "-q", "origin", "HEAD"]):
+        subprocess.run(["git", *cmd], cwd=seed, check=True)
+    ws = setup(call, rec)
+    repo = Path(ws["repo"])
+    (repo / "test_calc.py").write_text(OLD_TEST + TEST_GREEN_AFTER.replace("from calc import add\n", ""))
+    commit_all(repo, "tests")
+    red = call("red-check", {"workspace": ws, "acceptanceCriteria": ["AC-1", "AC-2"]})["redSha"]
+    (repo / "calc.py").write_text(IMPLEMENTATION)
+    commit_all(repo, "implement")
+    return ws, repo, red
+
+
+def test_guard_lets_the_agent_adjust_an_older_test_in_the_same_file(env):
+    call, rec, remote, *_ = env
+    ws, repo, red = _base_with_an_old_test(call, rec, remote)
+    text = (repo / "test_calc.py").read_text()
+    (repo / "test_calc.py").write_text(text.replace("assert add(0, 0) == 0", "assert add(1, 0) == 1  # the new rule changed this"))
+    commit_all(repo, "adjust the old test")
+    assert call("test-guard", {"workspace": ws, "redSha": red}) == {"verdict": "pass", "reason": ""}
+
+
+def test_guard_catches_a_skip_inserted_right_above_a_new_test(env):
+    call, rec, remote, *_ = env
+    ws, repo, red = _base_with_an_old_test(call, rec, remote)
+    text = (repo / "test_calc.py").read_text()
+    (repo / "test_calc.py").write_text(text.replace("def test_adds_two_numbers", "@__import__('pytest').mark.skip\ndef test_adds_two_numbers"))
+    commit_all(repo, "skip it")
+    out = call("test-guard", {"workspace": ws, "redSha": red})
+    assert out["verdict"] == "fail" and "test_calc.py (line" in out["reason"] and "Older tests" in out["reason"]

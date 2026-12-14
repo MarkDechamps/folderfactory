@@ -187,3 +187,10 @@ def test_doctor_command_exits_zero_only_when_every_check_is_ok(tmp_path, fake, m
     _docker(monkeypatch)
     assert main(["doctor", "--project", str(write_project(tmp_path, fake))]) == 0
     assert "FAIL" not in capsys.readouterr().out
+
+
+def test_a_described_tech_debt_run_carries_the_persons_words(tmp_path, fake, monkeypatch):
+    monkeypatch.setenv("FACTORY_GITHUB_TOKEN", "tok")
+    proj = load_project(write_project(tmp_path, fake))
+    ticket = RunRecord.load(enqueue_tech_debt(proj, "The date checks are copied in three places.\nSee contracts.")).run["inputs"]["ticket"]
+    assert ticket["idea"].startswith("The date checks") and ticket["title"] == "Tech debt: The date checks are copied in three places."

@@ -128,7 +128,7 @@ def test_ticket_to_merged_pr_with_a_fix_loop(world):
     # tracker: claimed ticket, one PR, one evidence comment showing everything proven, PR merged
     assert fake.prs[1]["merged"] is True
     comments = fake.issues[12]["comments"]
-    assert len(comments) == 1 and "All criteria proven" in comments[0]["body"] and "https://example/pr/1" in comments[0]["body"]
+    assert len(comments) == 1 and "All 2 acceptance criteria are proven" in comments[0]["body"] and "https://example/pr/1" in comments[0]["body"]
     assert git(remote, "branch", "--list", "factory/gh-12-add-numbers")
     # artifacts exist: red proof and the retro queue
     assert json.loads((rec.dir / "artifacts" / "red.json").read_text())["problems"] == []

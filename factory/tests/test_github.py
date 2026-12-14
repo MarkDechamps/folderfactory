@@ -84,6 +84,22 @@ def test_checks_summary(gh):
     assert client.checks(pr["number"])["state"] == "success"
 
 
+def test_a_failed_check_says_which_tests_failed_and_why(gh):
+    client, fake = gh
+    pr = client.open_pr(head="b", base="main", title="T", body="B")
+    fake.checks[pr["head"]["sha"]] = [
+        {"name": "Scan, build, test", "status": "completed", "conclusion": "failure", "id": 1, "output": {"annotations_count": 0}},
+        {"name": "Test results", "status": "completed", "conclusion": "failure", "id": 2,
+         "output": {"title": "1 failed, 40 passed", "summary": "| Result | Test |", "annotations_count": 1}},
+    ]
+    fake.annotations[2] = [{"path": "src/test/java/be/x/OrderTest.java", "start_line": 31, "title": "OrderTest.rejectsZero",
+                            "message": "expected: <400> but was: <500>"}]
+    s = client.checks(pr["number"])
+    assert s["failed"] == ["Scan, build, test", "Test results"]
+    assert "Check 'Test results': failure (1 failed, 40 passed)" in s["details"] and "| Result | Test |" in s["details"]
+    assert "- src/test/java/be/x/OrderTest.java:31 OrderTest.rejectsZero: expected: <400> but was: <500>" in s["details"]
+
+
 def test_transient_server_errors_are_retried(gh):
     client, fake = gh
     fake.add_issue(1)

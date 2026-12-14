@@ -168,8 +168,8 @@ nav button.active .spinner { border-color: rgba(255,255,255,.35); border-top-col
 .stuck h4 { margin: 8px 0 2px; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: #7a4a00; }
 .stuck p, .stuck ul { margin: 2px 0 6px; } .stuck ul { padding-left: 20px; }
 
-.bcard { cursor: pointer; }
-.bcard .bnode { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bcard.failed, .bcard.cancelled { cursor: pointer; }
+.bcard .bnode { overflow-wrap: anywhere; }
 .bcard .bdetails { display: grid; gap: 2px; font-size: 12px; border-top: 1px solid #e4e7ec; padding-top: 6px; overflow-wrap: anywhere; cursor: default; }
 
 /* Sweet Mustard look: black, white, mustard yellow (#facf17), Barlow */
@@ -253,7 +253,10 @@ button.secondary { background: #fff; color: #000; border: 1px solid #000; } butt
 .askrow { display: flex; gap: 8px; }
 .askrow input { flex: 1; padding: 8px 10px; border: 1px solid #000; border-radius: 4px; font: inherit; }
 .askq { font-weight: 600; margin: 8px 0 2px; }
-.aska { background: #fefce8; border-left: 4px solid #facf17; padding: 8px 10px; margin: 0 0 8px; white-space: pre-wrap; }
+.aska { background: #fefce8; border-left: 4px solid #facf17; padding: 8px 10px; margin: 0 0 8px; }
+.aska p, .aska ul, .plainwords p, .plainwords ul { margin: 2px 0 6px; } .aska ul, .plainwords ul { padding-left: 20px; }
+.plainwords { background: #eef6ff; border-left: 3px solid #2f6fd6; border-radius: 6px; padding: 8px 14px; margin: 10px 0 14px; font-size: 14.5px; line-height: 1.5; }
+.plainwords h4 { margin: 8px 0 4px; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: #1d4a8f; }
 
 .field.check { display: flex; gap: 10px; align-items: center; margin-top: 14px; }
 
@@ -273,3 +276,7 @@ button.secondary { background: #fff; color: #000; border: 1px solid #000; } butt
 .recommend { margin: 8px 0 12px; padding: 10px 12px; border-radius: 4px; border: 1px solid; }
 .recommend.go { background: #ecfdf3; border-color: #12b76a; color: #054f31; }
 .recommend.wait { background: #fff6ed; border-color: #f79009; color: #7a2e0e; }
+.backlog-title { margin: 22px 0 6px; font-size: 15px; }
+
+.debtchoice { display: grid; gap: 12px; margin-bottom: 10px; }
+.debtchoice textarea { display: block; width: 100%; box-sizing: border-box; margin: 6px 0; font: inherit; padding: 6px 8px; }

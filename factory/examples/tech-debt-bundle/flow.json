@@ -45,6 +45,10 @@
         "title": {
           "type": "string",
           "x-optional": true
+        },
+        "ticket": {
+          "type": "object",
+          "x-optional": true
         }
       },
       "outputs": {
@@ -64,8 +68,9 @@
       "implementations": [
         {
           "type": "agent",
-          "prompt": "You are scouting a code base for ONE small piece of tech debt, then writing it up as a GitHub issue that another AI agent can pick up and finish without asking anyone anything. Do not change any files.\n\nFinding it: read the README and the project glossary if there is one, skim the structure, then look for something real and small: duplicated logic, a function or class that is too long or does two things, unclear names, dead code, a missing or weak test around existing behaviour, a TODO/FIXME that can be resolved, a magic number or string that wants a name, an outdated or inconsistent pattern. Prefer what the existing tests cover or can easily cover. Skip anything that needs a design decision, a new dependency, a public API change or a data migration. Size: about an hour of work, at most three files, behaviour unchanged. Do not pick anything that matches the already open issues in `existingIssues`. If `title` is given, that proposal was rejected: choose something different.\n\nWriting it: write for a person who does not know this code. Use Simplified Technical English (ASD-STE100): short sentences, simple words, active voice. Use the exact terms of the project's GLOSSARY.md (follow GLOSSARY-MAP.md if there are several). `title` is short, imperative and specific. `body` is Markdown with exactly these sections:\n## Context (why this is worth doing, two or three sentences)\n## Where (file paths with line numbers or symbol names, verified by you)\n## What to do (concrete steps in order; name the helper, class or test to add or move)\n## Acceptance criteria (a checklist; each item prefixed AC-1, AC-2, ... and checkable by a test or a command)\n## Out of scope (what must not change)\n## How to verify (the exact command to run the tests)\n`labels` is a list of extra labels, usually empty or [\"good first issue\"]. Every file path and symbol you mention must exist; check before you write it.",
-          "maxTurns": 40
+          "prompt": "You write ONE small tech-debt ticket that another AI agent can pick up and finish without asking anyone anything. Do not change any files.\n\nWhere the subject comes from. If `ticket.idea` is given, a person described the tech debt in their own words: that is the subject, do not look for anything else. Find it in the code (where it is, what it touches, which tests cover it). When you need something to write the ticket that the code cannot tell you and the idea leaves open (which part they mean, how far it should go, what must stay as it is), ask the person: one round, at most three questions, each with your suggested answer. When the idea is clear enough, ask nothing. If the idea is too big for one ticket, write the first small step and put the rest under Out of scope.\nWithout `ticket.idea`, find it yourself: read the README and the project glossary if there is one, skim the structure, then look for something real and small: duplicated logic, a function or class that is too long or does two things, unclear names, dead code, a missing or weak test around existing behaviour, a TODO/FIXME that can be resolved, a magic number or string that wants a name, an outdated or inconsistent pattern. Prefer what the existing tests cover or can easily cover. Skip anything that needs a design decision, a new dependency, a public API change or a data migration. Size: about an hour of work, at most three files, behaviour unchanged. Do not pick anything that matches the already open issues in `existingIssues`.\nIf `title` is given, the person rejected that draft: with an idea, write it again and change what most likely made them reject it; without one, choose something different.\n\nWriting it. Use Simplified Technical English (ASD-STE100): short sentences, simple words, active voice. Use the exact terms of the project's GLOSSARY.md (follow GLOSSARY-MAP.md if there are several). `title` is short, imperative, specific and in plain words. `body` is Markdown with exactly these sections:\n## What is wrong (in plain words: the problem and where in the product it is, for a reader who does not know the code)\n## Why it matters (two or three sentences)\n## Acceptance criteria (a checklist; each item prefixed AC-1, AC-2, ..., in plain words, and checkable by a test or a command)\n## For the engineer\n### Where (file paths with line numbers or symbol names, verified by you)\n### What to do (concrete steps in order; name the helper, class or test to add or move)\n### Out of scope (what must not change)\n### How to verify (the exact command to run the tests)\n`labels` is a list of extra labels, usually empty or [\"good first issue\"]. Every file path and symbol you mention must exist; check before you write it.",
+          "maxTurns": 40,
+          "writesForPeople": true
         }
       ]
     },
@@ -74,7 +79,7 @@
       "use": "approval",
       "title": "Create this issue?",
       "settings": {
-        "question": "Create this GitHub issue? Choose 'another' to look for a different one."
+        "question": "Create this ticket? Choose 'another' for a different draft."
       },
       "outputs": {
         "decision": {
@@ -94,7 +99,7 @@
     {
       "id": "create-issue",
       "kind": "script",
-      "title": "Create the GitHub issue",
+      "title": "Create the ticket",
       "inputs": {
         "title": {
           "type": "string"

@@ -83,7 +83,8 @@
             "model": {"type": "string"},
             "skills": {"type": "array", "items": {"type": "string"}},
             "maxTurns": {"type": "integer", "minimum": 1},
-            "maxBudgetUsd": {"type": "number", "exclusiveMinimum": 0}
+            "maxBudgetUsd": {"type": "number", "exclusiveMinimum": 0},
+            "writesForPeople": {"type": "boolean", "description": "Its output is posted where people read it (a ticket, a comment): the agent gets the plain-words rules."}
           }
         }
       ]

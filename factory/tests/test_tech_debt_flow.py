@@ -89,3 +89,13 @@ def test_creating_the_same_title_twice_does_not_duplicate(world):
     a = b.run("create-issue", rec, att, {"title": "Same", "body": "b", "labels": []}, {"labels": ["tech-debt"]})
     c = b.run("create-issue", rec, att, {"title": "same", "body": "b", "labels": []}, {"labels": ["tech-debt"]})
     assert a["issueNumber"] == c["issueNumber"] and len(fake.issues) == 2
+
+
+def test_a_persons_own_description_reaches_the_scout_which_writes_for_people(world, tmp_path):
+    rec, services, fake = world
+    rec.update_run(inputs={**rec.run["inputs"], "ticket": {**rec.run["inputs"]["ticket"], "idea": "The date checks are copied in three places."}})
+    agent = Scout()
+    assert run(rec, agent, services) == "waiting_gate"
+    assert agent.seen[0]["ticket"]["idea"] == "The date checks are copied in three places."
+    impl = next(n for n in rec.flow()["nodes"] if n["id"] == "scout")["implementations"][0]
+    assert impl["writesForPeople"] is True and "ticket.idea" in impl["prompt"] and "## For the engineer" in impl["prompt"]

@@ -98,7 +98,7 @@ def test_due_treats_missing_or_unreadable_times_as_due():
 
 # ---- sweep of waiting merge gates -------------------------------------------------------------------------------------------------------
 
-def _sweep_env(tmp_path, gh, *, verdicts=("pass", "pass", "pass"), follow="ready", choices=("merge", "changes", "hold"), repo="/nowhere"):
+def _sweep_env(tmp_path, gh, *, verdicts=("pass", "pass", "pass"), follow="ready", choices=("merge", "changes", "hold"), repo="/nowhere", seen=()):
     f = flow(
         [node("setup", impls=[emit(workspace={"repo": repo, "base": "main"})], outputs={"workspace": OBJ}),
          node("open-pr", impls=[emit(prNumber=7, headSha="abc")], outputs={"prNumber": {"type": "integer"}, "headSha": S}),
@@ -106,7 +106,7 @@ def _sweep_env(tmp_path, gh, *, verdicts=("pass", "pass", "pass"), follow="ready
          node("verify", impls=[emit(verdict=verdicts[0])], outputs={"verdict": S}),
          node("guard", impls=[emit(verdict=verdicts[1])], outputs={"verdict": S}),
          node("review", impls=[emit(verdict=verdicts[2])], outputs={"verdict": S}),
-         node("follow-up", impls=[emit(state=follow)], outputs={"state": S}),
+         node("follow-up", impls=[emit(state=follow, seenRemarks=list(seen))], outputs={"state": S}),
          node("merge-approval", "gate", outputs={"decision": {"enum": list(choices)}, "reason": {"type": "string", "x-optional": True}}, settings={"question": "Merge?"})],
         [{"from": a, "to": b} for a, b in zip(["setup", "open-pr", "red-check", "verify", "guard", "review", "follow-up"],
                                               ["open-pr", "red-check", "verify", "guard", "review", "follow-up", "merge-approval"])],
@@ -359,3 +359,35 @@ def test_a_failing_overlap_lookup_does_not_break_the_inbox(tmp_path, monkeypatch
     worker.tick()
     monkeypatch.setattr("factory.overlap.find_overlaps", lambda *a: (_ for _ in ()).throw(RuntimeError("git gone")))
     assert TestClient(create_app(root, worker)).get("/api/inbox").json()[0]["overlaps"] is None
+
+
+REMARK = {"id": "c9", "author": "alice", "url": "https://gh/c9", "body": "Use the glossary name.", "at": "2026-12-14T10:00:00Z"}
+
+
+def test_sweep_sends_a_new_pr_remark_back_to_the_agent_instead_of_merging(tmp_path, no_risky_files):
+    gh = _Gh()
+    gh.remarks = [REMARK]
+    worker, rec = _sweep_env(tmp_path, gh)
+    worker.set_auto_merge(True)
+    assert worker.auto_merge_ready() == 1
+    answer = _gate(rec)["answer"]
+    assert answer["decision"] == "changes" and "@alice (https://gh/c9)" in answer["reason"]
+    assert answer["reviewRemarks"] == [REMARK] and answer["seenRemarks"] == ["c9"]
+
+
+def test_sweep_does_not_send_back_a_remark_that_was_already_handled(tmp_path, no_risky_files):
+    gh = _Gh()
+    gh.remarks = [REMARK]
+    worker, rec = _sweep_env(tmp_path, gh, seen=["c9"])
+    worker.set_auto_merge(True)
+    assert worker.auto_merge_ready() == 1 and _gate(rec)["answer"]["decision"] == "merge"
+
+
+def test_sweep_sends_a_pr_whose_checks_went_red_back_with_what_they_reported(tmp_path, no_risky_files):
+    gh = _Gh()
+    gh.ci = {"state": "failure", "failed": ["Test results"], "details": "- OrderTest.java:31 OrderTest.rejectsZero: expected 400"}
+    worker, rec = _sweep_env(tmp_path, gh)
+    worker.set_auto_merge(True)
+    assert worker.auto_merge_ready() == 1
+    answer = _gate(rec)["answer"]
+    assert answer["decision"] == "changes" and "OrderTest.rejectsZero: expected 400" in answer["reason"] and "by name" in answer["reason"]

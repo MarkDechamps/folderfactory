@@ -45,17 +45,31 @@ Docker-dependent tests need these local images (built once):
 
 The server has no authentication and binds to localhost: do not expose it.
 
+Remarks on the pull request (conversation comments, inline review comments, review texts; not bots, not the factory's own) go back to
+the implementing agent as soon as they are seen: while the follow-up step watches the checks, and once a minute while the Run waits at
+the merge gate (a new remark also stops an auto-merge). The agent applies the correct remarks, may then change acceptance tests too (the
+guard allows it for that round), writes in the commit message which test it changed, why and who asked, and the factory answers on the
+pull request with the agent's summary. Each round counts towards the repair or changes loop's limit.
+
+Which tests run (`src/factory/testscope.py`, Settings page): with a Maven test command, the red check, verify and the agents run only the
+test classes the branch added or changed (`-Dtest=`); the pull request's CI runs the whole suite and a failure there goes back to the fix loop.
+**Run the tests of the touched modules** adds every test of each Spring Modulith module the branch changed; **Run the full test suite** runs
+`testCommand` as it is. Other test commands always run in full.
+
 ### Tickets in Jira, private Maven repositories
 
 Code, pull requests and merges always stay on GitHub; tickets may live in Jira instead of GitHub issues (`src/factory/tracker.py`):
 
     "tracker": { "kind": "jira", "site": "https://example.atlassian.net", "project": "KEY",
                  "jql": "(optional; default: Stories and Bugs in the open sprint, status category To Do)",
-                 "statuses": { "started": "In Progress", "prOpened": "In Review" } }   (defaults; use your workflow's names)
+                 "statuses": { "started": "In Progress", "prOpened": "In Review" },  (defaults; use your workflow's names)
+                 "createType": "Story", "createParent": "KEY-1",   (tech-debt tickets: their type, and the epic they go under; optional)
+                 "backlogs": [ { "title": "Tech debt backlog (KEY-1)", "parent": "KEY-1" } ] }   (extra lists on the Issues tab; "jql" also works)
 
 Credentials: `FACTORY_JIRA_EMAIL` and `FACTORY_JIRA_TOKEN` (an API token from id.atlassian.com; `start_server.sh` asks for them).
 What the factory may change on a ticket is chosen on the Settings page: **Update ticket comments** and **Update ticket status**,
 both off until switched on. With comments off, the comment it would have posted is kept as `evidence/<run>/jira-comment.json`.
+A tech-debt ticket is created when a person presses "Create the issue" in the Inbox, whatever the two switches say.
 
 Private Maven repositories (needs `"runnerNetwork": "proxy"` and `"buildCaches": {"mvn": "/cache"}`):
 

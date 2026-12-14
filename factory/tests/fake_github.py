@@ -11,6 +11,9 @@ class FakeGitHub:
         self.issues = {}  # number -> {title, body, labels:[names], state, comments:[{id, body}]}
         self.prs = {}
         self.checks = {}  # sha -> list of check-run dicts
+        self.review_comments = {}  # pr number -> inline review comments
+        self.reviews = {}  # pr number -> reviews
+        self.annotations = {}  # check-run id -> annotations
         self.next_id = 1000
         self.requests = []
         self.fail_next: list[int] = []
@@ -132,6 +135,11 @@ class FakeGitHub:
         if m2 and method == "PATCH":  # like GitHub right after a push: the reply can still show the old head commit
             self.prs[int(m2.group(1))].update(body)
             return 200, self.prs[int(m2.group(1))]
+        m2 = re.fullmatch(r"pulls/(\d+)/(comments|reviews)", rest)
+        if m2 and method == "GET":
+            items = (self.review_comments if m2.group(2) == "comments" else self.reviews).get(int(m2.group(1)), [])
+            page = int(q.get("page", "1")); per = int(q.get("per_page", "30"))
+            return 200, items[(page - 1) * per: page * per]
         m2 = re.fullmatch(r"pulls/(\d+)/merge", rest)
         if m2 and method == "PUT":
             pr = self.prs[int(m2.group(1))]
@@ -139,6 +147,9 @@ class FakeGitHub:
                 return 409, {"message": "Head branch was modified"}
             pr.update(merged=True, state="closed")
             return 200, {"merged": True}
+        m2 = re.fullmatch(r"check-runs/(\d+)/annotations", rest)
+        if m2 and method == "GET":
+            return 200, self.annotations.get(int(m2.group(1)), [])
         m2 = re.fullmatch(r"commits/([^/]+)/check-runs", rest)
         if m2 and method == "GET":
             runs = self.checks.get(m2.group(1), [])

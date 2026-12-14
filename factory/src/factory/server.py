@@ -51,6 +51,8 @@ class Worker:
         self.wait_on_overlap = False
         self.update_ticket_comments = False  # off until the person switches it on: the factory starts as a quiet guest on the board
         self.update_ticket_status = False
+        self.run_full_test_suite = False  # off: only the tests the branch added or changed run (the pull request's CI runs them all)
+        self.run_module_tests = False
         self._last_sweep = 0.0
         if self.settings_path and self.settings_path.exists():
             try:
@@ -59,6 +61,8 @@ class Worker:
                 self.wait_on_overlap = bool(saved.get("waitOnOverlap", False))
                 self.update_ticket_comments = bool(saved.get("updateTicketComments", False))
                 self.update_ticket_status = bool(saved.get("updateTicketStatus", False))
+                self.run_full_test_suite = bool(saved.get("runFullTestSuite", False))
+                self.run_module_tests = bool(saved.get("runModuleTests", False))
             except (ValueError, TypeError, OSError):
                 pass
         self._active: set[str] = set()
@@ -85,7 +89,8 @@ class Worker:
             self.settings_path.parent.mkdir(parents=True, exist_ok=True)
             self.settings_path.write_text(json.dumps({"maxWorkers": self.max_workers, "autoMerge": self.auto_merge, "waitOnOverlap": self.wait_on_overlap,
                                                       "updateTicketComments": self.update_ticket_comments,
-                                                      "updateTicketStatus": self.update_ticket_status}), "utf-8")
+                                                      "updateTicketStatus": self.update_ticket_status,
+                                                      "runFullTestSuite": self.run_full_test_suite, "runModuleTests": self.run_module_tests}), "utf-8")
 
     def set_update_ticket_comments(self, on: bool) -> bool:
         """Policy switch (off by default): post the evidence comment and the pull request link on the ticket."""
@@ -98,6 +103,14 @@ class Worker:
         self.update_ticket_status = bool(on)
         self._save()
         return self.update_ticket_status
+
+    def set_test_scope(self, *, full: bool | None = None, modules: bool | None = None) -> None:
+        """Which tests the factory runs (see ``testscope``); read at each test run, so a change counts from the next one."""
+        if full is not None:
+            self.run_full_test_suite = bool(full)
+        if modules is not None:
+            self.run_module_tests = bool(modules)
+        self._save()
 
     def set_auto_merge(self, on: bool) -> bool:
         """Policy switch (off by default): the factory merges a pull request itself when every check below is met."""
@@ -242,6 +255,8 @@ class SettingsBody(BaseModel):
     waitOnOverlap: bool | None = None
     updateTicketComments: bool | None = None
     updateTicketStatus: bool | None = None
+    runFullTestSuite: bool | None = None
+    runModuleTests: bool | None = None
 
 
 def _due(iso: str | None) -> bool:
@@ -252,6 +267,10 @@ def _due(iso: str | None) -> bool:
         return datetime.fromisoformat(iso.replace("Z", "+00:00")) <= datetime.now(timezone.utc)
     except ValueError:
         return True
+
+
+class TechDebtBody(BaseModel):
+    idea: str | None = None  # the person describes the tech debt; empty: the AI looks for one
 
 
 class Ask(BaseModel):
@@ -319,7 +338,8 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None, intake: A
     @app.post("/api/settings")
     def write_settings(body: SettingsBody) -> dict:
         return change_settings.execute(max_workers=body.maxWorkers, auto_merge=body.autoMerge, wait_on_overlap=body.waitOnOverlap,
-                                       update_ticket_comments=body.updateTicketComments, update_ticket_status=body.updateTicketStatus)
+                                       update_ticket_comments=body.updateTicketComments, update_ticket_status=body.updateTicketStatus,
+                                       run_full_test_suite=body.runFullTestSuite, run_module_tests=body.runModuleTests)
 
     @app.get("/api/glossary")
     def read_glossary() -> list[dict]:
@@ -339,8 +359,8 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None, intake: A
         return pick_issue.execute(ticket)
 
     @app.post("/api/tech-debt")
-    def tech_debt() -> dict:
-        return scout.execute()
+    def tech_debt(body: TechDebtBody | None = None) -> dict:
+        return scout.execute((body.idea if body else None) or None)
 
     @app.get("/api/inbox")
     def inbox() -> list[dict]:
@@ -353,6 +373,10 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None, intake: A
     @app.post("/api/inbox/{ticket}/{run_id}/{gate_id}/ask")
     def ask(ticket: str, run_id: str, gate_id: str, body: Ask) -> dict:
         return ask_item.execute(ticket, run_id, gate_id, body.question)
+
+    @app.post("/api/inbox/{ticket}/{run_id}/{gate_id}/explain")
+    def explain(ticket: str, run_id: str, gate_id: str) -> dict:
+        return ask_item.explain(ticket, run_id, gate_id)
 
     if ui_dir and Path(ui_dir).exists():
         ui = Path(ui_dir)

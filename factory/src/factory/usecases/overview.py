@@ -9,6 +9,7 @@ from pathlib import Path
 
 from ..engine import replay, skipped_nodes
 from ..runrecord import RunRecord, list_runs
+from .doing import doing
 from .runs import find_run
 
 
@@ -44,8 +45,6 @@ def describe_step(node: dict) -> str:
     kind = node.get("kind")
     if kind == "gate":
         return (node.get("settings") or {}).get("question") or "Waits for a human decision."
-    if kind == "loop":
-        return f"Sends the Run back for another try, up to {node.get('maxAttempts', '?')} times, then escalates."
     if impl.get("prompt"):
         first = re.split(r"(?<=[.!?])\s", impl["prompt"].strip(), maxsplit=1)[0]
         return first if len(first) <= 160 else first[:157] + "..."
@@ -65,15 +64,32 @@ def ticket_link(run: dict) -> tuple[str | None, str | None]:
     return title, (f"https://github.com/{g[1]}/issues/{m[1]}" if m and g else None)
 
 
+def _behind_the_scenes(flow: dict) -> set[str]:
+    """Nodes the progress bar leaves out until they run: retry loops (the step they send back shows the retry) and the
+    escalation steps that only a used-up loop leads to."""
+    loops = {n["id"] for n in flow["nodes"] if n.get("kind") == "loop"}
+    incoming: dict[str, list[dict]] = {}
+    for e in flow["edges"]:
+        incoming.setdefault(e["to"], []).append(e)
+    escalations = {nid for nid, es in incoming.items()
+                   if all(e["from"] in loops and (e.get("when") or {}).get("route") == "exhausted" for e in es)}
+    return loops | escalations
+
+
 def progress(rec: RunRecord) -> dict:
     flow = rec.flow()
-    nodes = [n["id"] for n in flow["nodes"]]
+    order = [n["id"] for n in flow["nodes"]]
+    hidden = _behind_the_scenes(flow)
+    loops = {n["id"] for n in flow["nodes"] if n.get("kind") == "loop"}
     meta = {n["id"]: {"title": n.get("title") or n["id"], "kind": n.get("kind"), "about": describe_step(n)} for n in flow["nodes"]}
     try:
         frontier = replay(flow, rec)
         skipped = skipped_nodes(flow, frontier)
     except Exception:  # a broken record must not take the run list down
         frontier, skipped = None, {}
+    waiting = set(frontier.pending) if frontier else set()
+    # An escalation shows once it is reached: waiting for a person, or answered. A loop never shows.
+    nodes = [nid for nid in order if nid not in hidden or (nid not in loops and (nid in waiting or rec.attempts(nid)))]
     steps, current, cost, last = [], None, 0.0, None
     for nid in nodes:
         atts = rec.attempts(nid)
@@ -98,20 +114,44 @@ def progress(rec: RunRecord) -> dict:
             state = "pending"
         steps.append({"id": nid, "state": state, "attempts": len(atts), **meta[nid], **({"reason": skipped[nid]} if state == "skipped" and not atts else {})})
     at = current["node"] if current else (frontier.pending[0] if frontier and frontier.pending else None)
+    if at is not None and at not in nodes:  # a hidden node: point at the shown step before it, so the board keeps its column
+        at = next((nid for nid in reversed(order[:order.index(at)]) if nid in nodes), None) if at in order else None
     # A step that runs again (attempt 2 or later) is working on a fix: a failed test, a failed check or a review remark sent it back.
     approved_at, waiting_since = _gate_times(rec)
     fixing = bool(current and current["attempt"] > 1 and meta[current["node"]]["kind"] != "gate")
-    return {"steps": steps, "current": current, "at": at, "fixing": fixing,
+    now = current["node"] if current else (frontier.pending[0] if frontier and frontier.pending else None)
+    base = ((((rec.run.get("inputs") or {}).get("project")) or {}).get("baseBranch")) or "main"
+    return {"steps": steps, "current": current, "at": at, "fixing": fixing, "doing": doing(rec, flow, now, base),
             "stepSince": (current or {}).get("startedAt") or waiting_since, "planApprovedAt": approved_at, "costUsd": round(cost, 4), "lastActivity": last,
             "stepsDone": sum(1 for s in steps if s["state"] == "succeeded"),
             "stepsSkipped": sum(1 for s in steps if s["state"] == "skipped"),
             "stepsTotal": sum(1 for s in steps if s["state"] != "skipped")}
 
 
+def created_ticket(rec: RunRecord) -> dict | None:
+    """The ticket a tech-debt Run created (its create-issue step): key, url and the drafted title. None until it exists."""
+    flow = rec.flow()
+    for n in flow["nodes"]:
+        if not any(i.get("name") == "create-issue" for i in n.get("implementations") or []):
+            continue
+        done = [a for a in rec.attempts(n["id"]) if a["status"] == "succeeded"]
+        out = rec.read_outputs(n["id"], done[-1]["number"]) if done else None
+        if out and out.get("issueUrl"):
+            # the title the create step was given: the newest one written by a step that declares a `title` output (the scout)
+            drafts = [(a.get("finishedAt") or "", d, a["number"]) for d in (m["id"] for m in flow["nodes"] if "title" in (m.get("outputs") or {}))
+                      for a in rec.attempts(d) if a["status"] == "succeeded"]
+            title = next(((rec.read_outputs(d, num) or {}).get("title") for _, d, num in sorted(drafts, reverse=True)), None)
+            return {"key": out.get("issueKey") or "", "url": out["issueUrl"], "title": title}
+    return None
+
+
 def summary(rec: RunRecord) -> dict:
     r = rec.run
     title, url = ticket_link(r)
-    return {"progress": progress(rec), "ticketTitle": title, "ticketUrl": url,
+    made = created_ticket(rec)
+    if made:
+        title, url = made["title"] or title, made["url"]
+    return {"progress": progress(rec), "ticketTitle": title, "ticketUrl": url, "ticketKey": made["key"] if made else None,
             "ticket": r["ticket"], "runId": r["runId"], "status": r["status"], "flowRevision": r.get("flowRevision"),
             "completed": r.get("completed", []), "reason": r.get("reason"), "resumeAt": r.get("resumeAt"),
             "updatedAt": r.get("updatedAt"), "createdAt": r.get("createdAt")}

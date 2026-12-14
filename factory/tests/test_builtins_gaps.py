@@ -5,6 +5,7 @@ from pathlib import Path
 from factory.builtins import RunnerResult, UnsafeLocalRunner
 
 from test_builtins import TICKET, env, make_green, setup  # noqa: F401  (env is a fixture)
+from toy import commit_all
 
 
 def _open_pr(call, rec, fake):
@@ -244,3 +245,57 @@ def test_a_test_that_already_failed_on_the_baseline_is_not_blamed_on_the_change(
     call("red-check", {"workspace": ws, "acceptanceCriteria": ["AC-1"]})
     xml.write_text(TWO % ("", "<failure message='old'/>"))
     assert call("run-tests", {"workspace": ws, "acceptanceCriteria": ["AC-1"], "ticket": TICKET})["verdict"] == "pass"
+
+
+# ---- remarks people write on the pull request ------------------------------------------------------------------------------------------
+
+def _person(login="alice"):
+    return {"login": login, "type": "User"}
+
+
+def test_a_remark_on_the_pr_goes_back_to_the_agent_and_the_factory_answers_it_once(env):
+    call, rec, remote, fake, sleeps, services = env
+    _open_pr(call, rec, fake)
+    fake.review_comments[1] = [{"id": 5, "body": "Rename this to rounds.", "user": _person(), "html_url": "https://gh/r5",
+                                "path": "calc.py", "line": 3, "created_at": "2026-12-14T10:00:00Z"}]
+    out = call("follow-up", {"prNumber": 1})
+    assert out["state"] == "needs-fix" and out["seenRemarks"] == ["l5"] and [r["id"] for r in out["reviewRemarks"]] == ["l5"]
+    assert "@alice on calc.py line 3 (https://gh/r5)" in out["reason"] and "Rename this to rounds." in out["reason"]
+    assert "commit message" in out["reason"] and "who asked for it" in out["reason"]
+
+    after = {"prNumber": 1, "seenRemarks": out["seenRemarks"], "reviewRemarks": out["reviewRemarks"], "summary": "1. Renamed it.", "headSha": "abcdef123"}
+    again = call("follow-up", after)
+    assert again["state"] == "ready" and again["reviewRemarks"] == [] and again["seenRemarks"] == ["l5"]  # a seen remark is not handed over twice
+    call("follow-up", after)  # the step repeated (a crash, a retry): still one answer
+    [answer] = [c["body"] for c in fake.issues[1]["comments"]]
+    assert "<!-- factory:" in answer and "@alice: https://gh/r5" in answer and "1. Renamed it." in answer and "abcdef1" in answer
+
+
+def test_bots_the_factory_itself_and_empty_reviews_are_not_remarks(env):
+    call, rec, remote, fake, sleeps, services = env
+    _open_pr(call, rec, fake)
+    fake.issues[1]["comments"] += [{"id": 1, "body": "Deployed preview.", "user": {"login": "ci", "type": "Bot"}},
+                                   {"id": 2, "body": "<!-- factory:remarks run=r1 ids=x -->\nDone.", "user": _person("factory")}]
+    fake.reviews[1] = [{"id": 3, "body": "", "state": "APPROVED", "user": _person()},
+                       {"id": 4, "body": "draft words", "state": "PENDING", "user": _person()},
+                       {"id": 6, "body": "Please add a null check.", "state": "CHANGES_REQUESTED", "user": _person("bob"), "submitted_at": "2026-12-14T09:00:00Z"}]
+    assert [r["id"] for r in services.github.pr_remarks(1)] == ["r6"]
+
+
+def test_the_guard_lets_a_reviewer_remark_change_an_acceptance_test(env):
+    call, rec, remote, fake, sleeps, services = env
+    ws, repo, red = make_green(call, rec)
+    test = repo / "test_calc.py"
+    test.write_text(test.read_text().replace("assert add(2, 3) == 5", "assert add(2, 3) == 5 and add(3, 2) == 5"))
+    commit_all(repo, "test: as asked by @alice in https://gh/r5")
+    assert call("test-guard", {"workspace": ws, "redSha": red})["verdict"] == "fail"
+    assert call("test-guard", {"workspace": ws, "redSha": red, "reviewRemarks": [{"id": "l5"}]})["verdict"] == "pass"
+
+
+def test_the_pull_request_description_is_written_for_people(env):
+    call, rec, remote, fake, sleeps, services = env
+    _open_pr(call, rec, fake)
+    body = fake.prs[1]["body"]
+    people, engineer = body.split("#### For the engineer")
+    assert "**What the ticket asks:** Add numbers." in people and "**How it is proven:**" in people and "write a remark" in people
+    assert "factory-run: r1" in engineer and "r1" not in people

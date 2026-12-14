@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..runrecord import RunRecord, list_runs
-from .errors import Conflict, NotConfigured, NotFound, Upstream
+from .errors import Conflict, Invalid, NotConfigured, NotFound, Upstream
 
 HOLD_LABEL = "factory:hold"
 DEPENDS = re.compile(r"(?:blocked by|depends on|needs|requires|after|waits for)\s+(?:issue\s+)?#(\d+)", re.I)
@@ -108,16 +108,23 @@ class ScoutTechDebt:
     def __init__(self, root: Path, intake: Any, lock: threading.Lock):
         self.root, self.intake, self.lock = Path(root), intake, lock
 
-    def execute(self) -> dict:
+    MAX_IDEA = 4000
+
+    def execute(self, idea: str | None = None) -> dict:
+        """Without ``idea`` the AI looks for one piece of tech debt (one such scan at a time). With it, the person described the tech debt
+        and the AI only writes it up, asking a few questions if it must; several of those may run at once."""
         if self.intake is None or not hasattr(self.intake, "scout"):
             raise NotConfigured("this server was started without a project")
+        idea = (idea or "").strip() or None
+        if idea and len(idea) > self.MAX_IDEA:
+            raise Invalid(f"describe the tech debt in at most {self.MAX_IDEA} characters")
         with self.lock:
-            for d in list_runs(self.root):
+            for d in list_runs(self.root) if not idea else []:
                 r = RunRecord.load(d).run
-                if r.get("ticket", "").startswith("debt-") and r["status"] not in FINISHED:
+                if r.get("ticket", "").startswith("debt-") and r["status"] not in FINISHED and not (r.get("inputs", {}).get("ticket") or {}).get("idea"):
                     raise Conflict(f"a scan is already in progress ({r['runId']}, {r['status']}); answer or finish it first")
             try:
-                d = Path(self.intake.scout())
+                d = Path(self.intake.scout(idea) if idea else self.intake.scout())
             except Exception as e:
                 raise Upstream(str(e)) from None
         return {"ticket": d.parent.name, "runId": d.name}

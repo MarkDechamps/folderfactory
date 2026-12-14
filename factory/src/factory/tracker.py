@@ -22,6 +22,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from .evidence import plain_evidence
 from .github import GitHub, publish_evidence
 
 
@@ -161,18 +162,58 @@ def _para(*parts: dict) -> dict:
     return {"type": "paragraph", "content": [p for p in parts if p.get("text") or p.get("type") != "text"]}
 
 
+def markdown_adf(md: str) -> dict:
+    """The scout's Markdown as a Jira description: ``## `` headings, ``-``/``*``/``- [ ]``/``1.`` list items and paragraphs. All text stays plain."""
+    content: list[dict] = []
+    items: list[dict] = []
+    para: list[str] = []
+
+    def flush() -> None:
+        if para:
+            content.append(_para(_text(" ".join(para))))
+            para.clear()
+        if items:
+            content.append({"type": "bulletList", "content": list(items)})
+            items.clear()
+
+    for line in md.splitlines():
+        s = line.strip()
+        h = re.match(r"^(#{1,6})\s+(.*)$", s)
+        li = re.match(r"^(?:[-*]|\d+\.)\s+(?:\[[ xX]\]\s+)?(.*)$", s)
+        if not s or h:
+            flush()
+            if h:
+                content.append({"type": "heading", "attrs": {"level": min(len(h[1]) + 1, 6)}, "content": [_text(h[2])]})
+        elif li:
+            if para:
+                content.append(_para(_text(" ".join(para))))
+                para.clear()
+            items.append({"type": "listItem", "content": [_para(_text(li[1]))]})
+        else:
+            if items:
+                flush()
+            para.append(s)
+    flush()
+    return {"type": "doc", "version": 1, "content": content or [_para(_text(" "))]}
+
+
 VERDICT = {"pass": "pass", "fail": "FAIL", "unproven": "unproven", "untested": "no test"}
 
 
 def evidence_adf(run_id: str, ticket_key: str, matrix: dict, pr_url: str | None) -> dict:
-    """The Run's evidence as one Jira comment: a summary line, the pull request, and a criterion / result / tests table. All text is plain text
-    nodes (an agent wrote the test names): nothing becomes a mention or a link except the pull request URL the engine got from GitHub."""
-    s = matrix["summary"]
-    head = f"Factory evidence for {ticket_key} (run {run_id}): " + ("all criteria proven" if s["ok"] else "not yet proven") + \
-           f". {s['pass']} pass, {s['fail']} fail, {s['unproven']} unproven, {s['untested']} without a test."
-    content: list[dict] = [_para(_text(head))]
+    """The Run's evidence as one Jira comment: the plain-words part people read (``plain_evidence``, the same text as on GitHub), then the
+    engineer's criterion / result / tests table. All text is plain text nodes (an agent wrote the criteria and test names): nothing becomes a
+    mention or a link except the pull request URL the engine got from GitHub."""
+    p = plain_evidence(matrix, pr_url)
+    strong = lambda t: {"type": "text", "text": t, "marks": [{"type": "strong"}]}  # noqa: E731
+    happening = [strong("What is happening: "), _text(p["happening"])]
     if pr_url:
-        content.append(_para(_text("Pull request: "), {"type": "text", "text": pr_url, "marks": [{"type": "link", "attrs": {"href": pr_url}}]}))
+        happening += [_text(" Pull request: "), {"type": "text", "text": pr_url, "marks": [{"type": "link", "attrs": {"href": pr_url}}]}]
+    items = [[strong(c), _text(f": {w}")] for c, w in p["proven"]] + ([[_text(p["more"])]] if p["more"] else [])
+    content: list[dict] = [_para(*happening), _para(strong("How it is proven:")),
+                           {"type": "bulletList", "content": [{"type": "listItem", "content": [_para(*i)]} for i in items]},
+                           _para(strong("What you can do: "), _text(p["can"])),
+                           {"type": "heading", "attrs": {"level": 4}, "content": [_text("For the engineer")]}]
     cell = lambda s, header=False: {"type": "tableHeader" if header else "tableCell", "content": [_para(_text(str(s)[:300] or "-"))]}  # noqa: E731
     rows = [{"type": "tableRow", "content": [cell("Criterion", True), cell("Result", True), cell("Tests", True)]}]
     for r in matrix["rows"][:60]:
@@ -269,12 +310,24 @@ class JiraTracker:
                     out.append(other["key"])
         return out
 
+    def _listed(self, i: dict, group: str | None = None) -> dict:
+        return {**self._ticket(i), "createdAt": i["fields"].get("created"), "status": (i["fields"].get("status") or {}).get("name"),
+                "type": (i["fields"].get("issuetype") or {}).get("name"),
+                "labels": [{"name": l, "color": "ededed"} for l in i["fields"].get("labels") or []],
+                "dependsOn": self._blockers(i["fields"]), **({"group": group} if group else {})}
+
     def list_open(self) -> list[dict]:
-        return [{**self._ticket(i), "createdAt": i["fields"].get("created"), "status": (i["fields"].get("status") or {}).get("name"),
-                 "type": (i["fields"].get("issuetype") or {}).get("name"),
-                 "labels": [{"name": l, "color": "ededed"} for l in i["fields"].get("labels") or []],
-                 "dependsOn": self._blockers(i["fields"])}
-                for i in self.jira.search(self.jql, FIELDS)]
+        """The pickable tickets (``jql``), then those of each extra backlog in project.json (``backlogs``: ``{"title", "jql"}`` or
+        ``{"title", "parent"}``), each marked with its ``group``. A ticket shows once, in the first list that has it."""
+        out = [self._listed(i) for i in self.jira.search(self.jql, FIELDS)]
+        seen = {t["id"] for t in out}
+        for b in self.conf.get("backlogs") or []:
+            jql = b.get("jql") or f'parent = "{b["parent"]}" AND statusCategory != Done ORDER BY Rank ASC'
+            for i in self.jira.search(jql, FIELDS):
+                if i["key"] not in seen:
+                    seen.add(i["key"])
+                    out.append(self._listed(i, b.get("title") or f"Backlog {b.get('parent', '')}".strip()))
+        return out
 
     def get(self, ref: str) -> dict:
         return self._ticket(self.jira.call("GET", f"issue/{ref}", query={"fields": ",".join(FIELDS)}))
@@ -338,16 +391,17 @@ class JiraTracker:
         return [f"{i['key']} {i['fields'].get('summary', '')}" for i in issues]
 
     def create(self, title: str, body: str, labels: list[str]) -> dict:
-        if not self.policy.comments:
-            raise TrackerError("'Update ticket comments' is off in Settings, so the factory does not write to Jira. "
-                               "Copy the drafted ticket into Jira yourself, or switch it on.")
+        """Create the ticket a person approved in the Inbox (the tech-debt scout). That approval is the consent, so the Settings switches,
+        which are about updating existing tickets, do not apply. Type and parent come from project.json: ``createType``, ``createParent``."""
         same = self.jira.search(f'project = "{self.project}" AND statusCategory != Done AND summary ~ "\\"{title[:100]}\\""', ["summary"], 20)
         hit = next((i for i in same if i["fields"]["summary"].strip().lower() == title.strip().lower()), None)
         if hit is None:
-            doc = {"type": "doc", "version": 1, "content": [_para(_text(p)) for p in body.split("\n\n") if p.strip()]}
-            hit = self.jira.call("POST", "issue", {"fields": {"project": {"key": self.project}, "summary": title, "description": doc,
-                                                             "issuetype": {"name": self.conf.get("createType", "Story")},
-                                                             "labels": [re.sub(r"\s+", "-", l) for l in labels]}})
+            doc = markdown_adf(body)
+            fields = {"project": {"key": self.project}, "summary": title, "description": doc,
+                      "issuetype": {"name": self.conf.get("createType", "Story")}, "labels": [re.sub(r"\s+", "-", l) for l in labels]}
+            if self.conf.get("createParent"):
+                fields["parent"] = {"key": self.conf["createParent"]}
+            hit = self.jira.call("POST", "issue", {"fields": fields})
         return {"key": hit["key"], "url": self.url(hit["key"])}
 
     def preflight(self) -> str:

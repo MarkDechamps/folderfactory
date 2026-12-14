@@ -12,6 +12,7 @@ from pathlib import Path
 from .bundle import check_bundle, instantiate_bundle
 from .github import GitHub, GitHubError
 from .runrecord import Fs, RunRecord
+from .testscope import TestScope
 from .tracker import GitHubTracker, Jira, JiraTracker, TicketPolicy, TrackerError
 
 REQUIRED = ["name", "github", "bundle", "repos", "testCommand", "agentImage", "runnerImage", "dataDir"]
@@ -134,10 +135,14 @@ def enqueue(project: Project, issue: int | str, run_id: str | None = None, track
     return d
 
 
-def enqueue_tech_debt(project: Project) -> Path:
-    """Queue a Run of the tech-debt scout flow; it ends at a Gate where a human approves the drafted issue."""
+def enqueue_tech_debt(project: Project, idea: str | None = None) -> Path:
+    """Queue a Run of the tech-debt scout flow; it ends at a Gate where a human approves the drafted issue. With ``idea`` (the person's own
+    description) the scout writes that up instead of looking for something."""
     stamp = time.strftime("%Y%m%d-%H%M%S")
     ticket = {"id": f"debt-{stamp}", "number": 0, "title": "Tech debt scan", "body": ""}
+    if idea:
+        first = idea.strip().splitlines()[0]
+        ticket.update(title="Tech debt: " + (first if len(first) <= 60 else first[:57] + "..."), idea=idea.strip())
     return _queue_run(project, project.tech_debt_bundle_dir, ticket, f"run-{stamp}")
 
 
@@ -155,8 +160,8 @@ class TrackerIntake:
     def pick(self, ref: int | str) -> Path:
         return enqueue(self.project, ref, tracker=self.tracker)
 
-    def scout(self) -> Path:
-        return enqueue_tech_debt(self.project)
+    def scout(self, idea: str | None = None) -> Path:
+        return enqueue_tech_debt(self.project, idea)
 
 
 GithubIntake = TrackerIntake  # the old name
@@ -316,13 +321,14 @@ def build_worker(project: Project):
         build_env.setdefault("MAVEN_ARGS", "-s /cache/mavenhome/settings.xml")
     services = Services(workspaces=WorkspaceService(project.data_dir, token=os.environ["FACTORY_GITHUB_TOKEN"]),
                         runner=ContainerRunner(project.doc["runnerImage"], profile=runner_profile, env=build_env, mounts=build_mounts),
-                        github=gh, token=os.environ["FACTORY_GITHUB_TOKEN"], tracker=tracker_for(project))
+                        github=gh, token=os.environ["FACTORY_GITHUB_TOKEN"], tracker=tracker_for(project),
+                        test_scope=TestScope(project.data_dir / "settings.json"))
     extra_env = dict(build_env)  # the agent builds and tests with the same tools, caches and proxy as the runner
     if mode == "oauth":
         extra_env["CLAUDE_CODE_OAUTH_TOKEN"] = secret
     agent = ContainerAgent(image=project.doc["agentImage"], profile=profile, extra_env=extra_env, extra_mounts=list(build_mounts),
                            skills_dir=(project.bundle_dir / "skills") if (project.bundle_dir / "skills").exists() else None,
-                           lessons_path=project.data_dir / "lessons.md")
+                           lessons_path=project.data_dir / "lessons.md", test_scope=TestScope(project.data_dir / "settings.json"))
     worker = Worker(project.runs_dir, lambda: agent, builtins=Builtins(services), settings_path=project.data_dir / "settings.json")
     worker.tracker_kind = services.tracker.kind
     # The cache clones carry the repositories' glossaries: refresh them now, in the background, so the Glossary tab shows the project's

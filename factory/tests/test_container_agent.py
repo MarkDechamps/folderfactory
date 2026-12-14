@@ -193,3 +193,4 @@ def test_a_resumed_session_gets_the_reason_and_the_current_instructions(tmp_path
     att = type("A", (), {"number": 2})()
     agent.run({"id": "implement"}, {"prompt": "NEW RULES"}, {"reason": "you were blocked: X"}, att)
     assert "you were blocked: X" in seen["prompt"] and "NEW RULES" in seen["prompt"]
+

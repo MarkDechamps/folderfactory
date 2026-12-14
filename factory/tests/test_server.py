@@ -133,8 +133,18 @@ class _Gh:
     def __init__(self, **pr):
         self.pr = {"state": "open", "draft": False, "mergeable": True, "mergeable_state": "clean", "head": {"sha": "abc"}, **pr}
 
+    remarks: list = []
+
     def get_pr(self, number):
         return self.pr
+
+    def pr_remarks(self, number):
+        return self.remarks
+
+    ci = {"state": "success", "failed": [], "details": ""}
+
+    def checks(self, number):
+        return self.ci
 
 
 class _B:
@@ -224,6 +234,22 @@ def test_tech_debt_scan_starts_one_run_at_a_time(tmp_path):
     assert client.post("/api/tech-debt").status_code == 409
     bare = TestClient(create_app(tmp_path / "r2", Worker(tmp_path / "r2", lambda: FakeAgent())))
     assert bare.post("/api/tech-debt").status_code == 501
+
+
+def test_a_person_can_describe_tech_debt_while_a_scan_runs(tmp_path):
+    root = tmp_path / "runs"
+    ideas = []
+
+    class Scout(_Intake):
+        def scout(self, idea=None):
+            ideas.append(idea)
+            return RunRecord.create(self.root, ticket=f"debt-{len(ideas)}", run_id="rs", flow=ask_flow(), fs=Fs(fsync=False)).dir
+
+    client = TestClient(create_app(root, Worker(root, lambda: FakeAgent()), intake=Scout(root)))
+    assert client.post("/api/tech-debt").status_code == 200  # the AI scan
+    assert client.post("/api/tech-debt", json={"idea": "  Dates are checked in three places.  "}).status_code == 200
+    assert ideas == [None, "Dates are checked in three places."]
+    assert client.post("/api/tech-debt", json={"idea": "x" * 5000}).status_code == 422
 
 
 def test_suggestions_reach_the_inbox_padded_to_the_questions(tmp_path):

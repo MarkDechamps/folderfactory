@@ -225,19 +225,21 @@ def _is_ancestor(repo: Path, a: str, b: str) -> bool:
     return subprocess.run(["git", *HARDEN, "merge-base", "--is-ancestor", a, b], cwd=repo, env=_git_env()).returncode == 0
 
 
-def merged_baseline(repo: Path, base: str, red: str) -> tuple[str, set[str]]:
+def merged_baseline(repo: Path, base: str, red: str) -> tuple[str, set[str], str]:
     """What the acceptance tests should look like now. Normally that is the red commit. When the branch has since merged a newer base branch
     (a conflict fix), it is the red commit *plus* the base commit it merged, computed by git without touching the working tree. Files the merge could not do
-    by itself were resolved by the agent: they come back as the second value and are not judged."""
+    by itself were resolved by the agent: they come back as the second value and are not judged. The third value is the base commit the first one
+    builds on: diffing the two shows what the test-first step itself wrote."""
     # The newest base commit this branch actually contains (the base may have moved on since the agent merged it).
     contained = subprocess.run(["git", *HARDEN, "merge-base", "HEAD", base], cwd=repo, env=_git_env(), capture_output=True, text=True).stdout.strip()
+    fork = subprocess.run(["git", *HARDEN, "merge-base", red, base], cwd=repo, env=_git_env(), capture_output=True, text=True).stdout.strip() or base
     if not contained or _is_ancestor(repo, contained, red):
-        return red, set()
+        return red, set(), fork
     r = subprocess.run(["git", *HARDEN, "merge-tree", "--write-tree", "--name-only", red, contained], cwd=repo, env=_git_env(), capture_output=True, text=True)
     out = r.stdout.splitlines()
     if r.returncode not in (0, 1) or not out:
-        return red, set()
-    return out[0], (set(out[1:]) if r.returncode == 1 else set())
+        return red, set(), fork
+    return out[0], (set(out[1:]) if r.returncode == 1 else set()), contained
 
 
 def fetch_base(repo: Path, base: str, token: str | None = None, remote: str = "origin") -> None:

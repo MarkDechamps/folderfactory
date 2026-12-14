@@ -16,11 +16,35 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from .evidence import build_trace_matrix, parse_junit, render_comment, write_bundle
+from . import remarks
+from .evidence import build_trace_matrix, parse_junit, render_comment, render_pr_body, write_bundle
 from .github import GitHub
 from .sandbox import Mount, Profile, docker_run_args
+from .testscope import TestScope, scoped_command
 from .testtags import add_source_criteria
 from .workspace import WorkspaceService, branch_name, changed_protected_paths, git_push, sanitize_git, refresh_base_note, merged_baseline, _git
+
+
+_HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.M)
+
+
+def _hunks(repo: Path, a: str, b: str, path: str) -> list[tuple[int, int, int, int]]:
+    """(old start, old count, new start, new count) of each change between two versions of one file."""
+    out = _git(repo, "diff", "--no-color", "--no-ext-diff", "-U0", a, b, "--", path)
+    return [(int(m[1]), int(m[2] or 1), int(m[3]), int(m[4] or 1)) for m in _HUNK.finditer(out)]
+
+
+def _touched_test_lines(repo: Path, fork: str, reference: str, path: str) -> list[int]:
+    """Lines the test-first step wrote in this file (as numbered in ``reference``) that were edited or deleted since, or that got a line
+    inserted between or right above them (an added ``@Disabled``). Edits to the rest of the file, such as older tests a new rule breaks, are allowed."""
+    written = {n for _os, _oc, ns, nc in _hunks(repo, fork, reference, path) for n in range(ns, ns + nc)}
+    touched: set[int] = set()
+    for os_, oc, _ns, _nc in _hunks(repo, reference, "HEAD", path):
+        if oc:
+            touched |= written & set(range(os_, os_ + oc))
+        elif os_ + 1 in written:  # inserted after line os_: inside the new test, or right above it
+            touched.add(os_ + 1)
+    return sorted(touched)
 
 
 @dataclass
@@ -86,6 +110,7 @@ class Services:
     poll_interval: float = 30.0
     max_polls: int = 120
     overlap_poll: float = 120.0
+    test_scope: TestScope = field(default_factory=TestScope)  # which tests the red check and verify run (Settings page)
 
 
 def _tracker(s: Services):
@@ -123,8 +148,17 @@ def _summary(cases) -> dict:
             "errors": sum(c.status == "error" for c in cases), "skipped": sum(c.status == "skipped" for c in cases)}
 
 
-MARK_HELP = ('Mark each test with the id of its criterion: start the test method name with it (for example AC_1_rejects_zero_rounds) '
-             'or add @Tag("AC-1") above it.')
+def checks_reason(c: dict) -> str:
+    """What the fix loop's agent is told when the checks on the pull request failed (see ``GitHub.checks``)."""
+    details = c.get("details") or ""
+    return ("The checks on the pull request failed: " + ", ".join(c["failed"]) + ". "
+            + (f"This is what they reported:\n{details}\n\n" if details.strip() else "They reported no details. ")
+            + "Find the cause in the code and the tests and fix it. Run the failing tests by name first (they are often older tests that the "
+            "factory did not run), then the tests of this branch.")
+
+
+MARK_HELP = ('Mark each test with the id of its criterion: add @Tag("AC-1") above it and keep the method name plain '
+             '(only in a test framework without tags, put the id in the test name).')
 
 
 def _red_problems(matrix: dict, res: RunnerResult, characterization: bool = False) -> list[str]:
@@ -221,14 +255,15 @@ class Builtins:
         project = _project(rec)
         repo = Path(ws["repo"])
         sanitize_git(repo)
-        res = self.s.runner.run(repo, project["testCommand"], project.get("junitGlob", "junit.xml"))
+        cmd, what = scoped_command(project["testCommand"], repo, ws["base"], self.s.test_scope)
+        res = self.s.runner.run(repo, cmd, project.get("junitGlob", "junit.xml"))
         cases = [c for f in res.junit_files for c in parse_junit(f)]
         # the report shows method names only; a test may say which criterion it proves with @Tag or @DisplayName in its source
         cases = add_source_criteria(cases, repo, branch_test_files(repo, ws["base"]))
         keep = branch_test_filter(repo, ws["base"])  # not stored on self: Runs share this object and run in parallel threads
         out = rec.dir / "artifacts"
         out.mkdir(exist_ok=True)
-        (out / "test-output.log").write_text(res.output[-20000:])  # last run's build output, for humans and for the reason below
+        (out / "test-output.log").write_text(f"ran: {what}\n" + res.output[-20000:])  # last run's build output, for humans and for the reason below
         return repo, res, cases, keep
 
     def red_check(self, rec, inputs, params) -> dict:
@@ -279,13 +314,19 @@ class Builtins:
         if ci:
             return {"verdict": "fail", "reason": "these files must not be changed by the factory (CI, credentials, settings): " + ", ".join(ci)
                     + ". Undo the change to them. If the ticket really needs it, say so in the summary and a person will do it."}
+        if inputs.get("reviewRemarks"):  # a person reviewing the pull request may ask for a test to change; the commit message says who and why
+            return {"verdict": "pass", "reason": ""}
         # three dots = from the merge base: tests the base branch gained later (merged in by a conflict fix) are not ours
         protected = [f for f in _git(repo, "diff", "--name-only", f"origin/{ws['base']}...{red}").splitlines() if is_test_path(f)]
-        reference, conflicted = merged_baseline(repo, f"origin/{ws['base']}", red) if protected else (red, set())
-        protected = [f for f in protected if f not in conflicted]
-        changed = _git(repo, "diff", "--name-status", reference, "HEAD", "--", *protected).splitlines() if protected else []
+        reference, conflicted, fork = merged_baseline(repo, f"origin/{ws['base']}", red) if protected else (red, set(), red)
+        changed = []
+        for f in (f for f in protected if f not in conflicted):
+            touched = _touched_test_lines(repo, fork, reference, f)
+            if touched:
+                changed.append(f"{f} (line {touched[0]})" if len(touched) == 1 else f"{f} (lines {touched[0]}-{touched[-1]})")
         return {"verdict": "fail" if changed else "pass",
-                "reason": ("acceptance tests were changed after the red check: " + ", ".join(c.replace("\t", " ") for c in changed)) if changed else ""}
+                "reason": ("the new acceptance tests were changed after the red check: " + ", ".join(changed)
+                           + ". Undo those edits. Older tests in the same files may be adjusted.") if changed else ""}
 
     def overlap_check(self, rec, inputs, params) -> dict:
         """With the person's setting on, a ticket whose files are also being changed by an EARLIER unfinished ticket waits until that one is done.
@@ -308,9 +349,9 @@ class Builtins:
         repo = Path(ws["repo"])
         git_push(repo, ws["branch"], token=self.s.token)
         tracker = _tracker(self.s)
-        body = f"factory-run: {rec.run['runId']}\n\n{tracker.pr_reference(ticket)}"
-        pr = gh.open_pr(head=ws["branch"], base=params.get("base", ws["base"]), title=tracker.pr_title(ticket), body=body)
         matrix = json.loads((evidence / "trace.json").read_text())
+        body = render_pr_body(rec.run["runId"], ticket.get("title", ""), tracker.pr_reference(ticket), matrix)
+        pr = gh.open_pr(head=ws["branch"], base=params.get("base", ws["base"]), title=tracker.pr_title(ticket), body=body)
         (evidence / "comment.md").write_text(render_comment(rec.run["runId"], ticket.get("key", ticket["id"]), matrix, [pr["html_url"]]))
         try:
             result = tracker.report_pr(ticket, evidence, pr["html_url"])
@@ -322,25 +363,36 @@ class Builtins:
         return {"prNumber": pr["number"], "prUrl": pr["html_url"], "headSha": _git(repo, "rev-parse", "HEAD")}
 
     def follow_up(self, rec, inputs, params) -> dict:
-        """Watch the PR until it can merge. Failed checks and merge conflicts are the factory's job: they go back to the fix loop."""
+        """Watch the PR until it can merge. Failed checks, merge conflicts and remarks people write on the PR are the factory's job: they go
+        back to the fix loop. Remarks are not held until a "changes requested" review: each new one goes back as soon as it is seen."""
         gh, n = self.s.github, inputs["prNumber"]
+        seen = list(inputs.get("seenRemarks") or [])
+        if inputs.get("reviewRemarks"):  # the previous round handled remarks and its fix is pushed now: answer on the pull request
+            marker, body = remarks.reply(rec.run["runId"], inputs["reviewRemarks"], inputs.get("summary", ""), inputs.get("headSha") or gh.get_pr(n)["head"]["sha"])
+            gh.upsert_comment(n, marker, body)
+
+        def result(state: str, reason: str = "", failed: list | None = None, handed: list | None = None) -> dict:
+            return {"state": state, "failed": failed or [], "reason": reason, "reviewRemarks": handed or [], "seenRemarks": remarks.seen_after(seen, handed or [])}
+
         for i in range(self.s.max_polls):
             last_poll = i == self.s.max_polls - 1
+            new = remarks.unseen(gh.pr_remarks(n), seen)
+            if new:
+                return result("needs-fix", remarks.reason(new), handed=new)
             c = gh.checks(n)
             if c["state"] == "failure":
-                return {"state": "needs-fix", "failed": c["failed"], "reason": "The checks on the pull request failed: " + ", ".join(c["failed"])
-                        + ". Find the cause in the code and the tests, fix it, and run the tests."}
+                return result("needs-fix", checks_reason(c), c["failed"])
             if c["state"] == "success":
                 pr = gh.get_pr(n)
                 if pr.get("mergeable") is False or pr.get("mergeable_state") == "dirty":
-                    return {"state": "needs-fix", "failed": [], "reason": self._conflict_instructions(pr, inputs.get("workspace"))}
+                    return result("needs-fix", self._conflict_instructions(pr, inputs.get("workspace")))
                 if pr.get("mergeable") is None and not last_poll:
                     self.s.sleep(self.s.poll_interval)  # GitHub is still working out mergeability
                     continue
-                return {"state": "ready", "failed": [], "reason": ""}
+                return result("ready")
             if not last_poll:
                 self.s.sleep(self.s.poll_interval)
-        return {"state": "needs-human", "failed": [], "reason": f"timed out waiting for checks after {self.s.max_polls} polls"}
+        return result("needs-human", f"timed out waiting for checks after {self.s.max_polls} polls")
 
     def _conflict_instructions(self, pr: dict, ws: dict | None) -> str:
         """What the fix loop's agent is told when the branch conflicts with its base. The base is refreshed first, so the agent can merge it offline."""

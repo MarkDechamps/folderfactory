@@ -59,6 +59,8 @@ def test_comment_has_marker_and_one_row_per_criterion(tmp_path):
     assert text.count("| AC-") == 2
     assert "AC-1" in text and "fail" in text.lower()
     assert "https://example/pr/1" in text
+    people = text.split("For the engineer")[0]
+    assert "**What is happening:**" in people and "**What you can do:**" in people and "run-7" not in people.split("-->", 1)[1]
 
 
 def test_comment_is_capped_below_the_limit():

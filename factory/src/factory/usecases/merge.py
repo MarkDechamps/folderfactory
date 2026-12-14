@@ -7,6 +7,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from .. import remarks
+from ..builtins import checks_reason
 from ..engine import answer_gate, replay
 from ..runrecord import RunRecord, list_runs
 from ..workspace import diff_summary, refresh_base_note
@@ -101,16 +103,27 @@ class SweepMergeGates:
         choices = ((gate or {}).get("outputs") or {}).get("decision", {}).get("enum", [])
         if "merge" not in choices:
             return 0
-        out = replay(rec.flow(), rec).outputs
+        st = replay(rec.flow(), rec)
+        out = st.outputs
         pr = pull_request_of(out)
         if not pr:
             return 0
         d_pr = github.get_pr(pr["prNumber"])
         if d_pr.get("state") != "open" or d_pr.get("draft") or d_pr.get("merged") or d_pr["head"]["sha"] != pr["headSha"]:
             return 0
+        seen = st.blackboard.get("seenRemarks") or []
+        new = remarks.unseen(github.pr_remarks(pr["prNumber"]), seen)
+        if new and "changes" in choices:  # a person wrote on the pull request while it waits here: handle it now, do not merge
+            answer_gate(rec, gate["id"], {"decision": "changes", "reason": remarks.reason(new), "reviewRemarks": new,
+                                          "seenRemarks": remarks.seen_after(seen, new)})
+            return 1
         ws = (out.get("setup") or {}).get("workspace") or {}
         if d_pr.get("mergeable") is False or d_pr.get("mergeable_state") == "dirty":
             return self._send_back(rec, gate, choices, ws)
+        checks = github.checks(pr["prNumber"])
+        if checks["state"] == "failure" and "changes" in choices:  # a check went red after the follow-up said ready (re-run, late workflow)
+            answer_gate(rec, gate["id"], {"decision": "changes", "reason": checks_reason(checks)})
+            return 1
         if not self._safe_to_merge(d_pr, out, ws):
             return 0
         answer_gate(rec, gate["id"], {"decision": "merge"})
