@@ -302,6 +302,7 @@ def test_a_ticket_in_progress_says_what_it_is_doing_not_which_node_runs(tmp_path
               {"from": "repair-loop", "to": "implement", "when": {"route": "retry"}},
               {"from": "follow-up", "to": "merge-approval", "when": {"output": "state", "op": "eq", "value": "ready"}}])
     rec = RunRecord.create(tmp_path / "runs", ticket="gh-1", run_id="r1", flow=f, fs=Fs(fsync=False))
+    rec.set_status("running")
     assert progress(rec)["doing"] == "Adding tests"
     for nid, out in (("test-first", {}), ("implement", {})):
         rec.finish_attempt(rec.start_attempt(nid, implementation="agent"), "succeeded", outputs=out)
@@ -311,3 +312,55 @@ def test_a_ticket_in_progress_says_what_it_is_doing_not_which_node_runs(tmp_path
     rec.finish_attempt(rec.start_attempt("repair-loop", implementation="builtin"), "succeeded", outputs={"route": "retry"})
     rec.start_attempt("implement", implementation="agent")
     assert progress(rec)["doing"] == "Fixing a merge conflict with main"
+
+
+def test_a_queued_ticket_says_it_waits_for_a_free_place(tmp_path):
+    from factory.usecases.overview import progress
+    from helpers import agent_impl, flow, node
+    rec = RunRecord.create(tmp_path / "runs", ticket="gh-1", run_id="r1", flow=flow([node("setup", impls=[agent_impl()])], []), fs=Fs(fsync=False))
+    rec.set_status("queued")
+    assert progress(rec)["doing"].startswith("Queued: waiting for a free place")
+
+
+def test_the_history_tells_the_tickets_path_in_plain_words(tmp_path):
+    from factory.usecases.overview import summary
+    from helpers import agent_impl, flow, node
+    f = flow([node("implement", impls=[agent_impl()]), node("verify", impls=[{"type": "builtin", "name": "run-tests"}]),
+              node("fix-loop", kind="loop", maxAttempts=3), node("merge-approval", kind="gate", settings={"question": "Merge this PR?"})],
+             [{"from": "implement", "to": "verify"}, {"from": "verify", "to": "fix-loop", "when": {"output": "verdict", "op": "eq", "value": "fail"}},
+              {"from": "fix-loop", "to": "implement", "when": {"route": "retry"}},
+              {"from": "verify", "to": "merge-approval", "when": {"output": "verdict", "op": "eq", "value": "pass"}}])
+    rec = RunRecord.create(tmp_path / "runs", ticket="gh-1", run_id="r1", flow=f, fs=Fs(fsync=False))
+    for nid, out in (("implement", {}), ("verify", {"verdict": "fail", "reason": "AC-1: fail"}), ("fix-loop", {"route": "retry"}),
+                     ("implement", {}), ("verify", {"verdict": "pass"})):
+        rec.finish_attempt(rec.start_attempt(nid, implementation="builtin"), "succeeded", outputs=out)
+    gates = rec.dir / "gates"
+    gates.mkdir()
+    (gates / "merge-approval-1.json").write_text(json.dumps({"id": "merge-approval-1", "node": "merge-approval", "status": "open",
+                                                              "createdAt": "2999-01-01T00:00:00Z"}))
+    h = [(x["what"], x["result"]) for x in summary(rec)["history"]]
+    assert h == [("Adding the implementation", "done"), ("Running the tests", "some tests failed"), ("Fixing failing tests", "done"),
+                 ("Running the tests", "passed"), ("Waiting for you: Merge this PR?", "waiting for you")]
+
+
+def test_the_board_names_the_senior_check_and_what_it_decided(tmp_path):
+    from factory.usecases.overview import progress, summary
+    from helpers import agent_impl, flow, node
+    f = flow([node("verify", impls=[{"type": "builtin", "name": "run-tests"}]), node("fix-loop", kind="loop", maxAttempts=1),
+              node("judge-code", impls=[agent_impl()], origin="catalogue/judge"), node("implement", impls=[agent_impl()]),
+              node("escalate", kind="gate", settings={"question": "Retry or abort?"})],
+             [{"from": "verify", "to": "fix-loop", "when": {"output": "verdict", "op": "eq", "value": "fail"}},
+              {"from": "fix-loop", "to": "judge-code", "when": {"route": "exhausted"}},
+              {"from": "judge-code", "to": "implement", "when": {"output": "decision", "op": "eq", "value": "retry"}},
+              {"from": "judge-code", "to": "escalate", "when": {"output": "decision", "op": "eq", "value": "ask"}}])
+    rec = RunRecord.create(tmp_path / "runs", ticket="gh-1", run_id="r1", flow=f, fs=Fs(fsync=False))
+    rec.set_status("running")
+    for nid, out in (("verify", {"verdict": "fail", "reason": "AC-1: untested"}), ("fix-loop", {"route": "exhausted"})):
+        rec.finish_attempt(rec.start_attempt(nid, implementation="builtin"), "succeeded", outputs=out)
+    judging = rec.start_attempt("judge-code", implementation="agent")
+    assert progress(rec)["doing"] == "A senior check looks at why the work is stuck"  # not "Fixing failing tests": it fixes nothing itself
+    rec.finish_attempt(judging, "succeeded", outputs={"decision": "retry", "reason": "Link the test.",
+                                                       "judgment": "The tests pass; only the link to AC-1 was missing."})
+    assert progress(rec)["doing"] == "Trying again with the senior check's instruction"
+    assert ("A senior check looks at why the work is stuck", "The tests pass; only the link to AC-1 was missing.") in \
+        [(x["what"], x["result"]) for x in summary(rec)["history"]]

@@ -168,7 +168,7 @@ nav button.active .spinner { border-color: rgba(255,255,255,.35); border-top-col
 .stuck h4 { margin: 8px 0 2px; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: #7a4a00; }
 .stuck p, .stuck ul { margin: 2px 0 6px; } .stuck ul { padding-left: 20px; }
 
-.bcard.failed, .bcard.cancelled { cursor: pointer; }
+.bcard { cursor: pointer; }
 .bcard .bnode { overflow-wrap: anywhere; }
 .bcard .bdetails { display: grid; gap: 2px; font-size: 12px; border-top: 1px solid #e4e7ec; padding-top: 6px; overflow-wrap: anywhere; cursor: default; }
 
@@ -280,3 +280,20 @@ button.secondary { background: #fff; color: #000; border: 1px solid #000; } butt
 
 .debtchoice { display: grid; gap: 12px; margin-bottom: 10px; }
 .debtchoice textarea { display: block; width: 100%; box-sizing: border-box; margin: 6px 0; font: inherit; padding: 6px 8px; }
+
+/* Running tests: the step's segment widens and fills from earlier runs of the same kind (stripes move; without an estimate they only move). */
+.phasebar .segwrap.testing { flex: 5; }
+.phasebar .segwrap.testing .seg.running { background: #fdeeb0; position: relative; overflow: hidden; }
+.segfill { position: absolute; inset: 0 auto 0 0; width: 0; background: repeating-linear-gradient(45deg, #facf17 0 6px, #e8bb00 6px 12px);
+  background-size: 17px 17px; animation: stripes 1s linear infinite; transition: width 1.4s linear; }
+.segfill.unknown { width: 100%; opacity: .6; }
+@keyframes stripes { from { background-position: 0 0; } to { background-position: 17px 0; } }
+.testeta { font-size: 12px; }
+
+/* The ticket's history in an opened card: newest first, scrolls when long. */
+.history { list-style: none; margin: 0; padding: 0; max-height: 260px; overflow-y: auto; display: grid; gap: 4px; }
+.history li { display: grid; grid-template-columns: 3.2em 1fr; column-gap: 6px; padding: 3px 0; border-bottom: 1px solid #f0f0f0; }
+.history .htime { color: #667085; grid-row: span 2; }
+.history .hresult { color: #667085; font-size: 11px; }
+.history li.running .hwhat, .history li.waiting .hwhat { font-weight: 600; }
+.history li.failed .hresult, .history li.interrupted .hresult { color: #b42318; }

@@ -6,7 +6,6 @@ import json
 import re
 import shutil
 import xml.etree.ElementTree as ET
-from typing import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -47,14 +46,17 @@ def parse_junit(path: Path) -> list[Case]:
     return cases
 
 
-def build_trace_matrix(criteria: list[str], cases: list[Case]) -> dict:
+def build_trace_matrix(criteria: list[str], cases: list[Case], kinds: dict[str, str] | None = None) -> dict:
+    """Per criterion: its tests and a verdict. ``kinds`` says how each criterion is proven (see ``proofkinds``): a ``review`` criterion
+    without tests is confirmed by the code review, so its verdict is ``review`` and it counts as done here."""
     rows = []
-    counts = {"pass": 0, "fail": 0, "unproven": 0, "untested": 0}
+    counts = {"pass": 0, "fail": 0, "unproven": 0, "untested": 0, "review": 0}
     criteria = [canon(CRITERION.findall(c))[0] if CRITERION.search(c) else c for c in criteria]
     for crit in criteria:
         tests = [c for c in cases if crit in c.criteria]
+        kind = (kinds or {}).get(crit)
         if not tests:
-            verdict = "untested"
+            verdict = "review" if kind == "review" else "untested"
         elif any(t.status in ("failed", "error") for t in tests):
             verdict = "fail"
         elif any(t.status == "passed" for t in tests):
@@ -62,13 +64,13 @@ def build_trace_matrix(criteria: list[str], cases: list[Case]) -> dict:
         else:
             verdict = "unproven"
         counts[verdict] += 1
-        rows.append({"criterion": crit, "verdict": verdict,
+        rows.append({"criterion": crit, "verdict": verdict, **({"kind": kind} if kind else {}),
                      "tests": [{"name": f"{t.classname}.{t.name}" if t.classname else t.name, "status": t.status,
                                 **({"message": t.message} if t.message else {})} for t in tests]})
-    return {"rows": rows, "summary": {**counts, "ok": counts["pass"] == len(criteria) and bool(criteria)}}
+    return {"rows": rows, "summary": {**counts, "ok": counts["pass"] + counts["review"] == len(criteria) and bool(criteria)}}
 
 
-ICON = {"pass": "✅ pass", "fail": "❌ fail", "unproven": "⚠️ unproven", "untested": "⚠️ no test"}
+ICON = {"pass": "✅ pass", "fail": "❌ fail", "unproven": "⚠️ unproven", "untested": "⚠️ no test", "review": "👀 code review"}
 
 
 def _md(text: object, limit: int = 160) -> str:
@@ -85,7 +87,8 @@ SHOWN = 12  # criteria listed in the part people read; the rest are in the engin
 def _proof_words(row: dict) -> str:
     n = sum(1 for t in row["tests"] if t["status"] == "passed")
     return {"pass": f"proven ({n} {'test passes' if n == 1 else 'tests pass'})", "fail": "not proven: a test fails",
-            "unproven": "not proven: its tests did not run", "untested": "not proven: no test checks it yet"}[row["verdict"]]
+            "unproven": "not proven: its tests did not run", "untested": "not proven: no test checks it yet",
+            "review": "no test can check this; the code review confirmed it"}[row["verdict"]]
 
 
 def plain_evidence(matrix: dict, pr_url: str | None = None) -> dict:
@@ -94,23 +97,29 @@ def plain_evidence(matrix: dict, pr_url: str | None = None) -> dict:
     rows, s = matrix["rows"], matrix["summary"]
     n = len(rows)
     if s["ok"]:
+        by_review = s.get("review", 0)
+        how = "proven by tests that pass" if not by_review else f"proven: {n - by_review} by tests that pass, {by_review} by the code review"
         happening = "The work on this ticket is done. " + (f"All {n} acceptance criteria are" if n != 1 else "Its acceptance criterion is") + \
-            " proven by tests that pass." + (" The change is in a pull request." if pr_url else "")
+            f" {how}." + (" The change is in a pull request." if pr_url else "")
         can = "Nothing is needed from you here. The pull request waits for review and merge."
     else:
-        happening = f"{n - s['pass']} of {n} acceptance criteria are not proven yet. The factory keeps working on it."
+        happening = f"{n - s['pass'] - s.get('review', 0)} of {n} acceptance criteria are not proven yet. The factory keeps working on it."
         can = "Nothing yet. If the factory gets stuck, it asks for help in its Inbox."
     proven = [(r["criterion"], _proof_words(r)) for r in rows[:SHOWN]]
     more = f"and {n - SHOWN} more criteria, listed for the engineer below" if n > SHOWN else ""
     return {"happening": happening, "proven": proven, "more": more, "can": can}
 
 
-def render_pr_body(run_id: str, title: str, reference: str, matrix: dict) -> str:
-    """The pull request's description, in plain words (see ``plainwords``): what the ticket asks, how it is proven, what a reviewer can do."""
+def render_pr_body(run_id: str, title: str, reference: str, matrix: dict, decisions: list[str] | None = None) -> str:
+    """The pull request's description, in plain words (see ``plainwords``): what the ticket asks, how it is proven, which decisions the
+    factory took by itself when its rules got in the way (``decisions``, see ``judge``), what a reviewer can do."""
     p = plain_evidence(matrix)
+    took = ["**Decisions the factory took:** when its own rules blocked the work, a senior check decided this. Check that you agree.",
+            *[f"- {_md(d, 600)}" for d in decisions], ""] if decisions else []
     return "\n".join([
         f"**What the ticket asks:** {_md(title, 200)}. {reference}", "",
         "**How it is proven:**", *[f"- **{_md(c, 200)}**: {w}" for c, w in p["proven"]], *([f"- {p['more']}"] if p["more"] else []), "",
+        *took,
         "**What you can do:** review the change. When something must change, write a remark on this pull request: the factory picks it up "
         "within a minute, makes the change and answers here.", "",
         "#### For the engineer", f"factory-run: {run_id}. The tests behind each criterion are listed in the evidence comment on the ticket.", ""])
@@ -143,16 +152,16 @@ def render_comment(run_id: str, ticket: str, matrix: dict, pr_urls: list[str] | 
 
 
 def write_bundle(root: Path, *, run_id: str, ticket: str, criteria: list[str], junit_files: list[Path],
-                 pr_urls: list[str] | None = None, keep: Callable[[Case], bool] | None = None) -> Path:
+                 pr_urls: list[str] | None = None, matrix: dict | None = None) -> Path:
+    """The evidence on disk: the JUnit files, the trace matrix, the comment. ``matrix`` is the one the verdict was taken from (it knows the
+    test map and each criterion's kind); without it the matrix is built from the JUnit files alone."""
     out = Path(root) / run_id
     (out / "junit").mkdir(parents=True, exist_ok=True)
     cases: list[Case] = []
     for f in junit_files:
         cases += parse_junit(f)
         shutil.copyfile(f, out / "junit" / Path(f).name)
-    if keep:
-        cases = [c for c in cases if keep(c)]
-    matrix = build_trace_matrix(criteria, cases)
+    matrix = matrix or build_trace_matrix(criteria, cases)
     (out / "trace.json").write_text(json.dumps(matrix, indent=2, sort_keys=True) + "\n")
     (out / "comment.md").write_text(render_comment(run_id, ticket, matrix, pr_urls))
     manifest = {"schemaVersion": 1, "runId": run_id, "ticket": ticket, "ok": matrix["summary"]["ok"],

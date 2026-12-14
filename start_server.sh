@@ -144,6 +144,15 @@ for name in $secret_names; do
   fi
 done
 
+# The web UI is built output (ui/dist, not in git): build it when it is missing or older than its sources, for example after a git pull.
+# Before the old server stops, so a failed build leaves it running.
+ui="$here/factory/ui"
+if [ ! -f "$ui/dist/index.html" ] || [ -n "$(find "$ui/src" "$ui/index.html" "$ui/package.json" "$ui"/vite.config.* "$ui"/tsconfig*.json \
+     -newer "$ui/dist/index.html" -print -quit 2>/dev/null)" ]; then
+  echo "Building the web UI (its sources changed)..." >&2
+  "$here/factory/build_ui.sh" >&2 || { echo "The web UI did not build; see the output above." >&2; exit 1; }
+fi
+
 if [ -n "$pids" ]; then
   echo "Stopping running server (pid $pids)..." >&2
   kill $pids

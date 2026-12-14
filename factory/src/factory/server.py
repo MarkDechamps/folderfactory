@@ -17,6 +17,7 @@ from pydantic import BaseModel
 
 from . import glossary as glossary_lib
 from .engine import Engine, LeaseHeld, recover
+from .runcontext import PROVIDERS
 from .runrecord import RunRecord, list_runs
 from .usecases import errors
 from .usecases.inbox import AnswerInboxItem, AskAboutInboxItem, ListInbox, proof_rows  # noqa: F401  (proof_rows is re-exported)
@@ -154,7 +155,7 @@ class Worker:
             if rec.run["status"] != "queued":
                 continue
             try:
-                Engine(self.make_agent(), builtins=self.builtins, should_stop=self._stop.is_set).run(rec)
+                Engine(self.make_agent(), builtins=self.builtins, computed=PROVIDERS, should_stop=self._stop.is_set).run(rec)
                 done += 1
             except LeaseHeld:
                 continue
@@ -163,7 +164,7 @@ class Worker:
     def _run_one(self, rec: RunRecord, key: str) -> None:
         leased = False
         try:
-            Engine(self.make_agent(), builtins=self.builtins, should_stop=self._stop.is_set, cancelled=lambda: key in self._cancel).run(rec)
+            Engine(self.make_agent(), builtins=self.builtins, computed=PROVIDERS, should_stop=self._stop.is_set, cancelled=lambda: key in self._cancel).run(rec)
             self._retro(rec.dir)
         except LeaseHeld:
             leased = True

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "ticket-to-proven-pr",
   "bundleVersion": "0.2.0",
-  "description": "Ticket in, reviewed and test-proven PR out: grill, plan Gate, red tests first, implement, verify, guard, review, PR, follow-up, merge Gate, retro queue. Project specifics (repos, test command) live in the Project's project.json, not here.",
+  "description": "Ticket in, reviewed and test-proven PR out: grill, plan Gate, red tests first, implement, verify, guard, review, a senior check before any escalation, PR, follow-up, merge Gate, retro queue. Project specifics (repos, test command) live in the Project's project.json, not here.",
   "flow": "flow.json",
   "flowSchemaVersion": 1,
   "parameters": [

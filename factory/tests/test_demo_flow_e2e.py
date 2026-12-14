@@ -12,6 +12,7 @@ from factory.builtins import Builtins, Services, UnsafeLocalRunner
 from factory.bundle import instantiate_bundle
 from factory.engine import Engine, answer_gate, answer_input
 from factory.github import GitHub
+from factory.runcontext import PROVIDERS
 from factory.runrecord import Fs, RunRecord
 from factory.workspace import WorkspaceService
 
@@ -25,8 +26,9 @@ TICKET = {"id": "gh-12", "number": 12, "title": "Add numbers"}
 class ScriptedAgent:
     """Plays every agent node of the demo flow by editing the Workspace like an agent would."""
 
-    def __init__(self, *, implement_fixes_on_retry=True, review_verdicts=("pass",), test_review_verdicts=("pass",)):
+    def __init__(self, *, implement_fixes_on_retry=True, review_verdicts=("pass",), test_review_verdicts=("pass",), judgments=()):
         self.calls: dict[str, list] = {}
+        self.judgments = list(judgments)  # what the senior check decides, in order; when none is left it asks a person
         self.fixes = implement_fixes_on_retry
         self.reviews = list(review_verdicts)
         self.test_reviews = list(test_review_verdicts)
@@ -57,6 +59,8 @@ class ScriptedAgent:
         if nid == "review":
             v = self.reviews.pop(0) if self.reviews else "pass"
             return AgentResult({"verdict": v, "findings": [], "reason": "" if v == "pass" else "fix the thing the reviewer found"})
+        if nid.startswith("judge"):
+            return AgentResult(self.judgments.pop(0) if self.judgments else {"decision": "ask", "judgment": "A person must decide.", "reason": ""})
         raise AssertionError(f"unexpected agent node {nid}")
 
 
@@ -87,7 +91,7 @@ def drive(rec, agent, services, answers=ANSWERS, max_rounds=20):
     """Run, answering every question and Gate like a patient human, until the Run stops for good."""
     for _ in range(max_rounds):
         rec = RunRecord.load(rec.dir, fs=Fs(fsync=False))
-        status = Engine(agent, builtins=Builtins(services)).run(rec)
+        status = Engine(agent, builtins=Builtins(services), computed=PROVIDERS).run(rec)
         rec = RunRecord.load(rec.dir, fs=Fs(fsync=False))
         if status in ("succeeded", "failed", "aborted"):
             return rec
@@ -144,8 +148,11 @@ def test_stuck_run_escalates_and_stops_when_the_human_aborts(world):
     assert rec.run["status"] == "aborted"  # the human chose abort: that is not a failure
     assert "escalate" in rec.run["reason"] and "Aborted by you" in rec.run["reason"]
     seq = names(rec)
-    assert seq.count("implement") == 4  # first try + 3 loop retries
+    assert seq.index("judge-code") < seq.index("escalate")  # a senior check looked at it first, and asked a person
+    assert 2 <= seq.count("implement") <= 4  # first try + loop retries; a round that changed nothing ends the loop early
     assert "open-pr" not in seq and not fake.prs  # nothing was published
+    gate = json.loads((rec.dir / "gates" / "escalate-1.json").read_text())
+    assert "A person must decide." in gate["question"]  # the person sees the senior check's assessment with the question
 
 
 def test_review_failure_loops_back_to_implement(world):
@@ -232,7 +239,8 @@ class Characterizing(ScriptedAgent):
         nid = node["id"]
         if nid == "plan":
             self.calls.setdefault(nid, []).append(inputs)
-            return AgentResult({"plan": "## In short\nNo new behaviour is built: this adds tests for what already works.", "characterization": True})
+            return AgentResult({"plan": "## In short\nNo new behaviour is built: this adds tests for what already works.",
+                                "proofKinds": {"AC-1": "guard", "AC-2": "guard"}})
         if nid == "test-first":
             self.calls.setdefault(nid, []).append(inputs)
             repo = Path(inputs["workspace"]["repo"])
@@ -266,8 +274,38 @@ def test_a_ticket_not_marked_as_characterization_still_needs_its_tests_to_fail_f
                 return AgentResult({"plan": "1. tests. 2. implement."})  # does not claim the behaviour exists
             return super().run(node, impl, inputs, attempt)
 
-    with pytest.raises(KeyError):  # the red check refuses passing tests and, after its rounds, asks a person: that gate is not in `ANSWERS`
+    with pytest.raises(KeyError):  # the red check refuses passing tests and, after its rounds and a senior check, asks a person: that gate is not in `ANSWERS`
         drive(rec, PassingTestsWithoutTheMark(), services)
+
+
+def test_the_senior_check_unblocks_a_wrongly_classified_ticket_without_a_person(world):
+    rec, services, fake, remote = world
+
+    class PassingTestsWithoutTheMark(Characterizing):
+        def run(self, node, impl, inputs, attempt):
+            if node["id"] == "plan":
+                self.calls.setdefault("plan", []).append(inputs)
+                return AgentResult({"plan": "1. tests. 2. implement."})  # says new behaviour, but it already exists
+            return super().run(node, impl, inputs, attempt)
+
+    agent = PassingTestsWithoutTheMark(judgments=[{"decision": "recheck", "reason": "", "proofKinds": {"AC-1": "guard", "AC-2": "guard"},
+                                                   "judgment": "Both criteria already work today, so their tests pass before the change."}])
+    rec = drive(rec, agent, services)
+    assert rec.run["status"] == "succeeded", (rec.run.get("reason"), names(rec))
+    seq = names(rec)
+    assert seq.count("judge-tests") == 1 and not any(n.startswith("escalate") for n in seq)
+    assert "red-loop" in seq and seq.count("red-check") >= 2  # the check ran again with the corrected kinds and passed
+    assert "caseFile" in agent.calls["judge-tests"][0] and "red-check" in agent.calls["judge-tests"][0]["caseFile"]
+    assert "Both criteria already work today" in fake.prs[1]["body"]  # the pull request says what the factory decided by itself
+
+
+def test_a_persons_note_reaches_the_next_step_whatever_they_decided(world):
+    rec, services, fake, remote = world
+    agent = ScriptedAgent(implement_fixes_on_retry=False)
+    answers = {**ANSWERS, "escalate": [{"decision": "retry", "note": "Use addition, not subtraction."}, {"decision": "abort"}]}
+    drive(rec, agent, services, answers=answers)
+    notes = [c.get("personNote") for c in agent.calls["implement"]]
+    assert notes.count("A person answered 'retry' at 'Escalate' and wrote this for you: Use addition, not subtraction.") == 1  # read once, then gone
 
 
 def test_the_tests_are_reviewed_before_they_are_locked_and_a_defect_sends_them_back_to_be_rewritten(world):

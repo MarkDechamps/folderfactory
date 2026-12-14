@@ -14,9 +14,22 @@
     "plan": {
       "type": "string"
     },
-    "characterization": {
-      "type": "boolean",
+    "testMap": {
+      "type": "object",
+      "description": "{\"AC-1\": [\"ClassName.methodName\", ...]}: which tests prove which criterion",
       "x-optional": true
+    },
+    "proofKinds": {
+      "type": "object",
+      "additionalProperties": {
+        "enum": [
+          "change",
+          "guard",
+          "review"
+        ]
+      },
+      "x-optional": true,
+      "description": "{\"AC-1\": \"change\" | \"guard\" | \"review\"}: how each criterion is proven (change: its test fails before the change and passes after; guard: it already works and its test passes before and after; review: no test can observe it, the code review confirms it)"
     }
   },
   "outputs": {
@@ -34,7 +47,7 @@
     {
       "type": "agent",
       "maxTurns": 20,
-      "prompt": "The acceptance tests were just written. After this step nobody may change them (a guard rejects any later edit), so this is the last moment to fix them. Read the tests this branch adds or changes (`git diff origin/<base>...HEAD`, test files only). Do NOT run builds or tests. Verdict fail ONLY for a defect in the tests: (1) a criterion has no test that really checks it; (2) a test proves nothing (asserts nothing, is always true, or only checks what it just set up itself); (3) the marks are wrong: a test carries the id of another criterion, the same id means different things in different files, or an id does not belong to this ticket's criteria; (4) a test depends on something other than the code: git history or git state, the build tool, the network, or files outside the repository (for example a test that runs `git diff` or `mvn`); (5) a test class that the plan did not ask for. Do not fail for style or naming taste. If `characterization` is true, tests that pass today are expected and correct. A criterion that no test can check (for example 'the build passes' or 'no production code changes') is not the tests' fault: do not ask for a test for it. `reason`: empty when the verdict is pass; otherwise a self-contained brief for the engineer who rewrites the tests: every defect, in which file, and what to change. Tests only; never ask for production code. Check EVERY test method one by one against the criteria, and report ALL defects in this single pass, never only the first one you find: build a table of test method, its mark, the criterion it really checks, and compare. Each extra round costs money and the number of rounds is limited."
+      "prompt": "The acceptance tests were just written. After this step nobody may change them (a guard rejects any later edit), so this is the last moment to fix them. Read the tests this branch adds or changes (`git diff origin/<base>...HEAD`, test files only). Do NOT run builds or tests. Verdict fail ONLY for a defect in the tests: (1) a criterion has no test that really checks it; (2) a test proves nothing (asserts nothing, is always true, or only checks what it just set up itself); (3) `testMap` is wrong: it links a test to a criterion the test does not check, names a test that does not exist, or uses an id that does not belong to this ticket's criteria (test code carries no criterion ids: no @Tag, no ids in names; do not ask for them); (4) a test depends on something other than the code: git history or git state, the build tool, the network, or files outside the repository (for example a test that runs `git diff` or `mvn`); (5) a test class that the plan did not ask for. Do not fail for style or naming taste. `proofKinds` says how each criterion is proven: tests of a `guard` criterion pass today by design (they pin behaviour that already works) and are correct; a `review` criterion has no test, and that is correct (the code review confirms it). A criterion that no test can check (for example 'the build passes' or 'no production code changes') is not the tests' fault: do not ask for a test for it, and say in `reason` that it should be `review`. `reason`: empty when the verdict is pass; otherwise a self-contained brief for the engineer who rewrites the tests: every defect, in which file, and what to change. Tests only; never ask for production code. Check EVERY test method one by one against the criteria, and report ALL defects in this single pass, never only the first one you find: build a table of test method, the criterion `testMap` links it to, the criterion it really checks, and compare. Each extra round costs money and the number of rounds is limited."
     }
   ]
 }

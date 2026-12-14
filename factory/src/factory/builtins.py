@@ -16,11 +16,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from . import remarks
+from . import proofkinds, remarks, runcontext, testmap
 from .evidence import build_trace_matrix, parse_junit, render_comment, render_pr_body, write_bundle
 from .github import GitHub
 from .sandbox import Mount, Profile, docker_run_args
 from .testscope import TestScope, scoped_command
+from .testtimes import Timed, kind_of
 from .testtags import add_source_criteria
 from .workspace import WorkspaceService, branch_name, changed_protected_paths, git_push, sanitize_git, refresh_base_note, merged_baseline, _git
 
@@ -157,31 +158,56 @@ def checks_reason(c: dict) -> str:
             "factory did not run), then the tests of this branch.")
 
 
-MARK_HELP = ('Mark each test with the id of its criterion: add @Tag("AC-1") above it and keep the method name plain '
-             '(only in a test framework without tags, put the id in the test name).')
+MARK_HELP = testmap.HELP
 
 
-def _red_problems(matrix: dict, res: RunnerResult, characterization: bool = False) -> list[str]:
-    """Why the red check is not red yet: every Acceptance criterion needs a marked test that FAILS by assertion on the unchanged baseline.
-    For a ticket whose plan says the behaviour already exists (``characterization``), the tests must PASS instead: they pin what works today."""
+def _red_sha(rec) -> str | None:
+    try:
+        return json.loads((rec.dir / "artifacts" / "red.json").read_text("utf-8")).get("sha")
+    except (OSError, ValueError):
+        return None
+
+
+DISPUTE_HELP = ("If you are sure this rule is wrong for this ticket (for example a criterion already works today, no test can observe it, or a "
+                "criterion requires the locked test to change), do not bend the work to pass the check: say why in your `dispute` output, and a "
+                "senior check decides.")
+
+
+def _red_problems(matrix: dict, res: RunnerResult) -> list[str]:
+    """Why the red check is not red yet. How a criterion must behave on the unchanged baseline depends on its kind (see ``proofkinds``):
+    a ``change`` criterion needs a linked test that FAILS by assertion, a ``guard`` criterion needs linked tests that PASS (they pin what works
+    today), a ``review`` criterion needs no test (the code review confirms it)."""
     if not res.junit_files:
         return ["the build produced no test results, so no test could run (build or compile error?). Build output tail:\n" + res.output[-1500:]]
     problems = []
     for row in matrix["rows"]:
-        if row["verdict"] == "untested":
-            problems.append(f"{row['criterion']} has no test marked with its id. {MARK_HELP}")
+        kind = row.get("kind", "change")
+        if kind == "review":
             continue
-        if characterization:
+        if row["verdict"] == "untested":
+            problems.append(f"{row['criterion']} has no test linked to it. {MARK_HELP}")
+            continue
+        if kind == "guard":
             bad = [f"{t['name']} ({t['status']})" for t in row["tests"] if t["status"] in ("failed", "error")]
             if bad:
-                problems.append(f"{row['criterion']}: the plan says this behaviour already exists, but its tests fail on the unchanged code: {', '.join(bad)}. "
-                                "Either the behaviour is missing (then the plan is wrong) or the test is wrong: fix the test.")
+                problems.append(f"{row['criterion']}: the plan says this behaviour already works, but its tests fail on the unchanged code: {', '.join(bad)}. "
+                                f"If the test is wrong, fix it. If the behaviour really is missing, the plan is wrong: {DISPUTE_HELP}")
             continue
         bad = [f"{t['name']} ({t['status']})" for t in row["tests"] if t["status"] != "failed"]
         if bad:
-            kind = "errored instead of failing" if any("(error)" in b for b in bad) else "did not fail on the baseline"
-            problems.append(f"{row['criterion']}: {kind}: {', '.join(bad)}")
+            why = "errored instead of failing" if any("(error)" in b for b in bad) else "did not fail on the baseline"
+            problems.append(f"{row['criterion']}: {why}: {', '.join(bad)}. {DISPUTE_HELP}")
     return problems
+
+
+def _kinds(inputs: dict) -> dict[str, str]:
+    return proofkinds.resolve(inputs["acceptanceCriteria"], inputs.get("proofKinds"), bool(inputs.get("characterization")))
+
+
+def _waived_paths(waivers: object, rule: str) -> set[str]:
+    """Files a senior check exempted from one rule, each with a written reason (see the ``judge`` step). The CI and credentials rule is never
+    waived: the guard checks it before it reads any waiver."""
+    return {str(w["path"]) for w in waivers or [] if isinstance(w, dict) and w.get("rule") == rule and w.get("path") and w.get("why")}
 
 
 _TEST_DIRS = {"test", "tests", "__tests__", "e2e", "spec", "specs", "it", "integration-test"}
@@ -220,8 +246,18 @@ class Builtins:
         }
 
     def run(self, name: str, rec, attempt, inputs: dict, params: dict) -> dict:
-        fn = self._table[name]
-        return fn(rec, inputs, params)
+        out = self._table[name](rec, inputs, params)
+        if "verdict" in out and "checkedSha" in out:
+            out["stalled"] = self._stalled(rec, attempt.node, out)
+        return out
+
+    @staticmethod
+    def _stalled(rec, node: str, out: dict) -> bool:
+        """A check that fails on the same commit with the same complaint as its previous run: another round of the same work cannot change the
+        outcome (the worker changed nothing). The loop then hands over at once (see ``Engine._pointless``)."""
+        prev = [a for a in rec.attempts(node) if a["status"] == "succeeded"]
+        last = (rec.read_outputs(node, prev[-1]["number"]) or {}) if prev else {}
+        return out["verdict"] == "fail" and last.get("checkedSha") == out["checkedSha"] and last.get("reason") == out["reason"]
 
     # -- workspace ---------------------------------------------------------------
 
@@ -251,15 +287,19 @@ class Builtins:
 
     # -- proof ---------------------------------------------------------------------
 
-    def _run_tests(self, rec, ws: dict):
+    def _run_tests(self, rec, ws: dict, step: str, given_map: object = None):
         project = _project(rec)
         repo = Path(ws["repo"])
         sanitize_git(repo)
         cmd, what = scoped_command(project["testCommand"], repo, ws["base"], self.s.test_scope)
-        res = self.s.runner.run(repo, cmd, project.get("junitGlob", "junit.xml"))
+        with Timed(rec.dir, kind_of(project["testCommand"], cmd), step):  # the board fills the step's bar from earlier runs of this kind
+            res = self.s.runner.run(repo, cmd, project.get("junitGlob", "junit.xml"))
         cases = [c for f in res.junit_files for c in parse_junit(f)]
-        # the report shows method names only; a test may say which criterion it proves with @Tag or @DisplayName in its source
-        cases = add_source_criteria(cases, repo, branch_test_files(repo, ws["base"]))
+        # The report shows method names only. Which criterion a test proves is in the Run's test map (see testmap); Runs whose tests still
+        # carry @Tag or @DisplayName marks are read from the source as well.
+        files = branch_test_files(repo, ws["base"])
+        red_sha = "HEAD" if step == "red-check" else _red_sha(rec)
+        cases = testmap.apply(add_source_criteria(cases, repo, files), testmap.current(rec.dir, given_map, repo, red_sha, files))
         keep = branch_test_filter(repo, ws["base"])  # not stored on self: Runs share this object and run in parallel threads
         out = rec.dir / "artifacts"
         out.mkdir(exist_ok=True)
@@ -268,29 +308,24 @@ class Builtins:
 
     def red_check(self, rec, inputs, params) -> dict:
         ws, criteria = inputs["workspace"], inputs["acceptanceCriteria"]
-        repo, res, cases, keep = self._run_tests(rec, ws)
+        repo, res, cases, keep = self._run_tests(rec, ws, "red-check", inputs.get("testMap"))
         sha = _git(repo, "rev-parse", "HEAD")
-        matrix = build_trace_matrix(criteria, [c for c in cases if keep(c)])
-        problems = _red_problems(matrix, res, characterization=bool(inputs.get("characterization")))
+        matrix = build_trace_matrix(criteria, [c for c in cases if keep(c)], _kinds(inputs))
+        problems = _red_problems(matrix, res)
         (rec.dir / "artifacts").mkdir(exist_ok=True)
         (rec.dir / "artifacts" / "red.json").write_text(json.dumps({"sha": sha, "rows": matrix["rows"], "problems": problems, "failing": _failing(cases)}, indent=2))
-        reason = "; ".join(problems)
-        return {"verdict": "fail" if problems else "pass", "reason": reason, "redSha": sha, "stalled": self._stalled(rec, sha, reason, problems)}
-
-    @staticmethod
-    def _stalled(rec, sha: str, reason: str, problems: list[str]) -> bool:
-        """Same commit, same complaint as the previous red-check: another test-first round cannot change the outcome. Say so, so the flow escalates."""
-        prev = [a for a in rec.attempts("red-check") if a["status"] == "succeeded"]
-        last = (rec.read_outputs("red-check", prev[-1]["number"]) or {}) if prev else {}
-        return bool(problems) and last.get("redSha") == sha and last.get("reason") == reason
+        return {"verdict": "fail" if problems else "pass", "reason": "; ".join(problems), "redSha": sha, "checkedSha": sha}
 
     def run_tests(self, rec, inputs, params) -> dict:
         ws, criteria, ticket = inputs["workspace"], inputs["acceptanceCriteria"], inputs["ticket"]
-        repo, res, cases, keep = self._run_tests(rec, ws)
-        matrix = build_trace_matrix(criteria, [c for c in cases if keep(c)])
+        repo, res, cases, keep = self._run_tests(rec, ws, "run-tests", inputs.get("testMap"))
+        matrix = build_trace_matrix(criteria, [c for c in cases if keep(c)], _kinds(inputs))
         bundle = write_bundle(rec.dir / "evidence", run_id=rec.run["runId"], ticket=ticket["id"], criteria=criteria,
-                              junit_files=res.junit_files, keep=keep)
-        problems = [f"{r['criterion']}: {r['verdict']}" for r in matrix["rows"] if r["verdict"] != "pass"]
+                              junit_files=res.junit_files, matrix=matrix)
+        problems = [f"{r['criterion']}: {r['verdict']}" for r in matrix["rows"] if r["verdict"] not in ("pass", "review")]
+        if any(r["verdict"] == "untested" for r in matrix["rows"]):
+            problems.append("'untested' means that no test is linked to the criterion: the tests may pass, but the factory cannot tell which "
+                            "test proves it. Do not change the tests for this. " + MARK_HELP)
         broken = _regressions(rec, cases)
         if broken:
             shown = ", ".join(broken[:5]) + (f" and {len(broken) - 5} more" if len(broken) > 5 else "")
@@ -304,7 +339,7 @@ class Builtins:
         if not res.junit_files:
             problems.append("no test results were produced (build failure?): " + res.output[-200:])
         return {"verdict": "fail" if problems else "pass", "reason": "; ".join(problems),
-                "report": _summary(cases), "evidence": str(bundle)}
+                "report": _summary(cases), "evidence": str(bundle), "checkedSha": _git(repo, "rev-parse", "HEAD")}
 
     def test_guard(self, rec, inputs, params) -> dict:
         ws, red = inputs["workspace"], inputs["redSha"]
@@ -314,19 +349,21 @@ class Builtins:
         if ci:
             return {"verdict": "fail", "reason": "these files must not be changed by the factory (CI, credentials, settings): " + ", ".join(ci)
                     + ". Undo the change to them. If the ticket really needs it, say so in the summary and a person will do it."}
+        head = _git(repo, "rev-parse", "HEAD")
         if inputs.get("reviewRemarks"):  # a person reviewing the pull request may ask for a test to change; the commit message says who and why
-            return {"verdict": "pass", "reason": ""}
+            return {"verdict": "pass", "reason": "", "checkedSha": head}
+        waived = _waived_paths(inputs.get("waivers"), "guard")
         # three dots = from the merge base: tests the base branch gained later (merged in by a conflict fix) are not ours
         protected = [f for f in _git(repo, "diff", "--name-only", f"origin/{ws['base']}...{red}").splitlines() if is_test_path(f)]
         reference, conflicted, fork = merged_baseline(repo, f"origin/{ws['base']}", red) if protected else (red, set(), red)
         changed = []
-        for f in (f for f in protected if f not in conflicted):
+        for f in (f for f in protected if f not in conflicted and f not in waived):
             touched = _touched_test_lines(repo, fork, reference, f)
             if touched:
                 changed.append(f"{f} (line {touched[0]})" if len(touched) == 1 else f"{f} (lines {touched[0]}-{touched[-1]})")
-        return {"verdict": "fail" if changed else "pass",
+        return {"verdict": "fail" if changed else "pass", "checkedSha": head,
                 "reason": ("the new acceptance tests were changed after the red check: " + ", ".join(changed)
-                           + ". Undo those edits. Older tests in the same files may be adjusted.") if changed else ""}
+                           + ". Undo those edits. Older tests in the same files may be adjusted. " + DISPUTE_HELP) if changed else ""}
 
     def overlap_check(self, rec, inputs, params) -> dict:
         """With the person's setting on, a ticket whose files are also being changed by an EARLIER unfinished ticket waits until that one is done.
@@ -350,7 +387,7 @@ class Builtins:
         git_push(repo, ws["branch"], token=self.s.token)
         tracker = _tracker(self.s)
         matrix = json.loads((evidence / "trace.json").read_text())
-        body = render_pr_body(rec.run["runId"], ticket.get("title", ""), tracker.pr_reference(ticket), matrix)
+        body = render_pr_body(rec.run["runId"], ticket.get("title", ""), tracker.pr_reference(ticket), matrix, runcontext.decisions(rec, rec.flow()))
         pr = gh.open_pr(head=ws["branch"], base=params.get("base", ws["base"]), title=tracker.pr_title(ticket), body=body)
         (evidence / "comment.md").write_text(render_comment(rec.run["runId"], ticket.get("key", ticket["id"]), matrix, [pr["html_url"]]))
         try:

@@ -42,7 +42,7 @@ def test_trace_matrix_verdicts(tmp_path):
     assert v["AC-3"] == "pass"
     assert v["AC-4"] == "unproven"  # only skipped
     assert v["AC-5"] == "untested"  # no tagged test at all
-    assert m["summary"] == {"pass": 1, "fail": 2, "unproven": 1, "untested": 1, "ok": False}
+    assert m["summary"] == {"pass": 1, "fail": 2, "unproven": 1, "untested": 1, "review": 0, "ok": False}
 
 
 def test_all_green_matrix_is_ok(tmp_path):

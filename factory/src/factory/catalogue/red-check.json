@@ -12,9 +12,22 @@
         "type": "string"
       }
     },
-    "characterization": {
-      "type": "boolean",
+    "testMap": {
+      "type": "object",
+      "description": "{\"AC-1\": [\"ClassName.methodName\", ...]}: which tests prove which criterion",
       "x-optional": true
+    },
+    "proofKinds": {
+      "type": "object",
+      "additionalProperties": {
+        "enum": [
+          "change",
+          "guard",
+          "review"
+        ]
+      },
+      "x-optional": true,
+      "description": "{\"AC-1\": \"change\" | \"guard\" | \"review\"}: how each criterion is proven (change: its test fails before the change and passes after; guard: it already works and its test passes before and after; review: no test can observe it, the code review confirms it)"
     }
   },
   "outputs": {
@@ -32,6 +45,10 @@
     },
     "stalled": {
       "type": "boolean",
+      "x-optional": true
+    },
+    "checkedSha": {
+      "type": "string",
       "x-optional": true
     }
   },

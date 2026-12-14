@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "revision": 2,
+  "revision": 3,
   "name": "ticket-to-proven-pr",
   "description": "Ticket in, test-proven PR out.",
   "nodes": [
@@ -65,11 +65,57 @@
       "title": "Fix and retry"
     },
     {
+      "id": "judge-tests-budget",
+      "use": "loop",
+      "title": "Senior check budget (tests)",
+      "maxAttempts": 2
+    },
+    {
+      "id": "judge-tests",
+      "use": "judge",
+      "title": "Senior check (tests)",
+      "outputs": {
+        "decision": {
+          "enum": [
+            "retry",
+            "recheck",
+            "accept",
+            "replan",
+            "ask"
+          ]
+        }
+      }
+    },
+    {
+      "id": "judge-code-budget",
+      "use": "loop",
+      "title": "Senior check budget (code)",
+      "maxAttempts": 2
+    },
+    {
+      "id": "judge-code",
+      "use": "judge",
+      "title": "Senior check (code)",
+      "outputs": {
+        "decision": {
+          "enum": [
+            "retry",
+            "recheck",
+            "replan",
+            "ask"
+          ]
+        }
+      }
+    },
+    {
       "id": "escalate",
       "use": "approval",
       "title": "Escalate",
       "settings": {
-        "question": "The Run is stuck after several attempts. Retry or abort?"
+        "question": "The factory could not solve this by itself. Retry (write in your comment what must change; the next step reads it) or abort?",
+        "context": [
+          "judgment"
+        ]
       },
       "outputs": {
         "decision": {
@@ -85,7 +131,10 @@
       "use": "approval",
       "title": "Escalate (tests)",
       "settings": {
-        "question": "The tests could not be shown to fail for the right reasons after several attempts. Retry writing them, accept them as they are (use this when the tests are meant to pass already, for example tests that pin existing behaviour), or abort?"
+        "question": "The tests could not be made ready by the factory itself. Retry writing them (write in your comment what must change; the next step reads it), accept them as they are, or abort?",
+        "context": [
+          "judgment"
+        ]
       },
       "outputs": {
         "decision": {
@@ -103,7 +152,7 @@
       "implementations": [
         {
           "type": "agent",
-          "prompt": "Review the change on this branch against the plan and the project glossary. Verdict fail only for real defects (correctness, missing criteria, security, or a rule the repository's own documents state for changes like this one: a required CHANGELOG entry, a required test in the module that changed, glossary names); list findings with file and line. The acceptance tests are locked: the engineer may not change them (a guard rejects it), and they were already checked. Never fail the review for the wording, marks, names or structure of tests and never ask for changes to test files; mention such remarks in `findings` only. The verdict is about the production code, the criteria and the repository's rules. Also check the whole branch for these, and fail only when a concrete instance exists (name file and line): dead code this change made unused; leftovers from earlier attempts or review rounds (abandoned approaches, commented-out code, debug output, temporary files, added TODOs); duplicated logic that should be shared; a shortcut that was taken instead of doing it properly (hard-coded value, swallowed error, skipped case, copy-paste, unverified workaround). Missed simplicity that is only a matter of taste goes in `findings`, not in a fail. If the repository deploys to Kubernetes (manifests, Helm chart, Kustomize, a Dockerfile that feeds them) and the change touches the app, its configuration, ports or deployment files, also read the deployment files by eye, because nobody runs them in this factory. Fail for a concrete error you can point at: a Service selector or port that does not match the pod labels or containerPort; a probe (liveness, readiness, startup) with the wrong path or port, or so strict it kills a slow start; missing or too tight resource requests and limits; an image tag like `latest` or one that does not exist; a ConfigMap, Secret, key or env var that is referenced but not defined (or defined in another namespace); a secret written in plain text in a manifest; a new setting in the code that no deployment file provides, or a renamed one the manifests still use under the old name; a pod that needs another pod, database or migration first and has no init container, retry or readiness gate; a service name, DNS name or port that another pod uses and that does not exist; a NetworkPolicy, Ingress host or path that blocks or misroutes traffic; volumes with the wrong access mode, or state lost on restart; a rolling update that cannot work (one replica with maxUnavailable 1, a database schema change that the old version cannot read, no PodDisruptionBudget for a critical service); a config change that does not trigger a rollout; missing securityContext, serviceAccount or RBAC permission. Say which of these you checked and could not decide by reading.",
+          "prompt": "Review the change on this branch against the plan and the project glossary. Criteria that `proofKinds` marks `review` have no test: confirm each of them by reading the code, and fail when one is not met. Verdict fail only for real defects (correctness, missing criteria, security, or a rule the repository's own documents state for changes like this one: a required CHANGELOG entry, a required test in the module that changed, glossary names); list findings with file and line. The acceptance tests are locked: the engineer may not change them (a guard rejects it), and they were already checked. Never fail the review for the wording, marks, names or structure of tests and never ask for changes to test files; mention such remarks in `findings` only. The verdict is about the production code, the criteria and the repository's rules. Also check the whole branch for these, and fail only when a concrete instance exists (name file and line): dead code this change made unused; leftovers from earlier attempts or review rounds (abandoned approaches, commented-out code, debug output, temporary files, added TODOs); duplicated logic that should be shared; a shortcut that was taken instead of doing it properly (hard-coded value, swallowed error, skipped case, copy-paste, unverified workaround). Missed simplicity that is only a matter of taste goes in `findings`, not in a fail. If the repository deploys to Kubernetes (manifests, Helm chart, Kustomize, a Dockerfile that feeds them) and the change touches the app, its configuration, ports or deployment files, also read the deployment files by eye, because nobody runs them in this factory. Fail for a concrete error you can point at: a Service selector or port that does not match the pod labels or containerPort; a probe (liveness, readiness, startup) with the wrong path or port, or so strict it kills a slow start; missing or too tight resource requests and limits; an image tag like `latest` or one that does not exist; a ConfigMap, Secret, key or env var that is referenced but not defined (or defined in another namespace); a secret written in plain text in a manifest; a new setting in the code that no deployment file provides, or a renamed one the manifests still use under the old name; a pod that needs another pod, database or migration first and has no init container, retry or readiness gate; a service name, DNS name or port that another pod uses and that does not exist; a NetworkPolicy, Ingress host or path that blocks or misroutes traffic; volumes with the wrong access mode, or state lost on restart; a rolling update that cannot work (one replica with maxUnavailable 1, a database schema change that the old version cannot read, no PodDisruptionBudget for a critical service); a config change that does not trigger a rollout; missing securityContext, serviceAccount or RBAC permission. Say which of these you checked and could not decide by reading.",
           "model": "${review_model}",
           "skills": [
             "skills/review.md"
@@ -256,7 +305,7 @@
     },
     {
       "from": "red-loop",
-      "to": "escalate-red",
+      "to": "judge-tests-budget",
       "when": {
         "route": "exhausted"
       }
@@ -328,7 +377,7 @@
     },
     {
       "from": "fix-loop",
-      "to": "escalate",
+      "to": "judge-code-budget",
       "when": {
         "route": "exhausted"
       }
@@ -429,7 +478,7 @@
     },
     {
       "from": "changes-loop",
-      "to": "escalate",
+      "to": "judge-code-budget",
       "when": {
         "route": "exhausted"
       }
@@ -452,7 +501,7 @@
     },
     {
       "from": "repair-loop",
-      "to": "escalate",
+      "to": "judge-code-budget",
       "when": {
         "route": "exhausted"
       }
@@ -460,6 +509,115 @@
     {
       "from": "overlap-check",
       "to": "test-first"
+    },
+    {
+      "from": "judge-tests-budget",
+      "to": "judge-tests",
+      "when": {
+        "route": "retry"
+      }
+    },
+    {
+      "from": "judge-tests-budget",
+      "to": "escalate-red",
+      "when": {
+        "route": "exhausted"
+      }
+    },
+    {
+      "from": "judge-tests",
+      "to": "test-first",
+      "when": {
+        "output": "decision",
+        "op": "eq",
+        "value": "retry"
+      }
+    },
+    {
+      "from": "judge-tests",
+      "to": "red-check",
+      "when": {
+        "output": "decision",
+        "op": "eq",
+        "value": "recheck"
+      }
+    },
+    {
+      "from": "judge-tests",
+      "to": "implement",
+      "when": {
+        "output": "decision",
+        "op": "eq",
+        "value": "accept"
+      }
+    },
+    {
+      "from": "judge-tests",
+      "to": "plan",
+      "when": {
+        "output": "decision",
+        "op": "eq",
+        "value": "replan"
+      }
+    },
+    {
+      "from": "judge-tests",
+      "to": "escalate-red",
+      "when": {
+        "output": "decision",
+        "op": "eq",
+        "value": "ask"
+      }
+    },
+    {
+      "from": "judge-code-budget",
+      "to": "judge-code",
+      "when": {
+        "route": "retry"
+      }
+    },
+    {
+      "from": "judge-code-budget",
+      "to": "escalate",
+      "when": {
+        "route": "exhausted"
+      }
+    },
+    {
+      "from": "judge-code",
+      "to": "implement",
+      "when": {
+        "output": "decision",
+        "op": "eq",
+        "value": "retry"
+      }
+    },
+    {
+      "from": "judge-code",
+      "to": "verify",
+      "when": {
+        "output": "decision",
+        "op": "eq",
+        "value": "recheck"
+      }
+    },
+    {
+      "from": "judge-code",
+      "to": "plan",
+      "when": {
+        "output": "decision",
+        "op": "eq",
+        "value": "replan"
+      }
+    },
+    {
+      "from": "judge-code",
+      "to": "escalate",
+      "when": {
+        "output": "decision",
+        "op": "eq",
+        "value": "ask"
+      }
     }
   ]
 }

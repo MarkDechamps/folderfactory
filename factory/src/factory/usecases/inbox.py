@@ -8,6 +8,7 @@ from typing import Any, Callable
 
 from .. import plainwords
 from ..engine import answer_gate, answer_input, replay
+from ..runcontext import decisions
 from ..runrecord import RunRecord, list_runs
 from ..workspace import diff_summary
 from .errors import Conflict, Invalid, NotFound, Unavailable, Upstream
@@ -83,6 +84,7 @@ class ListInbox:
                 "changes": changed_files(outputs) if merging else None,
                 "overlaps": self._overlaps(rec, outputs) if g["node"] == "plan-approval" else None, "createdAt": g.get("createdAt"),
                 "context": context, "proof": proof_rows(outputs) if merging else None,
+                "decisions": decisions(rec, rec.flow()) if merging else None,
                 "costUsd": progress(rec)["costUsd"] if merging else None,
                 "merge": self.check_merge.execute(outputs) if "merge" in json.dumps(g.get("outputs") or {}) else None}
 

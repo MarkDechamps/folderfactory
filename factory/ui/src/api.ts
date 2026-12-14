@@ -10,6 +10,7 @@ export type InboxItem = {
   ticketTitle?: string | null;
   ticketUrl?: string | null;
   proof?: { criterion: string; verdict: string; tests: number }[] | null;
+  decisions?: string[] | null;
   costUsd?: number | null;
   outputs: Record<string, { enum?: string[]; type?: string }> | null;
   summary: string | null;
@@ -22,7 +23,9 @@ export type InboxItem = {
   context: { completed: string[]; lastOutputs: Record<string, Record<string, unknown>> } | null;
 };
 
+export type HistoryItem = { at: string; endedAt: string | null; what: string; result: string; state: string };
 export type RunSummary = {
+  history?: HistoryItem[];
   ticket: string;
   ticketTitle?: string | null;
   ticketUrl?: string | null;
@@ -35,7 +38,8 @@ export type RunSummary = {
   updatedAt: string;
   progress: {
     steps: { id: string; state: string; attempts: number; reason?: string; title?: string; kind?: string; about?: string }[];
-    current: { node: string; attempt: number; implementation: string | null; startedAt: string | null; failedAttempts: number; lastActivityAt?: string } | null;
+    current: { node: string; attempt: number; implementation: string | null; startedAt: string | null; failedAttempts: number; lastActivityAt?: string;
+      tests?: { startedAt: string; kind: string; estimateSeconds: number | null } } | null;
     at?: string | null;
     fixing?: boolean;
     doing?: string | null;

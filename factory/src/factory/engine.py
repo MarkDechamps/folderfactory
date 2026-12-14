@@ -144,7 +144,9 @@ class State:
     blackboard: dict[str, Any] = field(default_factory=dict)  # latest value per port name
     error: str | None = None
     aborted: str | None = None  # a person chose "abort" at a gate
-    loop_base: dict[str, int] = field(default_factory=dict)  # how often each loop had run when a person last said "retry": rounds count from there
+    loop_base: dict[str, int] = field(default_factory=dict)  # how often each loop had run when a person last decided: rounds count from there
+    came_from: dict[str, str] = field(default_factory=dict)  # which node's result last asked for each node
+    dispute: str | None = None  # the latest worker says a rule is wrong for this ticket (its ``dispute`` output)
 
 
 def edge_fires(edge: dict, outputs: dict) -> bool:
@@ -166,6 +168,7 @@ def edge_fires(edge: dict, outputs: dict) -> bool:
 
 def replay(flow: dict, rec: RunRecord) -> State:
     order = [n["id"] for n in flow["nodes"]]
+    nodes = {n["id"]: n for n in flow["nodes"]}
     incoming = {e["to"] for e in flow["edges"]}
     out_edges: dict[str, list[dict]] = {n: [] for n in order}
     for e in flow["edges"]:
@@ -186,8 +189,13 @@ def replay(flow: dict, rec: RunRecord) -> State:
         st.succeeded[n] = st.succeeded.get(n, 0) + 1
         st.outputs[n] = outputs
         st.blackboard.update(outputs)
-        if outputs.get("decision") == "retry" and next((x for x in flow["nodes"] if x["id"] == n), {}).get("kind") == "gate":
-            st.loop_base = {x["id"]: st.succeeded.get(x["id"], 0) for x in flow["nodes"] if x["kind"] == "loop"}  # a person gave it another go: fresh rounds
+        node = nodes[n]
+        if node.get("kind") == "gate" and outputs.get("decision") not in (None, "abort"):
+            st.loop_base = {x["id"]: st.succeeded.get(x["id"], 0) for x in flow["nodes"] if x["kind"] == "loop"}  # a person decided: fresh rounds
+        if "dispute" in node.get("outputs", {}):
+            st.dispute = outputs.get("dispute") or None
+        elif node.get("kind") == "gate" or outputs.get("route") == "exhausted" or outputs.get("verdict") == "pass":
+            st.dispute = None  # handed over, answered by a person, or the check it was about passes after all
         for wanted in asked.values():
             wanted.discard(n)  # n has run: every request for it is answered
         asked[n] = set()
@@ -202,6 +210,7 @@ def replay(flow: dict, rec: RunRecord) -> State:
             st.error = f"node {n!r} finished but no edge matches its outputs"
             continue
         asked[n] = set(fired)
+        st.came_from.update((t, n) for t in fired)
     pending = set().union(*asked.values())
     st.pending = [n for n in order if n in pending]
     for n in st.pending:
@@ -360,8 +369,10 @@ def _auto_retry_note(rec: RunRecord, nid: str, activation: int) -> str | None:
     """What to tell the agent when the factory itself sends a blocked step back for another try."""
     for g in _blocked_gates(rec, nid, activation):
         if (g.get("auto") or g["status"] == "answered") and not g.get("consumed"):
+            note = (g.get("answer") or {}).get("note")
             return ("Your previous attempt reported that you were blocked: " + g.get("blockedReason", g.get("question", "")) + "\n"
-                    "Solve it yourself within your rules (see the instructions about older tests that contradict this ticket). "
+                    + (f"A person read it and wrote this for you: {note}\n" if note else "")
+                    + "Solve it yourself within your rules (see the instructions about older tests that contradict this ticket). "
                     "Report 'blocked' again only if it is truly impossible, and then name the specific cause and what you tried.")
     return None
 
@@ -383,8 +394,10 @@ class Engine:
     def __init__(self, agent, *, builtins=None, can_start: Callable[[dict, dict], str | None] | None = None,
                  before_execute: Callable[[str, dict], None] | None = None,
                  lease_ttl: float = 60.0, should_stop: Callable[[], bool] | None = None,
-                 cancelled: Callable[[], bool] | None = None):
+                 cancelled: Callable[[], bool] | None = None,
+                 computed: dict[str, Callable[[RunRecord, dict], Any]] | None = None):
         self.agent = agent
+        self.computed = computed or {}  # input ports the engine computes from the Run record (for example a person's latest note)
         self.should_stop = should_stop
         self.cancelled = cancelled  # a person pressed Stop on this Run
         self.builtins = builtins
@@ -443,8 +456,11 @@ class Engine:
                         bound[b["input"]] = st.outputs[e["from"]][b["output"]]
         values = {}
         for port in node.get("inputs", {}):
+            computed = self.computed[port](rec, flow) if port in self.computed and port not in bound else None
             if port in bound:
                 values[port] = bound[port]
+            elif computed is not None:
+                values[port] = computed
             elif port in st.blackboard:
                 values[port] = st.blackboard[port]
             elif port in rec.run.get("inputs", {}):
@@ -456,9 +472,9 @@ class Engine:
         nid, kind = node["id"], node["kind"]
         activation = st.succeeded.get(nid, 0) + 1
         if kind == "loop":
-            return self._loop(rec, node, st, activation)
+            return self._loop(rec, flow, node, st, activation)
         if kind == "gate":
-            return self._gate(rec, node, activation)
+            return self._gate(rec, node, activation, st)
 
         inputs = self._inputs(rec, flow, node, st)
         problem = self._input_problem(node, inputs)
@@ -483,14 +499,24 @@ class Engine:
                 return "paused_limit"
         return self._attempt(rec, node, impl, idx, activation, inputs)
 
-    def _loop(self, rec: RunRecord, node: dict, st: State, activation: int) -> None:
+    def _loop(self, rec: RunRecord, flow: dict, node: dict, st: State, activation: int) -> None:
         nid = node["id"]
         count = st.succeeded.get(nid, 0) - st.loop_base.get(nid, 0)
         route = "retry" if count < node["maxAttempts"] else "exhausted"
-        if nid == "red-loop" and st.blackboard.get("stalled") is True:
-            route = "exhausted"  # red-check gave the same verdict on the same commit twice: ask a person instead of paying for the same round again
+        if self._pointless(flow, nid, st):
+            route = "exhausted"
         att = rec.start_attempt(nid, implementation="builtin", activation=activation)
         rec.finish_attempt(att, "succeeded", outputs={"route": route, "entered": count + 1})
+
+    @staticmethod
+    def _pointless(flow: dict, nid: str, st: State) -> bool:
+        """Another round of this work loop cannot change the outcome: the check that sent the work back gave the same verdict on the same commit
+        as before (``stalled``), or the worker says a rule is wrong for this ticket (``dispute``). Then the loop gives up at once, so whoever
+        judges that (a senior check, or a person) sees it now. Only for a loop that can give up, and that a check entered (not another loop, and not a person's answer)."""
+        can_stop = any(e["from"] == nid and (e.get("when") or {}).get("route") == "exhausted" for e in flow["edges"])
+        trigger = st.came_from.get(nid, "")
+        by_check = next((n for n in flow["nodes"] if n["id"] == trigger), {}).get("kind") not in (None, "loop", "gate")
+        return can_stop and by_check and (st.outputs.get(trigger, {}).get("stalled") is True or bool(st.dispute))
 
     @staticmethod
     def _input_problem(node: dict, inputs: dict) -> str | None:
@@ -628,14 +654,17 @@ class Engine:
         rec.set_status("waiting_gate", gate=gid)
         return "waiting_gate"
 
-    def _gate(self, rec: RunRecord, node: dict, activation: int) -> str | None:
+    def _gate(self, rec: RunRecord, node: dict, activation: int, st: State) -> str | None:
         nid = node["id"]
         gid = f"{nid}-{activation}"
         path = _gate_path(rec, gid)
         if not path.exists():
             rec.fs.mkdir(path.parent)
+            settings = node.get("settings", {})
+            # ``context`` names ports whose latest value explains the question (for example the senior check's assessment)
+            context = [str(st.blackboard[p]) for p in settings.get("context", []) if st.blackboard.get(p)]
             doc = {"id": gid, "node": nid, "activation": activation, "status": "open",
-                   "question": node.get("settings", {}).get("question", ""),
+                   "question": "\n\n".join([settings.get("question", ""), *context]).strip(),
                    "outputs": node.get("outputs", {}), "createdAt": now()}
             _write_gate(rec, gid, doc)
         gate = json.loads(path.read_text("utf-8"))

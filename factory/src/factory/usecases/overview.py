@@ -7,9 +7,10 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .. import testtimes
 from ..engine import replay, skipped_nodes
 from ..runrecord import RunRecord, list_runs
-from .doing import doing
+from .doing import doing, history
 from .runs import find_run
 
 
@@ -100,6 +101,9 @@ def progress(rec: RunRecord) -> dict:
             current = {"node": nid, "attempt": running["number"], "implementation": running.get("implementation"),
                        "startedAt": running.get("startedAt"), "attempts": len(atts),
                        "failedAttempts": sum(1 for a in atts if a["status"] == "failed")}
+            tests = testtimes.running(rec.dir) if running.get("implementation") == "builtin" else None
+            if tests:
+                current["tests"] = tests  # {startedAt, kind, estimateSeconds}: the board fills this step's bar
             log = rec.dir / "nodes" / nid / str(running["number"]) / "log.jsonl"
             if log.exists():
                 last = last_activity(log)
@@ -151,7 +155,8 @@ def summary(rec: RunRecord) -> dict:
     made = created_ticket(rec)
     if made:
         title, url = made["title"] or title, made["url"]
-    return {"progress": progress(rec), "ticketTitle": title, "ticketUrl": url, "ticketKey": made["key"] if made else None,
+    base = ((r.get("inputs") or {}).get("project") or {}).get("baseBranch") or "main"
+    return {"progress": progress(rec), "history": history(rec, rec.flow(), base), "ticketTitle": title, "ticketUrl": url, "ticketKey": made["key"] if made else None,
             "ticket": r["ticket"], "runId": r["runId"], "status": r["status"], "flowRevision": r.get("flowRevision"),
             "completed": r.get("completed", []), "reason": r.get("reason"), "resumeAt": r.get("resumeAt"),
             "updatedAt": r.get("updatedAt"), "createdAt": r.get("createdAt")}

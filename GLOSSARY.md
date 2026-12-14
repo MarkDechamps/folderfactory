@@ -136,6 +136,14 @@ _Avoid_: Coverage table
 The scripted step requiring every acceptance-criterion test to fail by assertion on the baseline before implementation starts.
 _Avoid_: Red phase
 
+**Proof kind**:
+How one acceptance criterion is proven: change (its test fails first), guard (it already works; its test passes before and after) or review (no test can observe it; the code review confirms it).
+_Avoid_: Characterization flag
+
+**Senior check**:
+The agent step that judges why work keeps coming back and decides (better instruction, recheck, replan, or ask a person) before anyone is escalated to.
+_Avoid_: Auto-escalation (the catalogue node is named `judge`)
+
 **Proof**:
 Post-merge verification of acceptance criteria against an ephemeral environment.
 _Avoid_: Smoke test

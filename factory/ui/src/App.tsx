@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import logoTop from "./logo-top.svg";
 import logoBottom from "./logo-bottom.svg";
-import { answer, askAbout, explain, getGlossary, GlossaryEntry, getInbox, getIssues, getRuns, resumeRun, stopRun, getSettings, setMaxWorkers, setAutoMerge, setTestScope, setWaitOnOverlap, setTicketUpdates, InboxItem, Size, Issue, pickIssue, RunSummary, scoutTechDebt } from "./api";
+import { answer, askAbout, explain, getGlossary, GlossaryEntry, getInbox, getIssues, getRuns, resumeRun, stopRun, getSettings, setMaxWorkers, setAutoMerge, setTestScope, setWaitOnOverlap, setTicketUpdates, HistoryItem, InboxItem, Size, Issue, pickIssue, RunSummary, scoutTechDebt } from "./api";
 
 function usePoll<T>(load: () => Promise<T>, ms = 2000): [T | null, string | null, () => void] {
   const [data, setData] = useState<T | null>(null);
@@ -323,7 +323,8 @@ function MergeSummary({ item }: { item: InboxItem }) {
   const text: Record<string, string> = {};
   for (const a of ((last.grill?.acceptanceCriteria as string[] | undefined) ?? [])) { const m = ID_RE.exec(a); if (m) text[m[1]] = m[2]; }
   const proof = item.proof ?? [];
-  const proven = proof.filter((r) => r.verdict === "pass").length;
+  const proven = proof.filter((r) => r.verdict === "pass" || r.verdict === "review").length;
+  const decisions = item.decisions ?? [];
   const findings = review?.findings ?? [];
   const r = verify?.report;
   // The factory's advice, from the same checks that are listed below. Merge only when none of them is open.
@@ -348,10 +349,12 @@ function MergeSummary({ item }: { item: InboxItem }) {
         {verify && <Check ok={verify.verdict !== "pass" ? false : failedOutside > 0 ? null : true}
           title={verify.verdict !== "pass" ? "Some tests fail" : failedOutside > 0 ? "The acceptance tests pass; other tests failed" : "All tests pass"}>
           {r && `${r.total ?? 0} tests ran, ${r.failed ?? 0} failed${r.errors ? `, ${r.errors} errors` : ""}${r.skipped ? `, ${r.skipped} skipped` : ""}.`}</Check>}
-        {proof.length > 0 && <Check ok={proven === proof.length} title={`${proven} of ${proof.length} acceptance criteria are proven by a test`}>
+        {proof.length > 0 && <Check ok={proven === proof.length} title={`${proven} of ${proof.length} acceptance criteria are proven`}>
           <details><summary>Show each criterion</summary>
-            <ul className="crit">{proof.map((p) => <li key={p.criterion} className={p.verdict === "pass" ? "ok" : "bad"}>
-              <span className="mark">{p.verdict === "pass" ? "✓" : "✗"}</span> <b>{p.criterion}</b> {text[p.criterion] && <Inline text={text[p.criterion]} />} <span className="muted">({p.tests} {p.tests === 1 ? "test" : "tests"})</span></li>)}</ul></details></Check>}
+            <ul className="crit">{proof.map((p) => <li key={p.criterion} className={p.verdict === "pass" || p.verdict === "review" ? "ok" : "bad"}>
+              <span className="mark">{p.verdict === "pass" || p.verdict === "review" ? "✓" : "✗"}</span> <b>{p.criterion}</b> {text[p.criterion] && <Inline text={text[p.criterion]} />} <span className="muted">({p.verdict === "review" ? "no test can check this: the code review confirmed it" : `${p.tests} ${p.tests === 1 ? "test" : "tests"}`})</span></li>)}</ul></details></Check>}
+        {decisions.length > 0 && <Check ok={null} title={`The factory took ${decisions.length === 1 ? "a decision" : `${decisions.length} decisions`} by itself: check that you agree`}>
+          <ul className="crit" data-testid="factory-decisions">{decisions.map((d, i) => <li key={i}><Inline text={d} /></li>)}</ul></Check>}
         {guard && <Check ok={guard.verdict === "pass"} title={guard.verdict === "pass" ? "The tests were not weakened to make them pass" : "The tests were changed after they were written"}>
           {guard.verdict !== "pass" && guard.reason}</Check>}
         {review && <Check ok={review.verdict === "pass"} title={review.verdict === "pass" ? "A second AI reviewed the change and found no real problems" : "The second AI review found problems"}>
@@ -404,6 +407,24 @@ function PlanView({ plan, assumptions }: { plan: string; assumptions: string[] }
   );
 }
 
+const KIND_WORDS: Record<string, string> = {
+  change: "new behaviour: a test shows it is missing today and works after the change",
+  guard: "already works today: a test pins it so it keeps working",
+  review: "no test can check this: the code review confirms it",
+};
+
+/** How the plan proves each criterion; shown only when something else than "new behaviour" is planned, because that is what a person must agree to. */
+function ProofKinds({ kinds }: { kinds: unknown }) {
+  const entries = kinds && typeof kinds === "object" ? Object.entries(kinds as Record<string, string>) : [];
+  if (!entries.some(([, k]) => k !== "change")) return null;
+  return (
+    <div className="infobox" data-testid="proof-kinds">
+      <strong>How each criterion is proven.</strong> Approving the plan also agrees to this. If one is wrong, ask for changes.
+      <ul className="crit">{entries.map(([c, k]) => <li key={c}><b>{c}</b>: {KIND_WORDS[k] ?? k}</li>)}</ul>
+    </div>
+  );
+}
+
 function GateCard({ item, done }: { item: InboxItem; done: () => void }) {
   const ports = Object.entries(item.outputs ?? {});
   const choice = ports.find(([, sch]) => sch.enum) ?? null;
@@ -444,12 +465,7 @@ function GateCard({ item, done }: { item: InboxItem; done: () => void }) {
             then approve this plan. In Settings you can make tickets wait for each other automatically.</span>
         </div>
       )}
-      {item.node.includes("plan") && last.plan?.characterization === true && (
-        <p className="infobox" data-testid="characterization-note">
-          <strong>Nothing new will be built.</strong> The plan says this behaviour already exists, so the tests are expected to pass from the start.
-          Approving the plan also agrees to that. If you think the behaviour does not exist yet, ask for changes instead.
-        </p>
-      )}
+      {item.node.includes("plan") && <ProofKinds kinds={last.plan?.proofKinds} />}
       {plan && <PlanView plan={plan} assumptions={assumptions} />}
       {item.ticketBody && <details className="techplan"><summary>Original ticket text (the plan was written from this: check that they match)</summary><pre className="ticketraw">{item.ticketBody}</pre></details>}
       {draft && (
@@ -679,16 +695,34 @@ function Wrench({ title = "Being fixed: a test, a check or a review sent this ti
   );
 }
 
-function StepBox({ st }: { st: Step }) {
+type TestRun = { startedAt: string; kind: string; estimateSeconds: number | null };
+
+/** How far the running tests are, from earlier runs of the same kind: 0..1, or null without an estimate. Never quite full while running. */
+function testShare(t: TestRun): number | null {
+  if (!t.estimateSeconds) return null;
+  return Math.min(0.97, Math.max(0, (Date.now() - Date.parse(t.startedAt)) / 1000 / t.estimateSeconds));
+}
+
+function testEta(t: TestRun): string {
+  const mins = (s: number) => (s < 90 ? `${Math.max(1, Math.round(s / 60))} min` : `${Math.round(s / 60)} min`);
+  if (!t.estimateSeconds) return "Tests running: the first run of this kind, so no estimate yet";
+  const left = t.estimateSeconds - (Date.now() - Date.parse(t.startedAt)) / 1000;
+  return left > 30 ? `Tests running: about ${mins(left)} left` : `Tests running: taking longer than usual (usually ${mins(t.estimateSeconds)})`;
+}
+
+function StepBox({ st, tests }: { st: Step; tests?: TestRun }) {
   const [at, setAt] = useState<{ x: number; y: number } | null>(null);
+  const share = tests ? testShare(tests) : null;
   const [label, tone] = VERDICT[st.state] ?? [st.state, "wait"];
   const detail = st.state === "skipped" ? st.reason : st.state === "succeeded" && st.attempts > 1 ? `after ${st.attempts} attempts`
     : st.state === "running" ? `attempt ${st.attempts}` : null;
   return (
-    <span className="segwrap"
+    <span className={`segwrap ${tests ? "testing" : ""}`}
       onMouseEnter={(e) => { const r = e.currentTarget.getBoundingClientRect(); setAt({ x: r.left + r.width / 2, y: r.bottom }); }}
       onMouseLeave={() => setAt(null)}>
-      <span className={`seg ${st.state}`} />
+      <span className={`seg ${st.state}`}>
+        {tests && <span className={`segfill ${share == null ? "unknown" : ""}`} style={share == null ? undefined : { width: `${share * 100}%` }} />}
+      </span>
       {at && (
         <div className="tip" style={{ left: Math.min(Math.max(at.x, 150), window.innerWidth - 150), top: at.y + 8 }}>
           <b>{st.title ?? st.id}</b>{st.kind && <span className="muted"> · {st.kind}</span>}
@@ -725,6 +759,28 @@ function columnOf(steps: Step[], at: string): string {
   const names = PHASES.map(([n]) => n);
   const reached = [at, ...steps.filter((s) => s.attempts > 0).map((s) => s.id)].filter(Boolean).map((id) => names.indexOf(phaseOf(steps, id)));
   return names[Math.max(0, ...reached)];
+}
+
+/** What the ticket did so far, newest first: when, what (in plain words), how it ended and how long it took. */
+function History({ items }: { items: HistoryItem[] }) {
+  if (items.length === 0) return <div className="muted">Nothing has happened yet.</div>;
+  const time = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const day = (iso: string) => new Date(iso).toLocaleDateString();
+  const took = (h: HistoryItem) => {
+    const s = ((h.endedAt ? Date.parse(h.endedAt) : Date.now()) - Date.parse(h.at)) / 1000;
+    return s < 60 ? "<1 min" : s < 3600 ? `${Math.round(s / 60)} min` : `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`;
+  };
+  return (
+    <ol className="history" data-testid="history">
+      {[...items].reverse().map((h, i, all) => (
+        <li key={i} className={h.state}>
+          <span className="htime" title={day(h.at)}>{time(h.at)}{i + 1 < all.length && day(all[i + 1].at) !== day(h.at) ? ` (${day(h.at)})` : ""}</span>
+          <span className="hwhat">{h.what}</span>
+          <span className="hresult">{h.result} · {took(h)}</span>
+        </li>
+      ))}
+    </ol>
+  );
 }
 
 function Ticket({ r }: { r: RunSummary }) {
@@ -861,10 +917,9 @@ function Board() {
             const isOpen = open.has(key);
             return (
               <article key={key + name} className={`bcard ${r.status} ${isOpen ? "open" : ""}`} data-testid="board-card"
-                {...(stopped(r) ? {  // only a stopped ticket has more to say: why it stopped
-                  role: "button", tabIndex: 0, title: isOpen ? "Click to hide why it stopped" : "Click to see why it stopped", onClick: () => toggle(key),
-                  onKeyDown: (e: React.KeyboardEvent) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(key); } },
-                } : {})}>
+                role="button" tabIndex={0} title={isOpen ? "Click to hide the ticket's history" : "Click to see what the ticket did so far"}
+                onClick={() => toggle(key)}
+                onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(key); } }}>
                 <header><b onClick={(e) => e.stopPropagation()}><Ticket r={r} /></b><span>{p.fixing && <Wrench />} <StatusPill status={r.status} /></span></header>
                 {(p.doing || node) && !finished(r) && !stopped(r) && <div className="bnode" data-testid="doing">{p.doing ?? (node!.title && node!.title !== node!.id ? node!.title : node!.id)}</div>}
                 {!finished(r) && !stopped(r) && <Timers p={p} />}
@@ -879,7 +934,8 @@ function Board() {
                     {(note[key] || retrying[key]) && <small className="muted">{note[key] || retrying[key]}</small>}
                   </div>
                 )}
-                <div className="phasebar">{p.steps.map((st) => <StepBox key={st.id} st={st} />)}</div>
+                <div className="phasebar">{p.steps.map((st) => <StepBox key={st.id} st={st} tests={st.state === "running" ? p.current?.tests : undefined} />)}</div>
+                {p.current?.tests && !finished(r) && !stopped(r) && <div className="testeta muted" data-testid="test-eta">{testEta(p.current.tests)}</div>}
                 {!stopped(r) && !finished(r) && (
                   <div className="stoprow" onClick={(e) => e.stopPropagation()}>
                     {confirmStop === key ? (
@@ -892,10 +948,11 @@ function Board() {
                       : <button className="stopbtn" onClick={() => setConfirmStop(key)} data-testid="stop" title="Stop working on this ticket">■ Stop</button>}
                   </div>
                 )}
-                {isOpen && stopped(r) && (
-                  <div className="bdetails" data-testid="board-details">
+                {isOpen && (
+                  <div className="bdetails" data-testid="board-details" onClick={(e) => e.stopPropagation()}>
                     {r.status === "failed" && <div>The factory gave up: {r.reason || "unknown reason"}. Nothing is expected from you. Retry starts a fresh Run for the same issue; if it fails the same way again, the issue or the setup needs a look.</div>}
                     {r.status === "cancelled" && <div>This Run was cancelled on purpose{r.reason ? `: ${r.reason}` : ""}. Nothing is expected from you. Use Retry if you still want this issue built.</div>}
+                    <History items={r.history ?? []} />
                   </div>
                 )}
               </article>

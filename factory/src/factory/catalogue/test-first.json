@@ -18,20 +18,48 @@
       "type": "string",
       "x-optional": true
     },
-    "characterization": {
-      "type": "boolean",
+    "testMap": {
+      "type": "object",
+      "description": "{\"AC-1\": [\"ClassName.methodName\", ...]}: which tests prove which criterion",
       "x-optional": true
+    },
+    "proofKinds": {
+      "type": "object",
+      "additionalProperties": {
+        "enum": [
+          "change",
+          "guard",
+          "review"
+        ]
+      },
+      "x-optional": true,
+      "description": "{\"AC-1\": \"change\" | \"guard\" | \"review\"}: how each criterion is proven (change: its test fails before the change and passes after; guard: it already works and its test passes before and after; review: no test can observe it, the code review confirms it)"
+    },
+    "personNote": {
+      "type": "string",
+      "x-optional": true,
+      "description": "what a person wrote with their last decision at a gate; follow it"
     }
   },
   "outputs": {
     "summary": {
       "type": "string"
+    },
+    "testMap": {
+      "type": "object",
+      "description": "{\"AC-1\": [\"ClassName.methodName\", ...]}: which tests prove which criterion",
+      "x-optional": true
+    },
+    "dispute": {
+      "type": "string",
+      "x-optional": true,
+      "description": "only when a factory rule is wrong for this ticket: which rule, and why"
     }
   },
   "implementations": [
     {
       "type": "agent",
-      "prompt": "Write automated tests only, no production code. Every Acceptance criterion gets at least one test marked with its id (AC-n). In JUnit 5, mark it with @Tag(\"AC-1\") above the method (or above the class when every test in it proves that one criterion). Keep test method names plain: do NOT put the id in the name. Only in a test framework without tags, put the id in the test name instead. A test without its mark does not count as proof. The tests must fail on assertions today, which means the build must be able to run them: if the build or module does not exist yet, add only the minimal scaffolding (a build file with the test dependencies, empty stubs or interfaces for the types the tests reference, no behaviour) so the tests compile and run, and run them yourself to see them fail for the right reason. If `reason` is given, your previous attempt was rejected for it: fix exactly that. If `characterization` is true, or the ticket only asks for tests of behaviour that already exists (characterization tests), those tests pass today and cannot fail: do NOT report blocked and do not break them on purpose. Finish normally and say in the summary that they pass by design. (When the plan says `characterization`, the person approved that the fail-first rule does not apply.) Commit everything in a single commit. Before you finish, check your own marks: list every test method with its mark and the criterion it really checks, and fix each mismatch. A mark must never name another criterion, and one id must mean the same thing in every file. If `reason` is given, fix every defect it lists and re-check all other marks too.",
+      "prompt": "Write automated tests only, no production code. Every Acceptance criterion gets at least one test, except a criterion that `proofKinds` marks `review`. Do NOT put criterion ids in the test code: no @Tag, no ids in @DisplayName, no prefixes in method names; name each test after the behaviour it checks. Instead, link criteria to tests in your `testMap` output: {\"AC-1\": [\"ClassName.methodName\", ...], ...}, one entry per test method (a bare ClassName covers all its methods). A test that `testMap` does not link to a criterion does not count as proof. The tests of `change` criteria must fail on assertions today, which means the build must be able to run them: if the build or module does not exist yet, add only the minimal scaffolding (a build file with the test dependencies, empty stubs or interfaces for the types the tests reference, no behaviour) so the tests compile and run, and run them yourself to see them fail for the right reason. If `reason` is given, your previous attempt was rejected for it: fix exactly that. `proofKinds` says how each criterion is proven: a `change` criterion's tests must fail today; a `guard` criterion's tests must pass today (they pin behaviour that already works: do not break them on purpose); a `review` criterion gets no test (the code review confirms it). If `personNote` is given, a person wrote it with their last decision: follow it. If a factory rule is wrong for this ticket (for example a criterion marked `change` already works today, or no test can observe it), never bend a test to satisfy the rule: finish normally, leave the tests as they should be, and explain it in `dispute` (which rule, which criterion, why). A senior check then decides. Leave `dispute` out otherwise. Commit everything in a single commit. Before you finish, check your `testMap`: list every test method with the criterion it really checks, and fix each mismatch. An entry must never link a test to a criterion it does not check, and every name in it must exist. If `reason` is given, fix every defect it lists and re-check the whole map too.",
       "maxTurns": 30,
       "maxBudgetUsd": 3
     }

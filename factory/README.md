@@ -14,6 +14,7 @@ results. Design and decisions live in `../map/` (start with `MAP.md`) and `../GL
 | Container agent adapter, sandbox profile, stream parser, model gateway, isolated network | `container_agent.py`, `sandbox.py`, `stream.py`, `gateway.py`, `sandboxnet.py` |
 | Workspace service, GitHub adapter, evidence bundle | `workspace.py`, `github.py`, `evidence.py` |
 | Built-in nodes (setup, red-check, run-tests, guard, open-pr, follow-up, merge, retro stub) | `builtins.py` |
+| Proof per criterion, the senior check's inputs (person notes, the Run's history) | `proofkinds.py`, `runcontext.py` |
 | Use cases (what a person or the worker can ask: stop, resume, answer, pick an issue, merge sweep...), free of HTTP | `usecases/` |
 | Web server (thin HTTP face of the use cases, plus the worker) and React UI | `server.py`, `ui/` |
 | CLI | `cli.py` (`factory validate | doctor | enqueue | start`) |
@@ -50,6 +51,26 @@ the implementing agent as soon as they are seen: while the follow-up step watche
 the merge gate (a new remark also stops an auto-merge). The agent applies the correct remarks, may then change acceptance tests too (the
 guard allows it for that round), writes in the commit message which test it changed, why and who asked, and the factory answers on the
 pull request with the agent's summary. Each round counts towards the repair or changes loop's limit.
+
+Which test proves which acceptance criterion (`src/factory/testmap.py`): test code carries no criterion ids (no `@Tag`, no prefixes
+in method names). The test-writing agent hands over a `testMap` (`{"AC-1": ["ClassName.methodName"]}`), kept in the Run as
+`artifacts/test-map.json`; the implementing agent hands over a new one when it renames or moves acceptance tests. Runs that started
+with `@Tag` marks get their map once from the tests as they were at the red check.
+
+How each criterion is proven (`src/factory/proofkinds.py`): the plan sets a kind per criterion, and the person approves it with the
+plan. `change` is new behaviour (its test fails before the change and passes after), `guard` already works (its test passes before and
+after), `review` is something no test can observe (the code review confirms it; the evidence says so). This replaces the ticket-wide
+`characterization` flag, which is still read for Runs that started with it.
+
+When the work keeps coming back (`src/factory/engine.py`, `runcontext.py`, catalogue `judge`): a work loop gives up at once when a round
+changed nothing (the check fails on the same commit with the same reason: `stalled`) or when the worker says a rule is wrong here
+(`dispute`). Before any person is asked, a senior check (`judge-tests`, `judge-code` in the demo flow) reads the Run's whole history
+(`caseFile`) and the code, and decides: a better instruction for the worker (`retry`), run the check again after correcting a criterion's
+kind or allowing one locked test file to change with a written reason (`recheck`, `proofKinds`, `waivers`), accept the tests (`accept`),
+rewrite the plan (`replan`, a person approves it again) or ask a person (`ask`, with its assessment shown in the question). It may never
+weaken a test, waive a regression, touch CI or credentials, or change what a criterion means. It has two tries per phase; then a person
+decides. Its decisions are listed on the pull request and at the merge gate. Whatever a person writes with a decision at any gate reaches
+the next work step once (`personNote`). A person's decision gives the loops fresh rounds.
 
 Which tests run (`src/factory/testscope.py`, Settings page): with a Maven test command, the red check, verify and the agents run only the
 test classes the branch added or changed (`-Dtest=`); the pull request's CI runs the whole suite and a failure there goes back to the fix loop.

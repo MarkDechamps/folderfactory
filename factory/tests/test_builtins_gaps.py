@@ -1,8 +1,10 @@
 """Characterization tests for built-in branches that had none: PR follow-up edge cases, warm-up, builds without results, the local runner."""
 
+import json
 from pathlib import Path
 
 from factory.builtins import RunnerResult, UnsafeLocalRunner
+from factory.evidence import render_comment, render_pr_body
 
 from test_builtins import TICKET, env, make_green, setup  # noqa: F401  (env is a fixture)
 from toy import commit_all
@@ -160,7 +162,7 @@ def test_without_any_mark_the_message_says_what_to_do(env, tmp_path):
     commit_all(repo, "add unmarked Java test")
     services.runner = _Report(tmp_path / "report.xml", body="<failure message='boom'/>")
     red = call("red-check", {"workspace": ws, "acceptanceCriteria": ["AC-1"]})
-    assert red["verdict"] == "fail" and "AC-1 has no test marked with its id" in red["reason"]
+    assert red["verdict"] == "fail" and "AC-1 has no test linked to it" in red["reason"]
 
 
 # ---- characterization tickets: the plan says the behaviour already exists, so the tests are expected to pass ---------------------------------
@@ -186,7 +188,7 @@ def test_a_characterization_test_that_fails_means_the_behaviour_is_not_there(env
     _commit_java_test(ws)
     services.runner = _java_report(tmp_path, "<failure message='boom'/>")
     out = call("red-check", {"workspace": ws, "acceptanceCriteria": ["AC-1"], "characterization": True})
-    assert out["verdict"] == "fail" and "the plan says this behaviour already exists" in out["reason"] and "rejectsZeroRounds (failed)" in out["reason"]
+    assert out["verdict"] == "fail" and "the plan says this behaviour already works" in out["reason"] and "dispute" in out["reason"] and "rejectsZeroRounds (failed)" in out["reason"]
 
 
 def test_a_characterization_criterion_still_needs_a_test(env, tmp_path):
@@ -195,7 +197,7 @@ def test_a_characterization_criterion_still_needs_a_test(env, tmp_path):
     _commit_java_test(ws)
     services.runner = _java_report(tmp_path, "")
     out = call("red-check", {"workspace": ws, "acceptanceCriteria": ["AC-1", "AC-2"], "characterization": True})
-    assert out["verdict"] == "fail" and out["reason"].startswith("AC-2 has no test marked with its id") and "AC-1 has" not in out["reason"]
+    assert out["verdict"] == "fail" and out["reason"].startswith("AC-2 has no test linked to it") and "AC-1 has" not in out["reason"]
 
 
 def test_a_build_without_results_fails_a_characterization_check_too(env):
@@ -299,3 +301,57 @@ def test_the_pull_request_description_is_written_for_people(env):
     people, engineer = body.split("#### For the engineer")
     assert "**What the ticket asks:** Add numbers." in people and "**How it is proven:**" in people and "write a remark" in people
     assert "factory-run: r1" in engineer and "r1" not in people
+
+
+# ---- how each criterion is proven: new behaviour, already works, or only the code review can see it ------------------------------------------
+
+def test_each_criterion_is_checked_by_its_own_proof_kind(env, tmp_path):
+    call, rec, remote, fake, sleeps, services = env
+    ws = setup(call, rec)
+    _commit_java_test(ws)
+    services.runner = _java_report(tmp_path, "<failure message='boom'/>")  # the AC-1 test fails today: proper red for new behaviour
+    both = {"workspace": ws, "acceptanceCriteria": ["AC-1", "AC-2"]}
+    assert call("red-check", both)["reason"].startswith("AC-2 has no test linked to it")
+    out = call("red-check", {**both, "proofKinds": {"AC-1": "change", "AC-2": "review"}})
+    assert out["verdict"] == "pass", out["reason"]  # nothing a test can observe: the code review confirms AC-2
+    pinned = call("red-check", {**both, "proofKinds": {"AC-1": "guard", "AC-2": "review"}})
+    assert pinned["verdict"] == "fail" and "already works" in pinned["reason"]
+
+
+def test_verify_counts_a_review_criterion_as_done_and_says_so(env, tmp_path):
+    call, rec, remote, fake, sleeps, services = env
+    ws = setup(call, rec)
+    _commit_java_test(ws)
+    services.runner = _java_report(tmp_path, "")  # the AC-1 test passes
+    out = call("run-tests", {"workspace": ws, "acceptanceCriteria": ["AC-1", "AC-2"], "ticket": TICKET, "proofKinds": {"AC-2": "review"}})
+    assert out["verdict"] == "pass", out["reason"]
+    trace = json.loads((Path(out["evidence"]) / "trace.json").read_text())
+    assert [(r["criterion"], r["verdict"]) for r in trace["rows"]] == [("AC-1", "pass"), ("AC-2", "review")]
+    assert "1 by the code review" in render_comment("r1", "LIAP-1", trace) and "code review confirmed it" in render_pr_body("r1", "t", "", trace)
+
+
+def test_a_check_that_repeats_itself_on_the_same_commit_is_marked_stalled(env):
+    call, rec, remote, fake, sleeps, services = env
+    ws = setup(call, rec)
+    services.runner = _NoResults()
+    first = call("run-tests", {"workspace": ws, "acceptanceCriteria": ["AC-1"], "ticket": TICKET})
+    again = call("run-tests", {"workspace": ws, "acceptanceCriteria": ["AC-1"], "ticket": TICKET})
+    assert first["stalled"] is False and again["stalled"] is True and again["checkedSha"] == first["checkedSha"]
+
+
+def test_a_senior_check_can_exempt_one_locked_test_file_with_a_reason(env):
+    call, rec, remote, fake, sleeps, services = env
+    ws, repo, red = make_green(call, rec)
+    test = repo / "test_calc.py"
+    test.write_text(test.read_text().replace("assert add(2, 3) == 5", "assert add(2, 3) == 5 and add(3, 2) == 5"))
+    commit_all(repo, "test: the criterion needs this")
+    waiver = {"rule": "guard", "path": "test_calc.py", "why": "AC-1 makes the old expectation false"}
+    assert call("test-guard", {"workspace": ws, "redSha": red, "waivers": [{**waiver, "why": ""}]})["verdict"] == "fail"  # no reason, no waiver
+    assert call("test-guard", {"workspace": ws, "redSha": red, "waivers": [waiver]})["verdict"] == "pass"
+
+
+def test_the_pull_request_lists_what_the_senior_check_decided(env):
+    call, rec, *_ = env
+    body = render_pr_body("r1", "Add numbers", "", {"rows": [], "summary": {"pass": 0, "review": 0, "ok": False}},
+                          ["AC-2 already works, so its test passes before the change."])
+    assert "Decisions the factory took" in body and "AC-2 already works" in body

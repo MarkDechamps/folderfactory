@@ -12,6 +12,11 @@
     "reviewRemarks": {
       "type": "array",
       "x-optional": true
+    },
+    "waivers": {
+      "type": "array",
+      "x-optional": true,
+      "description": "[{\"rule\": \"guard\", \"path\": ..., \"why\": ...}]: locked test files a senior check allowed to change"
     }
   },
   "outputs": {
@@ -23,6 +28,14 @@
     },
     "reason": {
       "type": "string"
+    },
+    "checkedSha": {
+      "type": "string",
+      "x-optional": true
+    },
+    "stalled": {
+      "type": "boolean",
+      "x-optional": true
     }
   },
   "implementations": [

@@ -451,3 +451,60 @@ def test_a_persons_retry_gives_the_loops_fresh_rounds():
         done("esc", {"decision": "retry"})
         st = replay(f, rec)
         assert st.loop_base == {"lp": 3}  # from here the loop counts from zero again
+
+
+# ---- common sense when work comes back: no pointless rounds, notes reach the worker, the gate says why --------------------------------------
+
+DISPUTE = {"type": "string", "x-optional": True}
+
+
+def _work_check_loop(check="check"):
+    """work -> check (a failing script, or a person's gate) -> loop -> work again, or stop when the loop gives up."""
+    checker = node(check, "gate", outputs={"decision": {"enum": ["go"]}}) if check == "ask" else node(check, impls=[emit(verdict="fail")], outputs={"verdict": S})
+    return flow(
+        [node("start", impls=[emit()]), node("work", "agent", impls=[agent_impl()], outputs={"dispute": DISPUTE}), checker,
+         node("loop", "loop", maxAttempts=3), node("stop", "gate", outputs={"decision": {"enum": ["abort"]}})],
+        [{"from": "start", "to": "work"}, {"from": "work", "to": check}, {"from": check, "to": "loop"},
+         {"from": "loop", "to": "work", "when": {"route": "retry"}}, {"from": "loop", "to": "stop", "when": {"route": "exhausted"}}],
+    )
+
+
+def test_a_worker_that_disputes_a_rule_ends_its_loop_at_once(tmp_path):
+    rec = make(tmp_path, _work_check_loop())
+    assert Engine(FakeAgent({"work": [{"dispute": "AC-1 already works today"}]})).run(rec) == "waiting_gate"
+    assert [a["status"] for a in rec.attempts("check")] == ["succeeded"]  # no second round of the same work
+    assert rec.read_outputs("loop", 1)["route"] == "exhausted"
+
+
+def test_a_persons_answer_is_never_cut_short_by_an_old_dispute(tmp_path):
+    rec = make(tmp_path, _work_check_loop(check="ask"))
+    assert Engine(FakeAgent({"work": [{"dispute": "AC-1 already works today"}]})).run(rec) == "waiting_gate"
+    answer_gate(rec, "ask-1", {"decision": "go"})
+    Engine(FakeAgent()).run(RunRecord.load(rec.dir))
+    assert RunRecord.load(rec.dir).read_outputs("loop", 1)["route"] == "retry"
+
+
+def test_the_note_of_any_decision_reaches_the_next_worker_once(tmp_path):
+    seen = []
+    f = flow([node("ask", "gate", outputs={"decision": {"enum": ["retry"]}, "note": DISPUTE}),
+              node("work", "agent", impls=[agent_impl()], inputs={"personNote": DISPUTE}),
+              node("again", "agent", impls=[agent_impl()], inputs={"personNote": DISPUTE})],
+             [{"from": "ask", "to": "work"}, {"from": "work", "to": "again"}])
+    rec = make(tmp_path, f)
+    agent = FakeAgent({"work": [lambda i: seen.append(i) or {}], "again": [lambda i: seen.append(i) or {}]})
+    from factory.runcontext import PROVIDERS
+    assert Engine(agent, computed=PROVIDERS).run(rec) == "waiting_gate"
+    answer_gate(rec, "ask-1", {"decision": "retry", "note": "Keep the old test."})
+    assert Engine(agent, computed=PROVIDERS).run(RunRecord.load(rec.dir)) == "succeeded"
+    assert seen[0]["personNote"] == "A person answered 'retry' at 'ask' and wrote this for you: Keep the old test."
+    assert "personNote" not in seen[1]  # the first worker read it
+
+
+def test_a_gate_shows_the_latest_assessment_with_its_question(tmp_path):
+    f = flow([node("judge", impls=[emit(judgment="AC-2 is unclear: does it mean minutes or hours? I recommend hours.")], outputs={"judgment": S}),
+              node("ask", "gate", outputs={"decision": {"enum": ["retry"]}}, settings={"question": "Retry?", "context": ["judgment"]})],
+             [{"from": "judge", "to": "ask"}])
+    rec = make(tmp_path, f)
+    assert Engine(FakeAgent()).run(rec) == "waiting_gate"
+    question = json.loads((rec.dir / "gates" / "ask-1.json").read_text())["question"]
+    assert question.startswith("Retry?") and "I recommend hours." in question

@@ -197,7 +197,7 @@ def markdown_adf(md: str) -> dict:
     return {"type": "doc", "version": 1, "content": content or [_para(_text(" "))]}
 
 
-VERDICT = {"pass": "pass", "fail": "FAIL", "unproven": "unproven", "untested": "no test"}
+VERDICT = {"pass": "pass", "fail": "FAIL", "unproven": "unproven", "untested": "no test", "review": "code review"}
 
 
 def evidence_adf(run_id: str, ticket_key: str, matrix: dict, pr_url: str | None) -> dict:

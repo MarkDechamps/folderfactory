@@ -309,7 +309,8 @@ def test_guard_lets_the_agent_adjust_an_older_test_in_the_same_file(env):
     text = (repo / "test_calc.py").read_text()
     (repo / "test_calc.py").write_text(text.replace("assert add(0, 0) == 0", "assert add(1, 0) == 1  # the new rule changed this"))
     commit_all(repo, "adjust the old test")
-    assert call("test-guard", {"workspace": ws, "redSha": red}) == {"verdict": "pass", "reason": ""}
+    out = call("test-guard", {"workspace": ws, "redSha": red})
+    assert out["verdict"] == "pass" and out["reason"] == ""
 
 
 def test_guard_catches_a_skip_inserted_right_above_a_new_test(env):
