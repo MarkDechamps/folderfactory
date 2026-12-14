@@ -1,17 +1,42 @@
 #!/usr/bin/env bash
 # Start the Factory web server and worker for a project.
-#   ./start_server.sh [--restart] [project.json] [port]
+#   ./start_server.sh [--restart] [project.json | project-name] [port]
+#   Without a project: the only ~/.factory/<name>/project.json, or a choice when there are several.
 #   --restart stops a server already running for the project, then starts a new one.
 # Credentials come from the environment, or from ~/.factory/env (one KEY=value per line, never committed).
 # FACTORY_GITHUB_TOKEN falls back to `gh auth token` when unset.
 #   FACTORY_GITHUB_TOKEN and FACTORY_CLAUDE_OAUTH_TOKEN (subscription mode) or FACTORY_ANTHROPIC_API_KEY (API mode)
+#   With a Jira tracker: FACTORY_JIRA_EMAIL and FACTORY_JIRA_TOKEN (an API token from id.atlassian.com).
+#   Build secrets the project names (maven.servers.*.passwordEnv) are read from Windows when unset (scripts/windows_env.sh).
 set -euo pipefail
 started=0
 trap 'rc=$?; if [ "$started" = 0 ] && [ "$rc" != 0 ]; then echo "Server not started." >&2; fi' EXIT
 restart=0
 if [ "${1:-}" = "--restart" ]; then restart=1; shift; fi
 here="$(cd "$(dirname "$0")" && pwd)"
-project="${1:-$HOME/.factory/fide/project.json}"
+project="${1:-}"
+if [ -z "$project" ]; then
+  mapfile -t found < <(ls -1 "$HOME"/.factory/*/project.json 2>/dev/null)
+  if [ "${#found[@]}" -eq 0 ]; then
+    echo "No project found in ~/.factory/. Create ~/.factory/<name>/project.json (see factory/examples/project.example.json)," >&2
+    echo "or pass the path: ./start_server.sh path/to/project.json" >&2; exit 1
+  elif [ "${#found[@]}" -eq 1 ]; then
+    project="${found[0]}"
+  elif [ -t 0 ]; then
+    echo "Several projects in ~/.factory/:" >&2
+    for i in "${!found[@]}"; do echo "  $((i + 1)). $(basename "$(dirname "${found[$i]}")")" >&2; done
+    read -r -p "Which one? [1-${#found[@]}] " pick
+    [[ "$pick" =~ ^[0-9]+$ ]] && [ "$pick" -ge 1 ] && [ "$pick" -le "${#found[@]}" ] || { echo "No such choice." >&2; exit 1; }
+    project="${found[$((pick - 1))]}"
+  else
+    echo "Several projects in ~/.factory/; name one: ./start_server.sh <name>" >&2; exit 1
+  fi
+elif [ ! -f "$project" ] && [ -f "$HOME/.factory/$project/project.json" ]; then
+  project="$HOME/.factory/$project/project.json"  # a project name instead of a path
+fi
+[ -f "$project" ] || { echo "Project file not found: $project" >&2; exit 1; }
+project="$(cd "$(dirname "$project")" && pwd)/$(basename "$project")"
+echo "Project: $project" >&2
 port="${2:-8765}"
 
 pids="$(pgrep -f "factory start --project $project" || true)"
@@ -80,7 +105,44 @@ if [ -z "${FACTORY_CLAUDE_OAUTH_TOKEN:-}" ] && [ -z "${FACTORY_ANTHROPIC_API_KEY
     echo "Saved to ~/.factory/env." >&2
   fi
 fi
-[ -f "$project" ] || { echo "Project file not found: $project" >&2; exit 1; }
+# What the project needs besides GitHub and Claude: its tracker kind and its build secrets.
+py="$here/factory/.venv/bin/python"
+tracker_kind="$("$py" -c 'import json,sys; print((json.load(open(sys.argv[1])).get("tracker") or {}).get("kind","github"))' "$project")"
+secret_names="$("$py" -c 'import json,sys; m=json.load(open(sys.argv[1])).get("maven") or {}; print(" ".join(sorted({s["passwordEnv"] for s in (m.get("servers") or {}).values()})))' "$project")"
+
+if [ "$tracker_kind" = jira ]; then
+  ask_secret() {  # ask_secret NAME "prompt" hidden(1|0)
+    local name="$1" prompt="$2" hidden="$3" value save
+    if [ ! -t 0 ]; then echo "$name is not set. Export it, or put it in ~/.factory/env." >&2; exit 1; fi
+    if [ "$hidden" = 1 ]; then read -r -s -p "$prompt" value; echo >&2; else read -r -p "$prompt" value; fi
+    [ -n "$value" ] || { echo "Nothing given." >&2; exit 1; }
+    export "$name=$value"
+    read -r -p "Save it to ~/.factory/env for next time? [y/N] " save
+    if [ "$save" = y ] || [ "$save" = Y ]; then
+      mkdir -p "$HOME/.factory"; touch "$HOME/.factory/env"; chmod 600 "$HOME/.factory/env"
+      printf '%s=%s\n' "$name" "$value" >> "$HOME/.factory/env"
+      echo "Saved to ~/.factory/env." >&2
+    fi
+  }
+  if [ -z "${FACTORY_JIRA_EMAIL:-}" ]; then
+    ask_secret FACTORY_JIRA_EMAIL "Your Atlassian (Jira) email address: " 0
+  fi
+  if [ -z "${FACTORY_JIRA_TOKEN:-}" ]; then
+    echo "No Jira API token found. Create one at https://id.atlassian.com/manage-profile/security/api-tokens" >&2
+    ask_secret FACTORY_JIRA_TOKEN "Paste the Jira API token (input hidden, empty to cancel): " 1
+  fi
+fi
+
+for name in $secret_names; do
+  if [ -z "${!name:-}" ]; then
+    if value="$("$here/scripts/windows_env.sh" "$name" 2>/dev/null)"; then
+      export "$name=$value"
+      echo "$name: read from Windows." >&2
+    else
+      echo "Build secret $name is not set, and Windows does not have it either. Export it, or put it in ~/.factory/env." >&2; exit 1
+    fi
+  fi
+done
 
 if [ -n "$pids" ]; then
   echo "Stopping running server (pid $pids)..." >&2
