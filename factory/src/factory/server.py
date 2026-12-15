@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import glossary as glossary_lib
-from . import settings
+from . import costcap, settings
 from .engine import Engine, LeaseHeld, recover
 from .runcontext import PROVIDERS
 from .runrecord import RunRecord, list_runs
@@ -69,6 +69,12 @@ class Worker:
     run_module_tests = property(lambda self: self.settings["runModuleTests"])
     auto_delete_handled = property(lambda self: self.settings["autoDeleteHandled"])
     auto_delete_handled_weeks = property(lambda self: self.settings["autoDeleteHandledWeeks"])
+    run_cost_cap_usd = property(lambda self: self.settings["runCostCapUsd"])
+    daily_cost_cap_usd = property(lambda self: self.settings["dailyCostCapUsd"])
+
+    def _budget(self, rec: RunRecord) -> dict | None:
+        """The engine's cost-cap check (see ``costcap``), with the caps as the Settings page has them now."""
+        return costcap.over(rec, self.root, self.run_cost_cap_usd, self.daily_cost_cap_usd)
 
     def _clamp(self, n: Any) -> int:
         return max(1, min(self.MAX_LIMIT, int(n)))
@@ -84,7 +90,7 @@ class Worker:
                 if key not in settings.DEFAULTS:
                     raise KeyError(key)
                 self.settings[key] = (self._clamp(value) if key == "maxWorkers" else settings.weeks(value) if key == "autoDeleteHandledWeeks"
-                                      else bool(value))
+                                      else settings.money(value) if key in settings.MONEY else bool(value))
         if self.settings_path:
             settings.save(self.settings_path, self.settings)
         self.wake()
@@ -126,7 +132,7 @@ class Worker:
             if rec.run["status"] != "queued":
                 continue
             try:
-                Engine(self.make_agent(), builtins=self.builtins, computed=PROVIDERS, should_stop=self._stop.is_set).run(rec)
+                Engine(self.make_agent(), builtins=self.builtins, computed=PROVIDERS, budget=self._budget, should_stop=self._stop.is_set).run(rec)
                 done += 1
             except LeaseHeld:
                 continue
@@ -143,7 +149,7 @@ class Worker:
     def _run_one(self, rec: RunRecord, key: str) -> None:
         leased = False
         try:
-            Engine(self.make_agent(), builtins=self.builtins, computed=PROVIDERS, should_stop=self._stop.is_set, cancelled=lambda: key in self._cancel).run(rec)
+            Engine(self.make_agent(), builtins=self.builtins, computed=PROVIDERS, budget=self._budget, should_stop=self._stop.is_set, cancelled=lambda: key in self._cancel).run(rec)
             self._after(rec.dir)
             self._retro(rec.dir)
         except LeaseHeld:
@@ -241,6 +247,8 @@ class SettingsBody(BaseModel):
     runModuleTests: bool | None = None
     autoDeleteHandled: bool | None = None
     autoDeleteHandledWeeks: int | None = None
+    runCostCapUsd: float | None = None
+    dailyCostCapUsd: float | None = None
 
 
 def _due(iso: str | None) -> bool:
@@ -340,7 +348,8 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None, intake: A
                                        update_ticket_comments=body.updateTicketComments, update_ticket_status=body.updateTicketStatus,
                                        assign_on_pickup=body.assignOnPickup,
                                        run_full_test_suite=body.runFullTestSuite, run_module_tests=body.runModuleTests,
-                                       auto_delete_handled=body.autoDeleteHandled, auto_delete_handled_weeks=body.autoDeleteHandledWeeks)
+                                       auto_delete_handled=body.autoDeleteHandled, auto_delete_handled_weeks=body.autoDeleteHandledWeeks,
+                                       run_cost_cap_usd=body.runCostCapUsd, daily_cost_cap_usd=body.dailyCostCapUsd)
 
     @app.get("/api/glossary")
     def read_glossary() -> list[dict]:

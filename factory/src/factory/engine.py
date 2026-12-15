@@ -361,6 +361,7 @@ def _pending_blocked_gate(rec: RunRecord, nid: str, activation: int) -> dict | N
     return None
 
 
+BUDGET_GATE = "budget"  # cost-cap gates: <node>-<activation>-budget<k> (see ``costcap``)
 MAX_AUTO_RETRIES = 2
 
 
@@ -399,8 +400,10 @@ class Engine:
                  before_execute: Callable[[str, dict], None] | None = None,
                  lease_ttl: float = 60.0, should_stop: Callable[[], bool] | None = None,
                  cancelled: Callable[[], bool] | None = None,
-                 computed: dict[str, Callable[[RunRecord, dict], Any]] | None = None):
+                 computed: dict[str, Callable[[RunRecord, dict], Any]] | None = None,
+                 budget: Callable[[RunRecord], dict | None] | None = None):
         self.agent = agent
+        self.budget = budget  # before an agent step: has the Run (or today) spent its cost cap? (see ``costcap.checker``)
         self.computed = computed or {}  # input ports the engine computes from the Run record (for example a person's latest note)
         self.should_stop = should_stop
         self.cancelled = cancelled  # a person pressed Stop on this Run
@@ -496,6 +499,10 @@ class Engine:
         if idx >= len(impls):
             return self._fail(rec, f"node {nid!r}: all {len(impls)} implementations failed")
         impl = impls[idx]
+        if impl["type"] == "agent" and self.budget:
+            waiting = self._wait_for_budget(rec, nid, activation)
+            if waiting:
+                return waiting
         if impl["type"] == "agent" and self.can_start:
             resume_at = self.can_start(node, impl)
             if resume_at:
@@ -560,6 +567,34 @@ class Engine:
             bg["consumed"] = True  # "retry": run the node again, once
             _write_gate(rec, bg["id"], bg)
         return None
+
+    def _wait_for_budget(self, rec: RunRecord, nid: str, activation: int) -> str | None:
+        """Before an agent step: when the Run, or all Runs today, spent the cost cap (Settings) since a person last let it go on, pause and
+        ask a person (Retry: go on with a fresh allowance; abort). Asked once: an answered "go on" lets this step start without asking again."""
+        d = rec.dir / "gates"
+        for p in sorted(d.glob(f"*-{BUDGET_GATE}*.json")) if d.exists() else []:
+            g = json.loads(p.read_text("utf-8"))
+            if g["status"] == "open":
+                rec.set_status("waiting_gate", gate=g["id"])
+                return "waiting_gate"
+            if g.get("consumed"):
+                continue
+            if (g.get("answer") or {}).get("decision") == "abort":
+                rec.set_status("aborted", reason="Aborted by you: the Run reached its cost cap.")
+                return "aborted"
+            g["consumed"] = True
+            _write_gate(rec, g["id"], g)
+            return None
+        over = self.budget(rec) if self.budget else None
+        if not over:
+            return None
+        rec.fs.mkdir(d)
+        k = len(list(d.glob(f"{nid}-{activation}-{BUDGET_GATE}*.json"))) + 1
+        gid = f"{nid}-{activation}-{BUDGET_GATE}{k}"
+        _write_gate(rec, gid, {**over, "id": gid, "kind": "gate", "node": nid, "activation": activation, "blocked": True, "budget": True,
+                               "status": "open", "outputs": {"decision": {"enum": ["retry", "abort"]}}, "createdAt": now()})
+        rec.set_status("waiting_gate", gate=gid)
+        return "waiting_gate"
 
     def _attempt(self, rec: RunRecord, node: dict, impl: dict, idx: int, activation: int, inputs: dict) -> str | None:
         """One attempt of one implementation: record it, execute it, record how it ended."""

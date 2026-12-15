@@ -16,7 +16,7 @@ const itemKey = (it: InboxItem) => it.gateId + it.runId;
 type Leaving = { item: InboxItem; phase: "ok" | "out" };
 
 export const titleOf = (it: InboxItem) =>
-  it.kind === "input" ? "Questions before work can start" : it.blocked ? "The factory is blocked on this ticket" : GATE_TITLE[it.node] ?? it.question ?? "Needs your decision";
+  it.kind === "input" ? "Questions before work can start" : it.budget ? "This ticket reached a cost cap" : it.blocked ? "The factory is blocked on this ticket" : GATE_TITLE[it.node] ?? it.question ?? "Needs your decision";
 
 /** How long ago, in words a person reads at a glance: "5 minutes", "3 hours", "2 days". */
 export function since(iso?: string | null): string {

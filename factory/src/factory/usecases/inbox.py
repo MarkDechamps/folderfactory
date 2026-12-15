@@ -130,7 +130,7 @@ class ListInbox:
             title = tech_debt_title(rec)
         return {"runKind": "tech-debt" if debt else "ticket", "ticketTitle": title, "ticketUrl": url, "ticket": rec.run["ticket"], "runId": rec.run["runId"], "gateId": g["id"], "kind": g.get("kind", "gate"),
                 "node": g["node"], "question": g.get("question"), "questions": g.get("questions"), "suggestions": g.get("suggestions"),
-                "blocked": bool(g.get("blocked")), "outputs": g.get("outputs"), "summary": g.get("summary"),
+                "blocked": bool(g.get("blocked")), "budget": bool(g.get("budget")), "outputs": g.get("outputs"), "summary": g.get("summary"),
                 "ticketBody": (rec.run.get("inputs", {}).get("ticket") or {}).get("body") if g["node"] == "plan-approval" else None,
                 "changes": changed_files(outputs) if merging else None,
                 "overlaps": self._overlaps(rec, outputs) if g["node"] == "plan-approval" else None, "createdAt": g.get("createdAt"),

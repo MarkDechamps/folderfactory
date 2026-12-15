@@ -22,8 +22,13 @@ DEFAULTS: dict[str, Any] = {
     "runModuleTests": False,
     "autoDeleteHandled": False,     # the Inbox's handled items are deleted from its list (never from the Runs) once they are old
     "autoDeleteHandledWeeks": 4,
+    # What AI work may cost (US dollars, as the CLI reports it) before the factory pauses a Run and asks a person; 0 is off. Measured on
+    # 14-15 December 2026: a ticket cost $0.5 to $3 (one stuck ticket $6.70 over two days), all tickets together $6 to $11 a day.
+    "runCostCapUsd": 5.0,
+    "dailyCostCapUsd": 20.0,
 }
 FLAGS = [k for k, v in DEFAULTS.items() if isinstance(v, bool)]
+MONEY = ("runCostCapUsd", "dailyCostCapUsd")
 WEEKS = (1, 520)  # what "delete handled items older than X weeks" allows
 
 
@@ -43,7 +48,8 @@ def load(path: Path | None, **defaults: Any) -> dict:
     out = {**DEFAULTS, **defaults}
     for key, value in saved(path).items():
         if key in out:
-            out[key] = bool(value) if key in FLAGS else weeks(value) if key == "autoDeleteHandledWeeks" else value
+            out[key] = (bool(value) if key in FLAGS else weeks(value) if key == "autoDeleteHandledWeeks"
+                        else money(value, DEFAULTS[key]) if key in MONEY else value)
     return out
 
 
@@ -53,6 +59,15 @@ def weeks(value: Any) -> int:
         return max(WEEKS[0], min(WEEKS[1], int(value)))
     except (ValueError, TypeError):
         return DEFAULTS["autoDeleteHandledWeeks"]
+
+
+def money(value: Any, default: float = 0.0) -> float:
+    """An amount of dollars, 0 or more (0: no cap); anything unreadable means ``default``."""
+    try:
+        n = float(value)
+    except (ValueError, TypeError):
+        return default
+    return max(0.0, round(n, 2)) if n == n else default
 
 
 def value(path: Path | None, key: str) -> Any:
