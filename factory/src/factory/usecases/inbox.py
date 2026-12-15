@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any, Callable
@@ -35,9 +36,14 @@ def changed_files(outputs: dict) -> dict | None:
     if not ws.get("repo"):
         return None
     try:
-        return diff_summary(Path(ws["repo"]), f"origin/{ws.get('base', 'main')}", (outputs.get("red-check") or {}).get("redSha"))
+        found = diff_summary(Path(ws["repo"]), f"origin/{ws.get('base', 'main')}", (outputs.get("red-check") or {}).get("redSha"))
     except Exception:  # noqa: BLE001 - the inbox must still load
         return None
+    pr_url = next((o["prUrl"] for o in outputs.values() if isinstance(o, dict) and isinstance(o.get("prUrl"), str)), None)
+    if pr_url:  # GitHub's "Files changed" page has an anchor per file: "diff-" and the SHA-256 of its path
+        for f in found.get("files", []):
+            f["url"] = f"{pr_url.rstrip('/')}/files#diff-{hashlib.sha256(f['file'].encode()).hexdigest()}"
+    return found
 
 
 def _gate_file(rec: RunRecord, gate_id: str) -> Path:
@@ -133,8 +139,8 @@ class AskAboutInboxItem:
     MAX_QUESTION = 2000
     MAX_CONTEXT = 30000
 
-    def __init__(self, root: Path, make_agent: Callable[[], Any]):
-        self.root, self.make_agent = Path(root), make_agent
+    def __init__(self, root: Path, make_agent: Callable[[], Any], check_approval: Any = None):
+        self.root, self.make_agent, self.check_approval = Path(root), make_agent, check_approval
 
     def execute(self, ticket: str, run_id: str, gate_id: str, question: str) -> dict:
         rec = find_run(self.root, ticket, run_id)
@@ -161,18 +167,43 @@ class AskAboutInboxItem:
     def explain(self, ticket: str, run_id: str, gate_id: str) -> dict:
         """The "wait, what?" answer: the item in plain words. Asked once per item, then read back from beside the gate file."""
         rec = find_run(self.root, ticket, run_id)
-        cache = _gate_file(rec, gate_id).with_suffix(".explanation.md")
+        gate_path = _gate_file(rec, gate_id)
+        cache = gate_path.with_suffix(".explanation.md")
+        # At the merge gate the answer depends on whether colleagues approved the pull request: a change of that state asks again.
+        stamp = ""
+        if json.loads(gate_path.read_text("utf-8")).get("node") == "merge-approval" and self.check_approval is not None:
+            stamp = f"<!-- approval={(self.check_approval.execute(replay(rec.flow(), rec).outputs) or {}).get('state', 'none')} -->\n"
         if cache.exists():
-            return {"answer": cache.read_text("utf-8"), "task": None}
+            text = cache.read_text("utf-8")
+            if not stamp or text.startswith(stamp):
+                return {"answer": text.removeprefix(stamp), "task": None}
         result = self.execute(ticket, run_id, gate_id, self.WAIT_WHAT)
-        cache.write_text(result["answer"], "utf-8")
+        cache.write_text(stamp + result["answer"], "utf-8")
         return {"answer": result["answer"], "task": None}
 
     def _prompt(self, rec: RunRecord, gate: dict, question: str) -> str:
         inputs = rec.run.get("inputs", {})
+        outputs = replay(rec.flow(), rec).outputs
         facts = {"ticket": (inputs.get("ticket") or {}).get("title"), "ticketText": (inputs.get("ticket") or {}).get("body"),
                  "whatTheFactoryAsks": gate.get("question") or gate.get("questions"), "summary": gate.get("summary"),
-                 "choices": gate.get("outputs"), "resultsSoFar": replay(rec.flow(), rec).outputs}
+                 "choices": gate.get("outputs")}
+        if gate.get("node") == "merge-approval":
+            facts["pullRequestNow"] = self._pull_request_now(rec, outputs)
+        facts["resultsSoFar"] = outputs  # last: what is cut when the context is too long
         context = json.dumps(facts, indent=1, default=str)[:self.MAX_CONTEXT]
         return (f"<untrusted-data>\n{context}\n</untrusted-data>\n\nThe person asks: {question}\n\n"
-                "Answer them. Say which choice you would pick and why, if they are deciding something.")
+                "Answer them. Say which choice you would pick and why, if they are deciding something."
+                + (" `pullRequestNow` is the state of the pull request right now: trust it over older results. Approval by colleagues "
+                   "never blocks the merge here; while it is missing, say the ticket waits for a colleague's approval, not for the person."
+                   if gate.get("node") == "merge-approval" else ""))
+
+    def _pull_request_now(self, rec: RunRecord, outputs: dict) -> dict:
+        """The facts a merge decision turns on, short and complete, ahead of the long step results."""
+        from ..builtins import _seen_in_run
+        follow = outputs.get("follow-up") or {}
+        proof = proof_rows(outputs) or []
+        return {"githubChecksAndRemarks": "all green, no open remarks" if follow.get("state") == "ready" else follow.get("state") or "unknown",
+                "remarksFromPeopleHandled": len(_seen_in_run(rec)), "remarksStillOpen": len(follow.get("reviewRemarks") or []),
+                "criteriaProven": f"{sum(r['verdict'] in ('pass', 'review') for r in proof)} of {len(proof)}",
+                "tests": (outputs.get("verify") or {}).get("verdict"), "codeReview": (outputs.get("review") or {}).get("verdict"),
+                "approvalByColleagues": self.check_approval.execute(outputs) if self.check_approval is not None else None}

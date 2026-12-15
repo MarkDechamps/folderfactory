@@ -192,6 +192,34 @@ def test_wait_what_explains_an_item_once_and_reads_it_back_after(tmp_path):
     assert [p.name for p in gates.glob("*.json")] == [f"{gate_id}.json"]  # the inbox lists *.json: the answer must not become an item
 
 
+def test_wait_what_at_the_merge_gate_knows_the_pull_request_now_and_asks_again_once_it_is_approved(tmp_path):
+    from factory.fakes import FakeAgent
+    from factory.server import Worker
+    from helpers import emit, flow, node
+    merge_flow = flow([node("open-pr", impls=[emit(prNumber=7, headSha="abc")], outputs={"prNumber": {"type": "integer"}, "headSha": {"type": "string"}}),
+                       node("merge-approval", "gate", outputs={"decision": {"enum": ["merge", "hold"]}}, settings={"question": "Merge this PR?"})],
+                      [{"from": "open-pr", "to": "merge-approval"}])
+    RunRecord.create(tmp_path / "runs", ticket="gh-1", run_id="r1", flow=merge_flow, fs=Fs(fsync=False))
+    agent = FakeAgent({})
+    Worker(tmp_path / "runs", lambda: agent).tick()
+    gate_id = next((tmp_path / "runs" / "gh-1" / "r1" / "gates").glob("*.json")).stem
+    state = ["waiting"]
+
+    class Approval:
+        def execute(self, outputs):
+            return {"state": state[0], "approvedBy": ["ann"] if state[0] == "approved" else [], "changesBy": []}
+
+    prompts = []
+    agent.ask = lambda run_id, prompt: prompts.append(prompt) or f"answer {len(prompts)}"
+    ask = AskAboutInboxItem(tmp_path / "runs", lambda: agent, Approval())
+    assert ask.explain("gh-1", "r1", gate_id)["answer"] == "answer 1"
+    assert '"pullRequestNow"' in prompts[0] and '"state": "waiting"' in prompts[0] and "waits for a colleague's approval" in prompts[0]
+    assert prompts[0].index('"pullRequestNow"') < prompts[0].index('"resultsSoFar"')  # never the part cut off when the context is long
+    assert ask.explain("gh-1", "r1", gate_id)["answer"] == "answer 1" and len(prompts) == 1
+    state[0] = "approved"
+    assert ask.explain("gh-1", "r1", gate_id)["answer"] == "answer 2"
+
+
 # ---- the run overview: pure functions of the record and the agent log -----------------------------------------------------------------
 
 def test_last_activity_describes_the_newest_tool_call_or_sentence(tmp_path):
@@ -387,3 +415,14 @@ def test_the_board_names_the_senior_check_and_what_it_decided(tmp_path):
     assert progress(rec)["doing"] == "Trying again with the senior check's instruction"
     assert ("A senior check looks at why the work is stuck", "The tests pass; only the link to AC-1 was missing.") in \
         [(x["what"], x["result"]) for x in summary(rec)["history"]]
+
+
+def test_changed_files_link_to_their_diff_in_the_pull_request(monkeypatch):
+    import hashlib
+    from factory.usecases import inbox
+    monkeypatch.setattr(inbox, "diff_summary", lambda repo, base, red: {"total": 1, "files": [{"file": "src/A.java", "added": 1, "removed": 0, "flags": []}]})
+    outputs = {"setup": {"workspace": {"repo": "/r", "base": "main"}}, "open-pr": {"prNumber": 7, "prUrl": "https://github.com/o/r/pull/7", "headSha": "abc"}}
+    [f] = inbox.changed_files(outputs)["files"]
+    assert f["url"] == "https://github.com/o/r/pull/7/files#diff-" + hashlib.sha256(b"src/A.java").hexdigest()
+    del outputs["open-pr"]
+    assert "url" not in inbox.changed_files(outputs)["files"][0]  # no pull request yet: plain names

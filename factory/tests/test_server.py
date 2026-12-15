@@ -118,7 +118,7 @@ def test_static_ui_is_served_when_built(tmp_path):
     dist.mkdir()
     (dist / "index.html").write_text("<html>ui</html>")
     client = TestClient(create_app(tmp_path / "r", Worker(tmp_path / "r", lambda: FakeAgent()), ui_dir=dist))
-    assert "ui" in client.get("/").text
+    assert "ui" in client.get("/").text and client.get("/").headers["cache-control"] == "no-cache"  # a new UI build shows on the next load
 
 
 def test_run_list_reports_progress(env):

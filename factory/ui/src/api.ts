@@ -20,7 +20,7 @@ export type InboxItem = {
   blocked?: boolean;
   ticketBody?: string | null;
   overlaps?: { ticket: string; runId: string; status: string; files: string[]; total: number; fromChanges: boolean }[] | null;
-  changes?: { total: number; flagged: number; production?: Size; tests?: Size; files: { file: string; added: number | null; removed: number | null; flags: string[] }[] } | null;
+  changes?: { total: number; flagged: number; production?: Size; tests?: Size; files: { file: string; added: number | null; removed: number | null; flags: string[]; url?: string }[] } | null;
   context: { completed: string[]; lastOutputs: Record<string, Record<string, unknown>> } | null;
 };
 

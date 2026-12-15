@@ -347,7 +347,12 @@ function MergeSummary({ item }: { item: InboxItem }) {
   return (
     <div className="mergesum" data-testid="merge-summary">
       <div className={`recommend ${problems.length ? "wait" : "go"}`} data-testid="recommendation">
-        {problems.length === 0
+        {problems.length === 0 && item.approval && item.approval.state !== "approved" && item.approval.state !== "unknown"
+          ? <><b>Ready from the factory's side: wait for a colleague's approval, then merge.</b> The tests pass, every acceptance criterion is proven,
+              the review found no real problems and the GitHub checks pass. {item.approval.state === "changes_requested"
+                ? <>But {names(item.approval.changesBy)} asked for changes on GitHub: read that review first.</>
+                : <>Only the team's approval on GitHub is missing. It does not block the merge here.</>}</>
+          : problems.length === 0
           ? <><b>We recommend: merge it.</b> The tests pass, every acceptance criterion is proven, the review found no real problems and the GitHub checks pass.
               {failedOutside > 0 && <> One note: {failedOutside} {failedOutside === 1 ? "test" : "tests"} failed that {failedOutside === 1 ? "is" : "are"} not tied to a criterion. Look at it, but it does not block the merge.</>}</>
           : <><b>We recommend: do not merge yet.</b> {problems.join("; ")}.</>}
@@ -375,7 +380,7 @@ function MergeSummary({ item }: { item: InboxItem }) {
           <Check ok={null} title={`${item.changes.total} files changed`}>
             <details><summary>Show the changed files</summary>
               <ul className="crit">{item.changes.files.map((f) => (
-                <li key={f.file}><code>{f.file}</code> <span className="muted">+{f.added ?? "?"} −{f.removed ?? "?"}</span></li>))}</ul></details>
+                <li key={f.file}>{f.url ? <a href={f.url} target="_blank" rel="noreferrer" title="Open this file's changes in the pull request"><code>{f.file}</code></a> : <code>{f.file}</code>} <span className="muted">+{f.added ?? "?"} −{f.removed ?? "?"}</span></li>))}</ul></details>
           </Check>)}
         {item.costUsd != null && <Check ok={null} title={`Cost of this run: $${item.costUsd.toFixed(2)}`} />}
       </ul>

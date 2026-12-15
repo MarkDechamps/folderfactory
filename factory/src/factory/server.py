@@ -314,7 +314,7 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None, intake: A
     stop_run = StopRun(root, worker)
     resume_run = ResumeRun(root, worker)
     answer_item = AnswerInboxItem(root, worker)
-    ask_item = AskAboutInboxItem(root, lambda: worker.make_agent())
+    ask_item = AskAboutInboxItem(root, lambda: worker.make_agent(), check_approval)
     glossary_cache: dict[str, Any] = {"at": -1e9, "items": []}
 
     @app.get("/api/runs")
@@ -387,6 +387,7 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None, intake: A
 
         @app.get("/")
         def index() -> FileResponse:
-            return FileResponse(ui / "index.html")
+            # no-cache: the page names the current hashed assets, so a browser must ask for it again after every UI build
+            return FileResponse(ui / "index.html", headers={"Cache-Control": "no-cache"})
 
     return app
