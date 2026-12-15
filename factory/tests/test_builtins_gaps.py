@@ -1,9 +1,12 @@
 """Characterization tests for built-in branches that had none: PR follow-up edge cases, warm-up, builds without results, the local runner."""
 
 import json
+import threading
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from factory.builtins import RunnerResult, UnsafeLocalRunner
+from factory.builtins import ContainerRunner, RunnerResult, UnsafeLocalRunner
+from factory.sandbox import Profile
 from factory.evidence import render_comment, render_pr_body
 
 from test_builtins import TICKET, env, make_green, setup  # noqa: F401  (env is a fixture)
@@ -463,3 +466,112 @@ def test_a_criterion_the_test_map_links_to_no_test_fails_without_a_build(env, tm
     out = call("run-tests", {"workspace": ws, "acceptanceCriteria": ["AC-1", "AC-2"], "ticket": TICKET,
                              "testMap": {"AC-1": ["RoundsTest.rejectsZeroRounds"]}})
     assert out["verdict"] == "fail" and out["reason"].startswith("AC-2 has no test linked to it") and runs == []
+
+
+KAFKA_DID_NOT_START = ('<testsuite><testcase name="consumes" classname="io.x.ConsumingCustomerUpdatesTest">'
+                       '<error message="Container startup failed for image apache/kafka-native:4.2.2" '
+                       'type="org.testcontainers.containers.ContainerLaunchException">org.testcontainers.containers.ContainerLaunchException: '
+                       'Container startup failed\nCaused by: java.lang.IllegalStateException: Wait strategy failed. Container exited with code 1'
+                       '</error></testcase></testsuite>')
+
+
+class _Scripted:
+    """A runner that returns the given results and counts the real runs."""
+
+    def __init__(self, exit_code, files, output=""):
+        self.exit_code, self.files, self.output, self.runs = exit_code, files, output, 0
+
+    def run(self, repo, command, junit_glob, timeout=900):
+        self.runs += 1
+        return RunnerResult(self.exit_code, self.files, self.output)
+
+
+def _twice(env, runner):
+    call, rec, remote, fake, sleeps, services = env
+    ws = setup(call, rec)
+    _commit_java_test(ws)
+    services.runner = runner
+    inputs = {"workspace": ws, "acceptanceCriteria": ["AC-1"]}
+    call("red-check", inputs)
+    return call("red-check", inputs)
+
+
+def test_a_container_that_did_not_start_is_built_again_and_not_replayed(env, tmp_path):
+    xml = tmp_path / "r.xml"
+    xml.write_text(KAFKA_DID_NOT_START)
+    runner = _Scripted(1, [xml], "[ERROR] ConsumingCustomerUpdatesTest » ContainerLaunch Container startup failed")
+    _twice(env, runner)
+    assert runner.runs == 2
+
+
+def test_network_trouble_in_the_build_output_is_built_again(env, tmp_path):
+    xml = tmp_path / "r.xml"
+    xml.write_text(REPORT % "<failure message='red'/>")
+    runner = _Scripted(1, [xml], "[ERROR] Could not transfer artifact org.x:y:1.0 from/to central: Connection reset")
+    _twice(env, runner)
+    assert runner.runs == 2
+
+
+def test_a_run_that_was_cut_off_is_built_again(env):
+    runner = _Scripted(124, [], "timed out after 900s")
+    _twice(env, runner)
+    assert runner.runs == 2
+
+
+def test_a_failed_build_without_results_or_a_compile_error_is_built_again(env):
+    runner = _Scripted(1, [], "[ERROR] something went wrong before any test ran")
+    _twice(env, runner)
+    assert runner.runs == 2
+
+
+def test_an_assertion_failure_is_reused_and_a_passing_red_check_says_nothing_about_it(env, tmp_path):
+    xml = tmp_path / "r.xml"
+    xml.write_text(REPORT % "<failure message='expected 1 but was 2' type='org.opentest4j.AssertionFailedError'/>")
+    runner = _Scripted(1, [xml], "[ERROR] Tests run: 1, Failures: 1")
+    out = _twice(env, runner)
+    assert runner.runs == 1 and out["verdict"] == "pass" and out["reason"] == ""
+
+
+def test_a_compile_error_is_reused_and_the_reason_says_from_when(env):
+    compile_error = _Scripted(1, [], "[ERROR] COMPILATION ERROR : App.java cannot find symbol")
+    call, rec, *_ = env
+    out = _twice(env, compile_error)
+    assert compile_error.runs == 1
+    assert "The tests were not run again: these are the results of the run of" in out["reason"] and "UTC" in out["reason"]
+    assert "not run again: reused from" in (rec.dir / "artifacts" / "test-output.log").read_text()
+
+
+def test_a_persons_answer_to_any_question_makes_the_next_check_run_for_real(env, tmp_path):
+    call, rec, remote, fake, sleeps, services = env
+    ws = setup(call, rec)
+    _commit_java_test(ws)
+    xml = tmp_path / "r.xml"
+    xml.write_text(REPORT % "<failure message='red'/>")
+    runner = services.runner = _Scripted(1, [xml])
+    inputs = {"workspace": ws, "acceptanceCriteria": ["AC-1"]}
+    call("red-check", inputs)
+    gates = rec.dir / "gates"
+    gates.mkdir(exist_ok=True)
+    later = (datetime.now(timezone.utc) + timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    (gates / "verify-1-blocked1.json").write_text(json.dumps({"status": "answered", "auto": True, "answeredAt": later}))
+    call("red-check", inputs)
+    assert runner.runs == 1  # the factory sending a step back by itself is not a person's decision
+    (gates / "escalate-1.json").write_text(json.dumps({"status": "answered", "answer": {"decision": "retry"}, "answeredAt": later}))
+    call("red-check", inputs)
+    assert runner.runs == 2
+
+
+def test_test_runs_through_the_shared_test_docker_daemon_take_turns(tmp_path):
+    log = tmp_path / "log"
+    docker = tmp_path / "docker"
+    docker.write_text(f"#!/bin/sh\necho start >> {log}\nsleep 0.3\necho end >> {log}\n")
+    docker.chmod(0o755)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    runner = ContainerRunner("img", profile=Profile(name="runner", network="net", docker_host="fx-net-docker"), docker=str(docker))
+    threads = [threading.Thread(target=runner.run, args=(repo, ["true"], "junit.xml")) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert log.read_text().split() == ["start", "end", "start", "end"]
