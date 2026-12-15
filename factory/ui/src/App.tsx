@@ -126,6 +126,14 @@ function findPrUrl(outputs: Record<string, Record<string, unknown>>): string | n
   return null;
 }
 
+// github.dev opens the same pull request in VS Code for the web: only for PRs hosted on github.com.
+function githubDevUrl(prUrl: string): string | null {
+  const u = new URL(prUrl);
+  if (u.hostname !== "github.com") return null;
+  u.hostname = "github.dev";
+  return u.toString();
+}
+
 function findDraft(outputs: Record<string, Record<string, unknown>>): { title: string; body: string; labels: string[] } | null {
   for (const out of Object.values(outputs)) {
     if (typeof out?.title === "string" && typeof out?.body === "string") {
@@ -455,6 +463,7 @@ function GateCard({ item, done }: { item: InboxItem; done: () => void }) {
   };
   const last = item.context?.lastOutputs ?? {};
   const prUrl = findPrUrl(last);
+  const devUrl = prUrl ? githubDevUrl(prUrl) : null;
   const draft = findDraft(last);
   const plan = item.node.includes("plan") && typeof last.plan?.plan === "string" ? (last.plan.plan as string) : null;
   const assumptions = Array.isArray(last.grill?.assumptions) ? (last.grill.assumptions as string[]) : [];
@@ -492,6 +501,9 @@ function GateCard({ item, done }: { item: InboxItem; done: () => void }) {
         <p className="prlinks">
           <a className="btn" href={prUrl + "/files"} target="_blank" rel="noopener noreferrer" data-testid="pr-code-link">View code changes ↗</a>
           <a className="btn secondary" href={prUrl} target="_blank" rel="noopener noreferrer" data-testid="pr-link">View PR on GitHub ↗</a>
+          {devUrl && (
+            <a className="btn secondary" href={devUrl} target="_blank" rel="noopener noreferrer" data-testid="pr-vscode-link">Open PR in VS Code ↗</a>
+          )}
           {item.changes && <DiffSize changes={item.changes} />}
         </p>
       )}
