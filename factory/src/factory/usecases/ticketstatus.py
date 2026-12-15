@@ -1,23 +1,30 @@
-"""Ticket status: the tickets of the open sprint whose Jira status does not match the state of their pull request, and the one move that
+"""Ticket status: the tickets of the open sprint whose Jira status does not match the work still to do under them, and the one move that
 fixes each.
 
-Which tickets: every ticket of the project's open sprint (``tracker.ticketStatusJql`` in project.json replaces that search). Their pull
-requests: those on GitHub that name the ticket's key in their title or head branch (updated in the last 60 days), and those the factory
-opened for it (any step's ``prNumber``/``prUrl`` output). With several, the most relevant counts: open (also draft or approved) before
-merged before closed, then the newest. What the status should be, from ``tracker.statuses``:
+Which tickets: every ticket of the project's open sprint (``tracker.ticketStatusJql`` in project.json replaces that search), with every
+subtask of those tickets (also the ones outside the sprint) and the parent of every subtask in the sprint (also when it is not in the sprint
+itself). A ticket in one of the statuses of ``tracker.ticketStatusIgnore`` (for example "Acceptance test", "Afgewezen", "Afgesloten") is left
+out, with its subtasks. Their pull requests: those on GitHub that name the ticket's key in their title or head branch (updated in the last 60
+days), and those the factory opened for it (any step's ``prNumber``/``prUrl`` output). A pull request closed without merging counts as if it
+were not there. With several, the most relevant counts: open (also draft or approved) before merged, then the newest.
 
-- pull request open, draft or approved: ``prOpened``;
-- merged: any status in ``merged`` (one name, or a list such as ``["Acceptance test", "Ready For Production"]``) or in Jira's done
-  category counts; the fix moves to the first name in ``merged``, or without one, takes the first transition Jira offers whose target is a
-  done status;
-- closed without merging: shown while the ticket is still in progress, without a fix (a person decides);
-- no pull request: shown, without a fix, when the ticket is in ``prOpened``, a ``merged`` status or a done status (To Do or in progress
-  without one is normal).
+What the status should be, from ``tracker.statuses`` (``started``, ``prOpened``, ``merged``: one name or a list, the first is where the fix
+moves to; without one, any done status, and the fix takes the first transition Jira offers to one):
 
-Calls per refresh: Jira, one search (one call per 100 tickets of the sprint), plus one per merged ticket that needs a fix while no
-``merged`` status is configured; GitHub, one GraphQL call per 100 pull requests updated in the last 60 days, plus one per 50 older pull
-requests the factory opened for sprint tickets. Nothing is polled: the person presses Refresh. A fix is the person's explicit choice, so it
-does not depend on the "Update ticket status" switch.
+- a ticket without subtasks follows its pull request: open means ``prOpened``, merged means a ``merged`` or done status. Without a pull
+  request any status is fine, except ``prOpened``: then there is nothing to review, and a person checks it.
+- a ticket with subtasks follows them. Each subtask is: under review (its pull request is open, or without one its status is ``prOpened``),
+  finished (its pull request is merged, or without one its status is a ``merged``, done or ignored status), planned (no pull request, not
+  started) or being worked on. Any subtask being worked on, or planned next to others that are under review or finished, means ``started``;
+  else any under review means ``prOpened``; else (all finished) a ``merged`` or done status. Only planned subtasks: any status is fine.
+- each subtask is also checked on its own, like a ticket without subtasks.
+
+A parent is listed with all its subtasks when it or one of them does not match; a ticket without subtasks when it does not match.
+
+Calls per refresh: Jira, one search (one call per 100 tickets of the sprint), one for the parents outside the sprint (if any), one for the
+subtasks (one call per 100), plus one per finished ticket that needs a fix while no ``merged`` status is configured; GitHub, one GraphQL call
+per 100 pull requests updated in the last 60 days, plus one per 50 older pull requests the factory opened for these tickets. Nothing is
+polled: the person presses Refresh. A fix is the person's explicit choice, so it does not depend on the "Update ticket status" switch.
 """
 
 from __future__ import annotations
@@ -74,14 +81,21 @@ def merged_statuses(tracker: Any) -> list[str]:
     merged = tracker.statuses.get("merged")
     return [m for m in ([merged] if isinstance(merged, str) else merged or []) if isinstance(m, str) and m.strip()]
 
+def ignored_statuses(tracker: Any) -> set[str]:
+    """The statuses whose tickets the check leaves out (``tracker.ticketStatusIgnore``), lower case."""
+    names = getattr(tracker, "conf", {}).get("ticketStatusIgnore") or []
+    return {n.strip().lower() for n in ([names] if isinstance(names, str) else names) if isinstance(n, str) and n.strip()}
+
+
 class TicketStatus:
     """List the mismatches (``execute``) and fix one (``fix``). ``intake`` gives ``tracker`` (Jira) and ``github``."""
 
-    RANK = {"open": 0, "draft": 0, "approved": 0, "merged": 1, "closed": 2}
+    RANK = {"open": 0, "draft": 0, "approved": 0, "merged": 1}  # a pull request closed without merging counts as not there
 
     def __init__(self, root: Path, intake: Any, days: int = 60):
         self.root, self.intake, self.days = Path(root), intake, days
         self._found: dict[str, list[dict]] = {}  # per ticket, its pull requests as seen at the last refresh
+        self._looked: set[str] = set()  # the tickets whose pull requests the last refresh looked up
 
     def _parts(self) -> tuple[Any, Any]:
         tracker = getattr(self.intake, "tracker", None)
@@ -94,12 +108,16 @@ class TicketStatus:
         except Exception as e:  # noqa: BLE001
             raise NotConfigured(f"no access to GitHub: {e}") from None
 
-    def merged_rule(self, tracker: Any) -> str:
-        merged = merged_statuses(tracker)
-        return (f"A merged pull request means the ticket is {' or '.join(repr(m) for m in merged)}, or done. The fix moves it to "
-                f"{merged[0]!r}." if merged else
-                "A merged pull request means the ticket is done (any done status). The fix moves it with the first move Jira offers to a done "
-                "status. Set \"merged\" under tracker.statuses in project.json to choose one.")
+    def rule(self, tracker: Any) -> str:
+        merged, st = merged_statuses(tracker), tracker.statuses
+        finished = (f"{' or '.join(repr(m) for m in merged)} (or done)" if merged else "done")
+        fix = f"the fix moves it to {merged[0]!r}" if merged else "the fix takes the first move Jira offers to a done status"
+        ignored = tracker.conf.get("ticketStatusIgnore") or []
+        ignored = [ignored] if isinstance(ignored, str) else ignored
+        return (f"A ticket with subtasks follows them: work still to do means {st['started']!r}; only pull requests left to review means "
+                f"{st['prOpened']!r}; all merged or closed means {finished}, and {fix}. A ticket without subtasks follows its pull request "
+                f"the same way. A pull request closed without merging counts as not there."
+                + (f" Tickets in {', '.join(repr(i) for i in ignored)} are left out." if ignored else ""))
 
     def _pull_requests(self, github: Any, keys: set[str], recent: list[dict] | None) -> tuple[dict[str, list[dict]], int]:
         """Per key, its pull requests: those in ``recent`` (GitHub's recently updated ones) that name the key, plus the factory's own."""
@@ -122,38 +140,101 @@ class TicketStatus:
         return {k: list(v.values()) for k, v in found.items()}, calls
 
     def _best(self, prs: list[dict]) -> dict | None:
-        newest_first = sorted(prs, key=lambda p: p.get("updatedAt") or "", reverse=True)
-        return min(newest_first, key=lambda p: self.RANK.get(p["state"], 3)) if newest_first else None
+        newest_first = sorted((p for p in prs if p["state"] in self.RANK), key=lambda p: p.get("updatedAt") or "", reverse=True)
+        return min(newest_first, key=lambda p: self.RANK[p["state"]]) if newest_first else None
 
-    def _row(self, tracker: Any, key: str, t: dict, pr: dict | None, run_id: str | None) -> dict | None:
-        """The ticket's row; None when it is fine to leave out (no pull request and not yet in review or done)."""
-        row = {"key": key, "title": t["title"], "url": t["url"], "assignee": t.get("assignee"), "status": t["status"],
-               "prState": pr["state"] if pr else None, "prNumber": pr["number"] if pr else None, "prUrl": pr["url"] if pr else None,
-               "runId": run_id, "matches": True, "target": None, "note": None}
-        status, category = t["status"].strip().lower(), t.get("category")
-        merged = merged_statuses(tracker)
-        if pr is None:
-            if status == tracker.statuses["prOpened"].lower() or status in (m.lower() for m in merged) or category == "done":
-                row.update(matches=False, note="No pull request names this ticket: check it by hand.")
-            return row
-        if pr["state"] in OPEN:
-            want = tracker.statuses["prOpened"]
-            if status != want.lower():
-                row.update(matches=False, target=want)
-        elif pr["state"] == "merged":
-            if merged and status not in (m.lower() for m in merged) and category != "done":
-                row.update(matches=False, target=merged[0])
-            elif not merged and category != "done":
-                row["matches"] = False
+    # -- what each ticket should be ------------------------------------------------------------------------------------------------------
+
+    def _finished_status(self, tracker: Any, t: dict) -> bool:
+        status = t["status"].strip().lower()
+        return status in (m.lower() for m in merged_statuses(tracker)) or t.get("category") == "done" or status in ignored_statuses(tracker)
+
+    def _work(self, tracker: Any, t: dict, pr: dict | None) -> str:
+        """Where a subtask stands: ``review``, ``finished``, ``planned`` or ``working``."""
+        if pr is not None:
+            return "review" if pr["state"] in OPEN else "finished"
+        if self._finished_status(tracker, t):
+            return "finished"
+        if t["status"].strip().lower() == tracker.statuses["prOpened"].lower():
+            return "review"
+        return "planned" if t.get("category") == "new" else "working"
+
+    @staticmethod
+    def _want_from_subtasks(works: list[str]) -> str | None:
+        if all(w == "planned" for w in works):
+            return None
+        if any(w in ("working", "planned") for w in works):
+            return "started"
+        return "review" if "review" in works else "finished"
+
+    def _judge(self, tracker: Any, key: str, row: dict, t: dict, want: str | None) -> None:
+        """Set ``matches``, ``target`` and ``note`` of the row for the status the ticket should have (``want``)."""
+        status = t["status"].strip().lower()
+        if status in ignored_statuses(tracker) or want is None:
+            return
+        if want in ("started", "review"):
+            name = tracker.statuses["started" if want == "started" else "prOpened"]
+            if status != name.lower():
+                row.update(matches=False, target=name)
+        elif not self._finished_status(tracker, t):
+            merged = merged_statuses(tracker)
+            row["matches"] = False
+            if merged:
+                row["target"] = merged[0]
+            else:
                 try:
                     row["target"] = tracker.done_status(key)
                 except Exception as e:  # noqa: BLE001
                     row["note"] = f"Cannot ask Jira where this ticket can go: {e}"
                 if not row["target"] and not row["note"]:
                     row["note"] = "Jira offers no move to a done status from here: move it by hand."
-        elif pr["state"] == "closed" and category == "indeterminate":
-            row.update(matches=False, note="The pull request was closed without merging: decide by hand what happens to the ticket.")
+
+    def _row(self, tracker: Any, key: str, t: dict, pr: dict | None, run_id: str | None) -> dict:
+        """The row of a ticket judged by its own pull request (a ticket without subtasks, or a subtask)."""
+        row = {"key": key, "title": t["title"], "url": t["url"], "assignee": t.get("assignee"), "status": t["status"],
+               "prState": pr["state"] if pr else None, "prNumber": pr["number"] if pr else None, "prUrl": pr["url"] if pr else None,
+               "runId": run_id, "matches": True, "target": None, "note": None, "subtasks": None}
+        if pr is None:
+            if t["status"].strip().lower() == tracker.statuses["prOpened"].lower() and t["status"].strip().lower() not in ignored_statuses(tracker):
+                row.update(matches=False, note="No open or merged pull request names this ticket: check it by hand.")
+            return row
+        self._judge(tracker, key, row, t, "review" if pr["state"] in OPEN else "finished")
         return row
+
+    def _group(self, tracker: Any, key: str, tickets: dict[str, dict], children: list[str], prs: dict[str, list[dict]],
+               runs: dict[str, dict]) -> dict:
+        """The ticket's row; with subtasks, judged by them and carrying their rows under ``subtasks``."""
+        run_id = lambda k: (runs.get(k) or {}).get("runId")  # noqa: E731
+        t = tickets[key]
+        if not children:
+            return self._row(tracker, key, t, self._best(prs.get(key, [])), run_id(key))
+        subs = [self._row(tracker, c, tickets[c], self._best(prs.get(c, [])), run_id(c)) for c in children]
+        works = [self._work(tracker, tickets[c], self._best(prs.get(c, []))) for c in children]
+        row = {"key": key, "title": t["title"], "url": t["url"], "assignee": t.get("assignee"), "status": t["status"], "prState": None,
+               "prNumber": None, "prUrl": None, "runId": run_id(key), "matches": True, "target": None, "note": None, "subtasks": subs}
+        self._judge(tracker, key, row, t, self._want_from_subtasks(works))
+        return row
+
+    @staticmethod
+    def _bad(row: dict) -> int:
+        return (not row["matches"]) + sum(not s["matches"] for s in row["subtasks"] or [])
+
+    def _tickets(self, tracker: Any, tickets: dict[str, dict]) -> tuple[dict[str, dict], dict[str, list[str]]]:
+        """Add the parents outside the sprint and every subtask of the parents; per parent, its subtasks."""
+        parents = {k for k, t in tickets.items() if t.get("subtasks")} | {t["parent"] for t in tickets.values() if t.get("parent")}
+        try:
+            missing = sorted(parents - tickets.keys())
+            if missing:
+                tickets = {**tickets, **tracker.ticket_states(missing)}
+            subs = tracker.subtasks_of(sorted(parents)) if parents else {}
+        except Exception as e:  # noqa: BLE001
+            raise Upstream(f"cannot read the subtasks from Jira: {e}") from None
+        tickets = {**tickets, **subs}
+        children: dict[str, list[str]] = {}
+        for k, t in tickets.items():
+            if t.get("parent") in tickets:
+                children.setdefault(t["parent"], []).append(k)
+        return tickets, children
 
     def execute(self) -> dict:
         tracker, github = self._parts()
@@ -161,48 +242,68 @@ class TicketStatus:
             sprint, tickets = tracker.sprint_states()
         except Exception as e:  # noqa: BLE001
             raise Upstream(f"cannot read the sprint from Jira: {e}") from None
+        tickets, children = self._tickets(tracker, tickets)
+        ignored = ignored_statuses(tracker)
+        top = sorted(k for k, t in tickets.items() if not (t.get("parent") in tickets) and t["status"].strip().lower() not in ignored)
+        keys = set(top) | {c for k in top for c in children.get(k, [])}
         try:
             recent, calls = github.recent_prs(self.days)
         except Exception as e:  # noqa: BLE001
             raise Upstream(f"cannot read the pull requests from GitHub: {e}") from None
-        found, more = self._pull_requests(github, set(tickets), recent)
-        self._found = found
+        found, more = self._pull_requests(github, keys, recent)
+        self._found, self._looked = found, keys
         runs = pull_requests(self.root)
-        rows = [self._row(tracker, k, t, self._best(found.get(k, [])), (runs.get(k) or {}).get("runId")) for k, t in sorted(tickets.items())]
-        bad = [r for r in rows if r and not r["matches"]]
-        return {"sprint": sprint, "checked": len(tickets), "mismatched": len(bad), "rows": bad, "mergedRule": self.merged_rule(tracker),
+        rows = [self._group(tracker, k, tickets, children.get(k, []), found, runs) for k in top]
+        bad = [r for r in rows if self._bad(r)]
+        return {"sprint": sprint, "checked": len(keys), "mismatched": sum(self._bad(r) for r in bad), "rows": bad, "rule": self.rule(tracker),
                 "githubCalls": calls + more}
 
     def _current(self, tracker: Any, github: Any, key: str) -> dict:
-        """The ticket's row from what Jira and GitHub say now: its pull requests' states are asked again (the list of them comes from the
-        last refresh, or is looked up now when there was none)."""
+        """The row of the ticket's parent (or of the ticket, without one), with its subtasks, from what Jira and GitHub say now: the pull
+        requests' states are asked again (the list of them comes from the last refresh, or is looked up now when there was none)."""
         try:
             tickets = tracker.ticket_states([key])
+            if key not in tickets:
+                raise NotFound(f"Jira does not know {key}")
+            top = tickets[key].get("parent") or key
+            if top not in tickets:
+                tickets.update(tracker.ticket_states([top]))
+            subs = tracker.subtasks_of([top]) if (tickets[top].get("subtasks") or top != key) else {}
+        except NotFound:
+            raise
         except Exception as e:  # noqa: BLE001
             raise Upstream(f"cannot read {key} from Jira: {e}") from None
-        if key not in tickets:
-            raise NotFound(f"Jira does not know {key}")
-        if key in self._found:
-            prs = self._found[key]
+        tickets.update(subs)
+        children = [k for k, t in tickets.items() if t.get("parent") == top]
+        keys = {top, *children}
+        if keys <= self._looked:
+            known = {k: self._found.get(k, []) for k in keys}
+            numbers = sorted({p["number"] for v in known.values() for p in v})
             try:
-                states = github.pr_states([p["number"] for p in prs]) if prs else {}
+                states = github.pr_states(numbers) if numbers else {}
             except Exception as e:  # noqa: BLE001
                 raise Upstream(f"cannot read the pull requests from GitHub: {e}") from None
-            prs = [{**p, **states[p["number"]]} for p in prs if p["number"] in states]
+            prs = {k: [{**p, **states[p["number"]]} for p in v if p["number"] in states] for k, v in known.items()}
         else:
             try:
                 recent, _ = github.recent_prs(self.days)
             except Exception as e:  # noqa: BLE001
                 raise Upstream(f"cannot read the pull requests from GitHub: {e}") from None
-            prs = self._pull_requests(github, {key}, recent)[0].get(key, [])
-        return self._row(tracker, key, tickets[key], self._best(prs), (pull_requests(self.root).get(key) or {}).get("runId"))
+            prs = self._pull_requests(github, keys, recent)[0]
+        return self._group(tracker, top, tickets, children, prs, pull_requests(self.root))
+
+    @staticmethod
+    def _find(group: dict, key: str) -> dict:
+        return next((r for r in [group, *(group["subtasks"] or [])] if r["key"] == key), group)
 
     def fix(self, key: str) -> dict:
-        """Move exactly this ticket to where its pull request says it should be, after checking again. Returns its new row."""
+        """Move exactly this ticket to where its pull request or its subtasks say it should be, after checking again. Returns the row of its
+        parent (or its own, without one), with the subtasks, as it is now."""
         tracker, github = self._parts()
-        row = self._current(tracker, github, key)
+        group = self._current(tracker, github, key)
+        row = self._find(group, key)
         if row["matches"]:
-            return row
+            return group
         if not row["target"]:
             raise Conflict(row["note"] or f"there is no move to fix {key}")
         try:
