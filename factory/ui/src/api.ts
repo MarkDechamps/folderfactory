@@ -30,7 +30,7 @@ export type Approval = { state: "approved" | "waiting" | "changes_requested" | "
 
 export type RunSummary = {
   approval?: Approval | null;
-  history?: HistoryItem[];
+  history?: HistoryItem[]; // older servers send it in the list; newer ones only in the Run's details (getRun)
   ticket: string;
   ticketTitle?: string | null;
   ticketUrl?: string | null;
@@ -66,6 +66,10 @@ async function json<T>(res: Response): Promise<T> {
 
 export const getInbox = () => fetch("/api/inbox").then((r) => json<InboxItem[]>(r));
 export const getRuns = () => fetch("/api/runs").then((r) => json<RunSummary[]>(r));
+/** One Run's summary with its history. */
+export type RunDetail = RunSummary & { history?: HistoryItem[] };
+export const getRun = (ticket: string, runId: string) =>
+  fetch(`/api/runs/${encodeURIComponent(ticket)}/${encodeURIComponent(runId)}`).then((r) => json<RunDetail>(r));
 
 export const answer = (item: InboxItem, payload: { answers?: string[]; remarks?: string; outputs?: Record<string, unknown> }) =>
   fetch(`/api/inbox/${item.ticket}/${item.runId}/${item.gateId}/answer`, {
