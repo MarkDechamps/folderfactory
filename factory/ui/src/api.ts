@@ -90,7 +90,7 @@ export type Issue = {
   runs: { ticket: string; runId: string; status: string }[];
 };
 
-export const getIssues = () => fetch("/api/issues").then((r) => json<Issue[]>(r));
+export const getIssues = (refresh = false) => fetch(refresh ? "/api/issues?refresh=true" : "/api/issues").then((r) => json<Issue[]>(r));
 export const pickIssue = (id: string | number) =>
   fetch(`/api/issues/${encodeURIComponent(String(id))}/pick`, { method: "POST" }).then((r) => json<{ ticket: string; runId: string }>(r));
 export const scoutTechDebt = (idea?: string) =>

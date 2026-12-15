@@ -619,7 +619,7 @@ function Inbox() {
   if (!items) return <p className="muted">Loading…</p>;
   const ghosts = Object.values(leaving).map((l) => l.item).filter((g) => !items.some((i) => itemKey(i) === itemKey(g)));
   const shown = [...items, ...ghosts];
-  if (shown.length === 0) return <p className="muted" data-testid="inbox-empty">Nothing needs you right now.</p>;
+  if (shown.length === 0) return <Welcome testId="inbox-empty"><b>Nothing needs you right now.</b> Questions and approvals from the factory show up here.</Welcome>;
   return (
     <div className="cards">
       {shown.map((it) => {
@@ -709,14 +709,14 @@ function Mascot({ r }: { r: RunSummary }) {
   return <img className="mascot" src={src} alt={alt} title={alt} data-testid="mascot" />;
 }
 
-/** The board with nothing on it: the mascot waves (a still picture when the person asked for less motion). */
-function Welcome() {
+/** An empty board or inbox: the mascot waves (a still picture when the person asked for less motion). */
+function Welcome({ testId = "welcome", children }: { testId?: string; children: React.ReactNode }) {
   const still = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
   return (
-    <div className="welcome" data-testid="welcome">
+    <div className="welcome" data-testid={testId}>
       {still ? <img src={moodWave} alt="The factory mascot waves hello" />
         : <video src={waveVideo} poster={moodWave} autoPlay loop muted playsInline aria-label="The factory mascot waves hello" />}
-      <p><b>Nothing on the board yet.</b> Pick a ticket on the Issues tab and the factory starts working on it. You will see it move from column to column here.</p>
+      <p>{children}</p>
     </div>
   );
 }
@@ -816,7 +816,7 @@ function StepBox({ st, tests }: { st: Step; tests?: TestRun }) {
 // Board columns. Nodes the table does not know (a customised flow) join the phase of the node before them.
 const PHASES: [string, string[]][] = [
   ["Clarify", ["setup", "grill", "list-issues", "scout", "approve-issue"]],
-  ["Plan", ["plan", "plan-approval", "plan-loop"]],
+  ["Plan", ["plan", "plan-approval", "plan-loop", "overlap-check"]],
   ["Test first", ["test-first", "red-check", "red-loop", "escalate-red"]],
   ["Build", ["implement", "verify", "guard", "fix-loop", "escalate"]],
   ["Review", ["review"]],
@@ -870,7 +870,17 @@ function Ticket({ r }: { r: RunSummary }) {
 }
 
 function Issues() {
-  const [issues, error, refresh] = usePoll<Issue[]>(getIssues, 15000);
+  // Loaded when the tab opens; the Refresh button reads the tracker again, so Jira is not polled.
+  const [issues, setIssues] = useState<Issue[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [reloading, setReloading] = useState(false);
+  const refresh = useCallback(async (fromTracker = false) => {
+    if (fromTracker) setReloading(true);
+    try { setIssues(await getIssues(fromTracker)); setError(null); }
+    catch (e) { setError((e as Error).message); }
+    setReloading(false);
+  }, []);
+  useEffect(() => { refresh(); }, [refresh]);
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [q, setQ] = useState("");
@@ -904,6 +914,8 @@ function Issues() {
     <div>
       <div className="toolbar">
         <input className="filter" placeholder="Filter by key, title, status or label" value={q} onChange={(e) => setQ(e.target.value)} />
+        <button className="secondary" disabled={reloading} onClick={() => refresh(true)} data-testid="issues-refresh" title="Read the tickets from the tracker again">
+          {reloading ? "Refreshing…" : "Refresh"}</button>
         <button disabled={busy === "scout"} onClick={() => setDebtOpen((o) => !o)} data-testid="scout-debt" title="Draft a tech-debt ticket for you to approve">
           {busy === "scout" ? "Starting…" : "Create tech debt issue"}</button>
       </div>
@@ -1022,7 +1034,9 @@ function Board() {
     if (finished(r)) return name === "Done";
     return name === columnOf(r.progress.steps, r.progress.at ?? r.progress.steps.find((s) => s.state !== "succeeded" && s.state !== "skipped")?.id ?? "")
   })]);
-  if (latest.length === 0) return <Welcome />;
+  if (latest.length === 0) return (
+    <Welcome><b>Nothing on the board yet.</b> Pick a ticket on the Issues tab and the factory starts working on it. You will see it move from column to column here.</Welcome>
+  );
   return (
     <div className="board" data-testid="board">
       {cols.map(([name, list]) => (
