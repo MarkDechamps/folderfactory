@@ -44,6 +44,9 @@ if [ -n "$pids" ] && [ "$restart" = 0 ]; then
   echo "A server for this project is already running (pid $pids). Stop it first: kill $pids, or use --restart" >&2; exit 1
 fi
 
+if [ ! -x "$here/factory/.venv/bin/python" ] || [ ! -x "$here/factory/.venv/bin/factory" ]; then
+  echo "The factory environment (factory/.venv) is missing or broken. Run ./setup.sh first." >&2; exit 1
+fi
 if ! command -v docker >/dev/null 2>&1; then
   echo "Docker is not installed (the 'docker' command was not found). Install Docker Desktop (or Docker Engine) and try again." >&2; exit 1
 fi

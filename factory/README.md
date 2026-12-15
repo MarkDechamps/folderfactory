@@ -35,6 +35,10 @@ Docker-dependent tests need these local images (built once):
 
 ## Running it for real (ticket 26)
 
+First run `../setup.sh [project-name]`: it checks Python, `factory/.venv`, Docker, the project file, the project's images and the
+web UI, and installs or builds what is missing after asking (`--yes` to skip the questions). A missing, empty or incomplete
+`project.json` is written from a few questions (`../scripts/new_project.py`); steps 1 and 3 below are then mostly done.
+
 1. Copy `examples/project.example.json`, fill in the repo, the test command and a runner image that has your build
    tools and warm dependency cache. Optional `adviceModel` (for example `"sonnet"`): the model of the answers the server asks for
    itself (Inbox questions, "wait, what?", the retro after a Run); without it the CLI's default. Their cost counts in the Run's cost.
