@@ -350,8 +350,8 @@ button.secondary { background: #fff; color: #000; border: 1px solid #000; } butt
   92% { transform: rotate(-8deg); } 96% { transform: rotate(6deg); } }
 
 /* The details pane flies in from the right. */
-.runpane { animation: pane-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1); }
-@keyframes pane-in { from { transform: translateX(60px); opacity: 0; } to { transform: none; opacity: 1; } }
+/* (the slide itself is the board's pane column growing and shrinking: see board/pane.css) */
+.runpane.closing { pointer-events: none; }
 
 /* The Inbox's views as tabs down the left side. */
 .inboxlayout { display: flex; gap: 16px; align-items: flex-start; }
@@ -368,6 +368,7 @@ button.secondary { background: #fff; color: #000; border: 1px solid #000; } butt
 .vtab:not(.active) .vtabcount { background: #eaecf0; color: #344054; }
 
 @media (prefers-reduced-motion: reduce) {
-  .mascot.bomb, .runpane { animation: none; }
+  .mascot.bomb { animation: none; }
+  .boardarea { transition: none; }
   .vtab { transition: none; }
 }

@@ -105,6 +105,12 @@ const { chromium } = require('playwright');
     if (!(await p.evaluate(() => location.hash)).endsWith('/board/gh-12/r1')) throw new Error('the selection must be in the address');
     log.push('details pane shows the run, its steps and its history');
     await p.waitForTimeout(2500); // the board polls: the selection stays
+    const boardBox = await p.locator('[data-testid=board]').boundingBox();
+    const paneBox = await p.locator('[data-testid=run-pane]').boundingBox();
+    if (boardBox.x + boardBox.width > paneBox.x + 1) throw new Error('the board must make room for the pane, not run under it: '
+      + JSON.stringify({ board: boardBox, pane: paneBox }));
+    await p.screenshot({ path: out + '/4-pane.png' });
+    log.push('the board gives way to the pane');
     await p.reload();
     await p.waitForSelector('[data-testid=run-pane] [data-testid=history] li', { timeout: 20000 });
     log.push('the pane survives polling and a reload');

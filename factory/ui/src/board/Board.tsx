@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { RunSummary } from "../api";
 import { runsPoller, usePolled } from "../poll";
 import { Welcome } from "../ui/Welcome";
@@ -25,6 +25,7 @@ export function Board() {
   const [runs, error] = usePolled(runsPoller, 2000);
   const party = useJustDone(runs ?? null);
   const [sel, setSel] = useSelection();
+  const [shown, closing] = usePaneExit(sel);
   const [paneW, setPaneW] = usePaneWidth();
   const actions = useRunActions();
   const { confirmStop, setConfirmStop } = actions;
@@ -43,7 +44,7 @@ export function Board() {
   );
   const select = (r: RunSummary) => setSel(sameRun(sel, r) ? null : { ticket: r.ticket, runId: r.runId });
   return (
-    <div className={`boardarea ${sel ? "withpane" : ""}`}>
+    <div className={`boardarea ${sel ? "withpane" : ""}`} style={{ "--pane": `${paneW}px` } as React.CSSProperties}>
       {error && <p className="error">Cannot load runs: {error}</p>}
       <div className="board" data-testid="board">
         {COLUMNS.map((name) => {
@@ -58,8 +59,26 @@ export function Board() {
           );
         })}
       </div>
-      {sel && <RunPane key={sel.ticket + "/" + sel.runId} sel={sel} listed={runs.find((r) => sameRun(sel, r))} actions={actions}
-        width={paneW} setWidth={setPaneW} onClose={() => setSel(null)} />}
+      <div className="panecell">
+        {shown && <RunPane key={shown.ticket + "/" + shown.runId} sel={shown} listed={runs.find((r) => sameRun(shown, r))} actions={actions}
+          width={paneW} setWidth={setPaneW} onClose={() => setSel(null)} closing={closing} />}
+      </div>
     </div>
   );
+}
+
+/** How long the details pane takes to slide out; keep in step with the `.boardarea` transition in pane.css. */
+const PANE_OUT_MS = 550;
+
+/** The pane to show, and whether it is on its way out: after it is closed, it stays a moment so it can slide away to the right. */
+function usePaneExit<T>(sel: T | null): [T | null, boolean] {
+  const [shown, setShown] = useState<T | null>(sel);
+  const [closing, setClosing] = useState(false);
+  useEffect(() => {
+    if (sel) { setShown(sel); setClosing(false); return; }
+    setClosing(true);
+    const t = setTimeout(() => { setShown(null); setClosing(false); }, PANE_OUT_MS);
+    return () => clearTimeout(t);
+  }, [sel]);
+  return [sel ?? shown, closing && !sel];
 }

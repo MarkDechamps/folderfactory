@@ -142,10 +142,10 @@ function PullRequest({ r, item }: { r: RunSummary; item?: InboxItem }) {
   );
 }
 
-type Props = { sel: { ticket: string; runId: string }; listed?: RunSummary; actions: RunActions; width: number; setWidth: (w: number) => void; onClose: () => void };
+type Props = { sel: { ticket: string; runId: string }; listed?: RunSummary; actions: RunActions; width: number; setWidth: (w: number) => void; onClose: () => void; closing?: boolean };
 
 /** The details pane on the right: everything about one Run, its history refreshed from the Run's details while the pane is open. */
-export function RunPane({ sel, listed, actions, width, setWidth, onClose }: Props) {
+export function RunPane({ sel, listed, actions, width, setWidth, onClose, closing = false }: Props) {
   const [polled, error] = usePolled(runPoller(sel.ticket, sel.runId), 3000);
   const detail = polled as Detail | null;
   const [inbox] = usePolled(inboxPoller, 3000);
@@ -165,7 +165,8 @@ export function RunPane({ sel, listed, actions, width, setWidth, onClose }: Prop
   const history = detail?.history ?? listed?.history;
   const p = r?.progress;
   return (
-    <aside className="runpane" style={{ width }} data-testid="run-pane" aria-label="Ticket details" tabIndex={-1} ref={ref}>
+    <aside className={`runpane ${closing ? "closing" : ""}`} style={{ width }} data-testid={closing ? "run-pane-closing" : "run-pane"}
+      aria-label="Ticket details" aria-hidden={closing} tabIndex={-1} ref={ref}>
       <div className="paneresize" onPointerDown={startDrag} data-testid="pane-resize" title="Drag to make the pane wider or narrower"
         role="separator" aria-orientation="vertical" aria-valuenow={width}
         onKeyDown={(e) => { if (e.key === "ArrowLeft") setWidth(width + 40); if (e.key === "ArrowRight") setWidth(width - 40); }} tabIndex={0} />
