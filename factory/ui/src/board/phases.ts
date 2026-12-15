@@ -10,7 +10,7 @@ export const PHASES: [string, string[]][] = [
   ["Ship", ["open-pr", "follow-up", "followup-loop", "merge-approval", "merge", "retro", "create-issue"]],
 ];
 
-function phaseOf(steps: Step[], nodeId: string): string {
+export function phaseOf(steps: Step[], nodeId: string): string {
   let last = PHASES[0][0];
   for (const st of steps) {
     last = PHASES.find(([, ids]) => ids.includes(st.id))?.[0] ?? last;
