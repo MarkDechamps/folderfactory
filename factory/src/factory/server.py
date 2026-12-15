@@ -22,11 +22,12 @@ from .runrecord import RunRecord, list_runs
 from .usecases import errors
 from .usecases.handled import DeleteHandled, Dismissals, ListHandled
 from .usecases.inbox import AnswerInboxItem, AskAboutInboxItem, ListInbox, proof_rows  # noqa: F401  (proof_rows is re-exported)
-from .usecases.issues import ListIssues, PickIssue, ScoutTechDebt
+from .usecases.issues import ListIssues, PickCreatedTicket, PickIssue, ScoutTechDebt
 from .usecases.merge import CheckApproval, CheckMerge, SweepMergeGates
 from .usecases.overview import ListRuns, RunSummaries, ShowRun
 from .usecases.runs import ResumeRun, StopRun
 from .usecases.settings import ChangeSettings, GetSettings
+from .usecases.ticketstatus import TicketStatus
 
 # How each kind of refusal is shown over HTTP.
 STATUS = {errors.Malformed: 400, errors.NotFound: 404, errors.Conflict: 409, errors.Invalid: 422,
@@ -56,12 +57,14 @@ class Worker:
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self.after_run: list[Callable[[Path], Any]] = []  # called with the Run's folder each time the worker stops working on a Run
 
     max_workers = property(lambda self: self.settings["maxWorkers"])
     auto_merge = property(lambda self: self.settings["autoMerge"])
     wait_on_overlap = property(lambda self: self.settings["waitOnOverlap"])
     update_ticket_comments = property(lambda self: self.settings["updateTicketComments"])
     update_ticket_status = property(lambda self: self.settings["updateTicketStatus"])
+    assign_on_pickup = property(lambda self: self.settings["assignOnPickup"])
     run_full_test_suite = property(lambda self: self.settings["runFullTestSuite"])
     run_module_tests = property(lambda self: self.settings["runModuleTests"])
     auto_delete_handled = property(lambda self: self.settings["autoDeleteHandled"])
@@ -127,12 +130,21 @@ class Worker:
                 done += 1
             except LeaseHeld:
                 continue
+            self._after(rec.dir)
         return done
+
+    def _after(self, run_dir: Path) -> None:
+        for hook in list(self.after_run):
+            try:
+                hook(run_dir)
+            except Exception as e:  # noqa: BLE001 - the Run already has its final status
+                print("after-run step failed:", e, flush=True)
 
     def _run_one(self, rec: RunRecord, key: str) -> None:
         leased = False
         try:
             Engine(self.make_agent(), builtins=self.builtins, computed=PROVIDERS, should_stop=self._stop.is_set, cancelled=lambda: key in self._cancel).run(rec)
+            self._after(rec.dir)
             self._retro(rec.dir)
         except LeaseHeld:
             leased = True
@@ -224,6 +236,7 @@ class SettingsBody(BaseModel):
     waitOnOverlap: bool | None = None
     updateTicketComments: bool | None = None
     updateTicketStatus: bool | None = None
+    assignOnPickup: bool | None = None
     runFullTestSuite: bool | None = None
     runModuleTests: bool | None = None
     autoDeleteHandled: bool | None = None
@@ -285,6 +298,9 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None, intake: A
     list_issues = ListIssues(root, intake)
     pick_issue = PickIssue(intake, list_issues, threading.Lock())
     scout = ScoutTechDebt(root, intake, pick_issue.lock)  # one lock: a pick and a scan never start at the same moment
+    if intake is not None and hasattr(worker, "after_run"):  # "Create ticket and pick it up": picked once the tech-debt Run has made it
+        worker.after_run.append(PickCreatedTicket(pick_issue).execute)
+    ticket_status = TicketStatus(root, intake)
     list_inbox = ListInbox(root, check_merge, check_approval)
     stop_run = StopRun(root, worker)
     resume_run = ResumeRun(root, worker)
@@ -322,6 +338,7 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None, intake: A
     def write_settings(body: SettingsBody) -> dict:
         return change_settings.execute(max_workers=body.maxWorkers, auto_merge=body.autoMerge, wait_on_overlap=body.waitOnOverlap,
                                        update_ticket_comments=body.updateTicketComments, update_ticket_status=body.updateTicketStatus,
+                                       assign_on_pickup=body.assignOnPickup,
                                        run_full_test_suite=body.runFullTestSuite, run_module_tests=body.runModuleTests,
                                        auto_delete_handled=body.autoDeleteHandled, auto_delete_handled_weeks=body.autoDeleteHandledWeeks)
 
@@ -341,6 +358,14 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None, intake: A
     @app.post("/api/issues/{ticket}/pick")
     def pick(ticket: str) -> dict:
         return pick_issue.execute(ticket)
+
+    @app.get("/api/ticket-status")
+    def ticket_status_list() -> dict:
+        return ticket_status.execute()
+
+    @app.post("/api/ticket-status/{key}/fix")
+    def ticket_status_fix(key: str) -> dict:
+        return ticket_status.fix(key)
 
     @app.post("/api/tech-debt")
     def tech_debt(body: TechDebtBody | None = None) -> dict:

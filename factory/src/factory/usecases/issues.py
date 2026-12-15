@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import threading
 import time
@@ -9,6 +10,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..runrecord import FINISHED, RunRecord, list_runs
+from ..runtime import pickup_warnings
 from .errors import Conflict, Invalid, NotConfigured, NotFound, Upstream
 
 HOLD_LABEL = "factory:hold"
@@ -93,12 +95,63 @@ class PickIssue:
                 raise Conflict(f"ticket {name} waits for " + ", ".join(waiting_on) + ", which is still open. Finish and merge that first.")
             if item["run"]:
                 raise Conflict(f"ticket {name} already has Run {item['run']['runId']} ({item['run']['status']})")
-            try:
-                d = Path(self.intake.pick(item["number"] if tid.startswith("gh-") and "number" in item else tid))
-            except Exception as e:
-                raise Upstream(str(e)) from None
+            d = self._pick(item["number"] if tid.startswith("gh-") and "number" in item else tid)
+        return self._picked(tid, d)
+
+    def created(self, key: str) -> dict:
+        """Pick up a ticket the factory just created (a tech-debt draft a person approved with "and pick it up"). It need not be in the
+        pickable list (a new ticket is often outside the sprint), so only a live Run for it stops the pick-up."""
+        if self.intake is None:
+            raise NotConfigured("this server was started without a project")
+        tid = ticket_id(key)
+        with self.lock:
+            live = _blocking(_runs_by_ticket(self.issues.root).get(tid, []))
+            if live:
+                raise Conflict(f"ticket {key} already has Run {live['runId']} ({live['status']})")
+            d = self._pick(int(tid[3:]) if tid.startswith("gh-") else tid)
+        return self._picked(tid, d)
+
+    def _pick(self, ref: str | int) -> Path:
+        try:
+            return Path(self.intake.pick(ref))
+        except Exception as e:
+            raise Upstream(str(e)) from None
+
+    def _picked(self, tid: str, d: Path) -> dict:
+        """The answer to a pick-up: the queued Run, and what could not be done on the ticket (assign, move), if anything."""
         self.issues.invalidate()
-        return {"ticket": tid, "runId": d.name}
+        warnings = pickup_warnings(d)
+        return {"ticket": tid, "runId": d.name, **({"warnings": warnings} if warnings else {})}
+
+
+PICKED = "picked.json"  # in a tech-debt Run: the Run that picked up the ticket it created, or why that failed
+
+
+class PickCreatedTicket:
+    """After a tech-debt Run ends: when the person chose "Create ticket and pick it up", pick up the ticket it created, once.
+    The outcome is written next to the Run (``picked.json``), so a restart or a second call never picks it up twice."""
+
+    def __init__(self, pick: PickIssue):
+        self.pick = pick
+
+    def execute(self, run_dir: Path) -> dict | None:
+        from ..engine import replay
+
+        rec = RunRecord.load(run_dir)
+        marker = rec.dir / "artifacts" / PICKED
+        if rec.run["status"] != "succeeded" or marker.exists():
+            return None
+        outputs = replay(rec.flow(), rec).outputs
+        made = next((o for o in outputs.values() if isinstance(o, dict) and o.get("pickUp") is True and o.get("issueKey")), None)
+        if made is None:
+            return None
+        try:
+            result = {"key": made["issueKey"], **self.pick.created(made["issueKey"])}
+        except Exception as e:  # noqa: BLE001 - recorded for the person; the ticket exists either way
+            result = {"key": made["issueKey"], "error": str(e)}
+        marker.parent.mkdir(exist_ok=True)
+        marker.write_text(json.dumps(result, indent=2), "utf-8")
+        return result
 
 
 class ScoutTechDebt:

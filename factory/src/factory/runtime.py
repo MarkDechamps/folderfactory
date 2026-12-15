@@ -128,11 +128,24 @@ def enqueue(project: Project, issue: int | str, run_id: str | None = None, track
         raise RuntimeError(f"cannot read ticket {issue}: {e}") from None
     d = _queue_run(project, project.bundle_dir, ticket, run_id or time.strftime("run-%Y%m%d-%H%M%S"))
     try:
-        tracker.started(ticket)
-    except (GitHubError, TrackerError) as e:  # the Run is queued either way; a status the workflow refuses must not stop the work
+        warnings = tracker.started(ticket) or []
+    except Exception as e:  # noqa: BLE001 - the Run is queued either way; a status the workflow refuses must not stop the work
+        warnings = [f"could not mark the ticket started: {e}"]
+    if warnings:
         (d / "artifacts").mkdir(exist_ok=True)
-        (d / "artifacts" / "tracker.log").write_text(f"could not mark the ticket started: {e}\n")
+        (d / "artifacts" / PICKUP_LOG).write_text("".join(w.rstrip() + "\n" for w in warnings))
     return d
+
+
+PICKUP_LOG = "tracker.log"  # what could not be done on the ticket at pick-up (assign, move): one line each
+
+
+def pickup_warnings(run_dir: Path) -> list[str]:
+    """What could not be done on the ticket when it was picked up (see ``enqueue``)."""
+    try:
+        return [line for line in (Path(run_dir) / "artifacts" / PICKUP_LOG).read_text("utf-8").splitlines() if line.strip()]
+    except OSError:
+        return []
 
 
 def enqueue_tech_debt(project: Project, idea: str | None = None) -> Path:
@@ -147,12 +160,20 @@ def enqueue_tech_debt(project: Project, idea: str | None = None) -> Path:
 
 
 class TrackerIntake:
-    """What the web UI's Issues tab uses: list the project's pickable tickets, pick one up (queue a Run for it)."""
+    """What the web UI's Issues tab uses: list the project's pickable tickets, pick one up (queue a Run for it). The Ticket status tab
+    also reads the tracker and the pull requests on GitHub through it."""
 
     def __init__(self, project: Project):
         self.project = project
         self.tracker = tracker_for(project)
         self.kind = self.tracker.kind
+        self._github: GitHub | None = None
+
+    @property
+    def github(self) -> GitHub:
+        if self._github is None:
+            self._github = getattr(self.tracker, "gh", None) or github_for(self.project)
+        return self._github
 
     def list(self) -> list[dict]:
         return self.tracker.list_open()
@@ -332,6 +353,7 @@ def build_worker(project: Project):
                            advice_model=project.doc.get("adviceModel"))
     worker = Worker(project.runs_dir, lambda: agent, builtins=Builtins(services), settings_path=project.data_dir / "settings.json")
     worker.tracker_kind = services.tracker.kind
+    worker.started_status = (getattr(services.tracker, "statuses", None) or {}).get("started")
     # The cache clones carry the repositories' glossaries: refresh them now, in the background, so the Glossary tab shows the project's
     # words before the first ticket is picked up.
     import threading

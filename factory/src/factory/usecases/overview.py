@@ -156,12 +156,37 @@ def created_ticket(rec: RunRecord) -> dict | None:
         done = [a for a in rec.attempts(n["id"]) if a["status"] == "succeeded"]
         out = rec.read_outputs(n["id"], done[-1]["number"]) if done else None
         if out and out.get("issueUrl"):
-            # the title the create step was given: the newest one written by a step that declares a `title` output (the scout)
-            drafts = [(a.get("finishedAt") or "", d, a["number"]) for d in (m["id"] for m in flow["nodes"] if "title" in (m.get("outputs") or {}))
-                      for a in rec.attempts(d) if a["status"] == "succeeded"]
-            title = next(((rec.read_outputs(d, num) or {}).get("title") for _, d, num in sorted(drafts, reverse=True)), None)
-            return {"key": out.get("issueKey") or "", "url": out["issueUrl"], "title": title}
+            return {"key": out.get("issueKey") or "", "url": out["issueUrl"], "title": _latest_draft_title(rec)}
     return None
+
+
+def is_tech_debt(run: dict) -> bool:
+    """A Run of the tech-debt flow (it writes a ticket; it does not work on one)."""
+    return str(run.get("ticket", "")).startswith("debt-")
+
+
+def _latest_draft_title(rec: RunRecord) -> str | None:
+    """The newest title written by a step that declares a ``title`` output (the scout): the draft the create step was given."""
+    flow = rec.flow()
+    drafts = [(a.get("finishedAt") or "", d, a["number"]) for d in (m["id"] for m in flow["nodes"] if "title" in (m.get("outputs") or {}))
+              for a in rec.attempts(d) if a["status"] == "succeeded"]
+    return next(((rec.read_outputs(d, num) or {}).get("title") for _, d, num in sorted(drafts, reverse=True)), None)
+
+
+def tech_debt_title(rec: RunRecord, made: dict | None = None) -> str:
+    """What a tech-debt Run does, in plain words, so it never shows the same title as the ticket it created: "Write a tech-debt ticket"
+    while drafting, "Tech-debt ticket drafted: <title>" while it waits for approval, "Created <key>: <title>" once created."""
+    made = made if made is not None else created_ticket(rec)
+    if made:
+        return f"Created {made['key']}: {made['title']}" if made.get("title") else f"Created {made['key']}"
+    draft = _latest_draft_title(rec) if rec.run.get("status") == "waiting_gate" else None
+    if draft:
+        return f"Tech-debt ticket drafted: {draft}"
+    idea = ((rec.run.get("inputs") or {}).get("ticket") or {}).get("idea")
+    if idea:
+        first = idea.strip().splitlines()[0]
+        return "Write a tech-debt ticket: " + (first if len(first) <= 60 else first[:57] + "...")
+    return "Write a tech-debt ticket"
 
 
 def summary(rec: RunRecord) -> dict:
@@ -174,11 +199,14 @@ def _summarize(rec: RunRecord) -> tuple[dict, State | None]:
     title, url = ticket_link(r)
     made = created_ticket(rec)
     if made:
-        title, url = made["title"] or title, made["url"]
+        url = made["url"]
+    debt = is_tech_debt(r)
+    if debt:
+        title = tech_debt_title(rec, made)
     base = ((r.get("inputs") or {}).get("project") or {}).get("baseBranch") or "main"
     frontier = frontier_of(rec)
     return ({"progress": progress(rec, frontier), "history": history(rec, rec.flow(), base), "ticketTitle": title, "ticketUrl": url,
-             "ticketKey": made["key"] if made else None,
+             "ticketKey": made["key"] if made else None, "runKind": "tech-debt" if debt else "ticket",
              "ticket": r["ticket"], "runId": r["runId"], "status": r["status"], "flowRevision": r.get("flowRevision"),
              "completed": r.get("completed", []), "reason": r.get("reason"), "resumeAt": r.get("resumeAt"),
              "updatedAt": r.get("updatedAt"), "createdAt": r.get("createdAt")}, frontier)

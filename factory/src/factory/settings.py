@@ -16,7 +16,8 @@ DEFAULTS: dict[str, Any] = {
     "autoMerge": False,             # the factory merges a safe pull request by itself
     "waitOnOverlap": False,         # a ticket waits for an earlier unfinished ticket that changes the same files
     "updateTicketComments": False,  # the factory starts as a quiet guest on the board
-    "updateTicketStatus": False,
+    "updateTicketStatus": False,    # the moves after pick-up (to the review status when the pull request opens)
+    "assignOnPickup": True,         # a ticket a person picks up is assigned to them and moves to its working status
     "runFullTestSuite": False,      # only the tests the branch added or changed run (the pull request's CI runs them all)
     "runModuleTests": False,
     "autoDeleteHandled": False,     # the Inbox's handled items are deleted from its list (never from the Runs) once they are old

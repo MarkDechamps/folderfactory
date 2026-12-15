@@ -96,9 +96,9 @@ def test_jira_tickets_are_listed_with_their_key_url_and_open_blockers(tmp_path):
     assert 'project = "PROJ"' in t.jql and "openSprints()" in t.jql and "Story, Bug" in t.jql
 
 
-def test_with_both_switches_off_the_factory_changes_nothing_on_jira(tmp_path):
+def test_with_every_switch_off_the_factory_changes_nothing_on_jira(tmp_path):
     jira = FakeJira([issue("PROJ-123")])
-    t = JiraTracker(jira, {"project": "PROJ"}, settings(tmp_path))
+    t = JiraTracker(jira, {"project": "PROJ"}, settings(tmp_path, assignOnPickup=False))
     ticket = t.get("PROJ-123")
     t.started(ticket)
     ev = evidence(tmp_path)
@@ -130,21 +130,21 @@ def test_comments_switch_posts_one_comment_per_run_and_links_the_pr_without_movi
     assert jira.status["PROJ-123"] == "To Do"
 
 
-def test_status_switch_moves_the_ticket_when_picked_and_when_the_pr_opens(tmp_path):
+def test_status_switch_moves_the_ticket_when_the_pr_opens_and_not_when_picked(tmp_path):
     jira = FakeJira([issue("PROJ-123")])
-    t = JiraTracker(jira, {"project": "PROJ"}, settings(tmp_path, updateTicketStatus=True))
+    t = JiraTracker(jira, {"project": "PROJ"}, settings(tmp_path, updateTicketStatus=True, assignOnPickup=False))
     ticket = t.get("PROJ-123")
-    t.started(ticket)
-    assert jira.status["PROJ-123"] == "In Progress"
+    assert t.started(ticket) == []
+    assert jira.status["PROJ-123"] == "To Do"
     t.report_pr(ticket, evidence(tmp_path), "https://github.com/o/r/pull/7")
     assert jira.status["PROJ-123"] == "In Review" and "PROJ-123" not in jira.comments
 
 
-def test_a_status_the_workflow_does_not_offer_is_explained(tmp_path):
+def test_a_status_the_workflow_does_not_offer_is_explained_as_a_pickup_warning(tmp_path):
     jira = FakeJira([issue("PROJ-123")])
-    t = JiraTracker(jira, {"project": "PROJ", "statuses": {"started": "Done"}}, settings(tmp_path, updateTicketStatus=True))
-    with pytest.raises(TrackerError, match="cannot move from 'To Do' to 'Done'"):
-        t.started(t.get("PROJ-123"))
+    t = JiraTracker(jira, {"project": "PROJ", "statuses": {"started": "Done"}}, settings(tmp_path))
+    warnings = t.started(t.get("PROJ-123"))
+    assert any("cannot move from 'To Do' to 'Done'" in w for w in warnings)
 
 
 def test_the_evidence_comment_keeps_agent_text_inert():

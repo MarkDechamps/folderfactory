@@ -59,12 +59,20 @@ export function SettingsPage() {
         acceptance criteria and the tests that prove them, and keeps it up to date. When off, nothing is posted: the comment it would have posted is
         kept with the Run's evidence, so you can show it to the team first.</p>
       <label className="field check">
+        <input type="checkbox" checked={s.assignOnPickup} data-testid="assign-on-pickup"
+          onChange={(e) => save(() => setTicketUpdates({ assignOnPickup: e.target.checked }))} />
+        <span>{s.tracker === "github" ? "On pick-up, assign the issue to me"
+          : `On pick-up, assign the ticket to me and move it to “${s.startedStatus ?? "In Progress"}”`}</span>
+      </label>
+      <p className="muted">On by default. "Me" is the account whose credentials the factory uses. If the ticket cannot be assigned or moved, the
+        ticket is still picked up and you see a warning.</p>
+      <label className="field check">
         <input type="checkbox" checked={s.updateTicketStatus} data-testid="update-ticket-status"
           onChange={(e) => save(() => setTicketUpdates({ updateTicketStatus: e.target.checked }))} />
         <span>Update ticket status</span>
       </label>
-      <p className="muted">Off by default. When on, a ticket you pick up moves to its working status, and to its review status when the pull request
-        opens. Pull requests are never merged by this switch.</p>
+      <p className="muted">Off by default. When on, a ticket moves to its review status when the pull request opens. The move at pick-up has
+        its own switch above. Pull requests are never merged by this switch.</p>
       <h3>The Inbox</h3>
       <label className="field check">
         <input type="checkbox" checked={!!s.autoDeleteHandled} data-testid="auto-delete-handled"

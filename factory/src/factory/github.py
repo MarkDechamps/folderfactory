@@ -83,6 +83,13 @@ class GitHub:
         """Every open issue (GitHub lists pull requests here too; those are dropped)."""
         return [i for i in self._paged("issues?state=open") if "pull_request" not in i]
 
+    def me(self) -> dict:
+        """The user the token belongs to."""
+        return self._call("GET", "user", url=f"{self.api}/user")
+
+    def add_assignee(self, number: int, login: str) -> None:
+        self._call("POST", f"issues/{number}/assignees", {"assignees": [login]})
+
     def claim(self, number: int, ready: str = "factory:ready", claimed: str = "factory:claimed") -> None:
         self._call("POST", f"issues/{number}/labels", {"labels": [claimed]})
         try:
@@ -165,6 +172,48 @@ class GitHub:
             if not threads["pageInfo"]["hasNextPage"]:
                 return False
             cursor = threads["pageInfo"]["endCursor"]
+
+    def pr_states(self, numbers: list[int], batch: int = 50) -> dict[int, dict]:
+        """Where each pull request stands, in one GraphQL call per ``batch`` pull requests: ``state`` is ``open``, ``draft``, ``approved``
+        (open, a colleague's latest review approves it, nobody's asks for changes), ``merged`` or ``closed`` (without merging). A number GitHub
+        does not know is left out."""
+        owner, name = self.repo.split("/", 1)
+        out: dict[int, dict] = {}
+        nums = sorted(set(int(n) for n in numbers))
+        for start in range(0, len(nums), batch):
+            part = nums[start:start + batch]
+            fields = "number url state isDraft merged latestReviews(first:50){nodes{state}}"
+            query = "query($o:String!,$n:String!){repository(owner:$o,name:$n){" + " ".join(
+                f"p{n}:pullRequest(number:{n}){{{fields}}}" for n in part) + "}}"
+            try:
+                repo = self._graphql(query, {"o": owner, "n": name}).get("repository") or {}
+            except GitHubError as e:
+                if e.status != 200 or "Could not resolve" not in str(e):
+                    raise
+                repo = {}  # a deleted pull request: ask one by one so the others still count
+                for n in part:
+                    try:
+                        repo.update(self._graphql("query($o:String!,$n:String!){repository(owner:$o,name:$n){"
+                                                  f"p{n}:pullRequest(number:{n}){{{fields}}}}}}}", {"o": owner, "n": name}).get("repository") or {})
+                    except GitHubError:
+                        pass
+            for n in part:
+                pr = repo.get(f"p{n}")
+                if not pr:
+                    continue
+                reviews = [r.get("state") for r in (pr.get("latestReviews") or {}).get("nodes") or []]
+                if pr.get("merged") or pr.get("state") == "MERGED":
+                    state = "merged"
+                elif pr.get("state") == "CLOSED":
+                    state = "closed"
+                elif pr.get("isDraft"):
+                    state = "draft"
+                elif "APPROVED" in reviews and "CHANGES_REQUESTED" not in reviews:
+                    state = "approved"
+                else:
+                    state = "open"
+                out[n] = {"state": state, "url": pr.get("url") or ""}
+        return out
 
     def pr_approval(self, number: int) -> dict:
         """Did colleagues approve the pull request? Each reviewer's latest decision counts; a plain comment is no decision.

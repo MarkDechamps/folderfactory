@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "revision": 2,
+  "revision": 3,
   "name": "tech-debt-scout",
   "description": "Find one small piece of tech debt and file it as an AI-ready issue.",
   "nodes": [
@@ -79,12 +79,13 @@
       "use": "approval",
       "title": "Create this issue?",
       "settings": {
-        "question": "Create this ticket? Choose 'another' for a different draft."
+        "question": "Create this ticket? Choose 'and pick it up' to start work on it at once, or 'another' for a different draft."
       },
       "outputs": {
         "decision": {
           "enum": [
             "create",
+            "create-and-pick",
             "another"
           ]
         }
@@ -112,6 +113,10 @@
           "items": {
             "type": "string"
           }
+        },
+        "decision": {
+          "type": "string",
+          "x-optional": true
         }
       },
       "outputs": {
@@ -123,6 +128,10 @@
         },
         "issueUrl": {
           "type": "string"
+        },
+        "pickUp": {
+          "type": "boolean",
+          "x-optional": true
         }
       },
       "implementations": [
@@ -157,8 +166,11 @@
       "to": "create-issue",
       "when": {
         "output": "decision",
-        "op": "eq",
-        "value": "create"
+        "op": "in",
+        "value": [
+          "create",
+          "create-and-pick"
+        ]
       }
     },
     {

@@ -16,7 +16,7 @@ from ..runrecord import RunNotFound, RunRecord, RunView, list_runs
 from ..workspace import diff_summary, ref_sha
 from .errors import Conflict, Invalid, NotFound, Unavailable, Upstream
 from .merge import CheckMerge
-from .overview import frontier_of, progress, stamp, ticket_link
+from .overview import frontier_of, is_tech_debt, progress, stamp, tech_debt_title, ticket_link
 from .runs import Scheduler, check_identifier, find_run
 
 
@@ -125,7 +125,10 @@ class ListInbox:
         outputs = context["lastOutputs"]
         merging = "merge" in g["node"]
         title, url = ticket_link(rec.run)
-        return {"ticketTitle": title, "ticketUrl": url, "ticket": rec.run["ticket"], "runId": rec.run["runId"], "gateId": g["id"], "kind": g.get("kind", "gate"),
+        debt = is_tech_debt(rec.run)
+        if debt:
+            title = tech_debt_title(rec)
+        return {"runKind": "tech-debt" if debt else "ticket", "ticketTitle": title, "ticketUrl": url, "ticket": rec.run["ticket"], "runId": rec.run["runId"], "gateId": g["id"], "kind": g.get("kind", "gate"),
                 "node": g["node"], "question": g.get("question"), "questions": g.get("questions"), "suggestions": g.get("suggestions"),
                 "blocked": bool(g.get("blocked")), "outputs": g.get("outputs"), "summary": g.get("summary"),
                 "ticketBody": (rec.run.get("inputs", {}).get("ticket") or {}).get("body") if g["node"] == "plan-approval" else None,

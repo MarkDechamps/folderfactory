@@ -311,20 +311,20 @@ def test_progress_tells_since_when_the_step_waits_and_when_the_plan_was_approved
     assert p["planApprovedAt"] == "2026-01-01T10:05:00Z" and p["stepSince"] == "2026-01-01T11:00:00Z"
 
 
-def test_a_tech_debt_run_links_to_the_ticket_it_created(tmp_path):
+def test_a_tech_debt_run_links_to_the_ticket_it_created_and_says_it_created_it(tmp_path):
     from factory.usecases.overview import summary
     from helpers import flow, node
     f = flow([node("scout", kind="agent", outputs={"title": {"type": "string"}}),
               node("create-issue", impls=[{"kind": "builtin", "name": "create-issue"}])], [{"from": "scout", "to": "create-issue"}])
     rec = RunRecord.create(tmp_path / "runs", ticket="debt-1", run_id="r1", flow=f, fs=Fs(fsync=False),
                            inputs={"ticket": {"id": "debt-1", "title": "Tech debt scan"}})
-    assert summary(rec)["ticketKey"] is None and summary(rec)["ticketTitle"] == "Tech debt scan"
+    assert summary(rec)["ticketKey"] is None and summary(rec)["ticketTitle"] == "Write a tech-debt ticket"
     a = rec.start_attempt("scout", implementation="agent")
     rec.finish_attempt(a, "succeeded", outputs={"title": "Extract the helper"})
     a = rec.start_attempt("create-issue", implementation="builtin")
     rec.finish_attempt(a, "succeeded", outputs={"issueKey": "PROJ-9", "issueNumber": 0, "issueUrl": "https://x.atlassian.net/browse/PROJ-9"})
     s = summary(rec)
-    assert (s["ticketKey"], s["ticketUrl"], s["ticketTitle"]) == ("PROJ-9", "https://x.atlassian.net/browse/PROJ-9", "Extract the helper")
+    assert (s["ticketKey"], s["ticketUrl"], s["ticketTitle"]) == ("PROJ-9", "https://x.atlassian.net/browse/PROJ-9", "Created PROJ-9: Extract the helper")
 
 
 # ---- what the board says a ticket is doing ---------------------------------------------------------------------------------------------
