@@ -67,8 +67,9 @@ a.btn.secondary { background: #fff; color: #facf17; border: 1px solid #facf17; }
 .tipstatus.ok { background: #1f8a4c; } .tipstatus.bad { background: #c62828; } .tipstatus.run { background: #facf17; }
 .tipstatus.wait { background: #5b6472; } .tipstatus.skip { background: #0f7c8a; font-weight: 600; }
 
-main.wide { max-width: 1280px; }
-.board { display: grid; grid-template-columns: repeat(8, minmax(150px, 1fr)); gap: 10px; align-items: stretch; }
+main.wide { max-width: 2200px; }
+/* 8 columns: each at least ~4 words wide; a narrow window scrolls sideways instead of wrapping one word per line */
+.board { display: grid; grid-template-columns: repeat(8, minmax(220px, 1fr)); gap: 10px; align-items: stretch; overflow-x: auto; padding-bottom: 6px; }
 .col { background: #eceff3; border-radius: 10px; padding: 8px; min-height: 160px; }
 .col h3 { margin: 2px 4px 8px; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: #475467; display: flex; justify-content: space-between; }
 .count { background: #d5d9e0; border-radius: 10px; padding: 0 7px; font-size: 12px; }
