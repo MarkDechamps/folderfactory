@@ -50,6 +50,35 @@ def branch_changes(repo: Path, base: str) -> list[str]:
     return git(repo, "diff", "--name-only", f"origin/{base}...HEAD", check=False).splitlines()
 
 
+def ref_sha(repo: Path, ref: str = "HEAD") -> str | None:
+    """The commit a ref points at (``HEAD``, ``refs/remotes/origin/main``), read from the repository's files without running git: cheap
+    enough to ask on every poll. None when it cannot be read that way."""
+    gitdir = Path(repo) / ".git"
+    try:
+        if gitdir.is_file():  # a linked worktree: "gitdir: <path>"
+            gitdir = (Path(repo) / gitdir.read_text("utf-8").strip().removeprefix("gitdir: ")).resolve()
+        dirs = [gitdir]
+        if (gitdir / "commondir").is_file():  # a linked worktree keeps its branches in the main repository
+            dirs.append((gitdir / (gitdir / "commondir").read_text("utf-8").strip()).resolve())
+        for _ in range(5):  # HEAD -> refs/heads/x -> sha; a few symbolic hops at most
+            loose = next((d / ref for d in dirs if (d / ref).is_file()), None)
+            if loose is not None:
+                text = loose.read_text("utf-8").strip()
+                if not text.startswith("ref: "):
+                    return text or None
+                ref = text.removeprefix("ref: ")
+                continue
+            for packed in (d / "packed-refs" for d in dirs):
+                for line in packed.read_text("utf-8").splitlines() if packed.is_file() else []:
+                    sha, _, name = line.partition(" ")
+                    if name == ref:
+                        return sha
+            return None
+    except OSError:
+        return None
+    return None
+
+
 def branch_name(ticket: str, title: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
     name = f"factory/{ticket}-{slug}"

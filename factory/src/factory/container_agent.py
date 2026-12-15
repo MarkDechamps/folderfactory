@@ -14,6 +14,7 @@ from typing import Any, Callable
 from .agent import AgentError, AgentResult, Blocked, NeedsInput, UsageLimited
 from . import plainwords
 from .testscope import agent_note
+from .advice import Answer
 from .workspace import sanitize_git
 from .sandbox import Mount, Profile, docker_run_args
 from .stream import TurnResult, parse_stream
@@ -112,8 +113,10 @@ class ContainerAgent:
     def __init__(self, *, image: str, profile: Profile | None = None, claude_bin: str = "claude",
                  extra_mounts: list[Mount] | None = None, extra_env: dict[str, str] | None = None,
                  skills_dir: Path | None = None, docker: str = "docker", timeout: float = 1800.0,
-                 config_mount: str | None = None, lessons_path: Path | None = None, test_scope: Any = None):
+                 config_mount: str | None = None, lessons_path: Path | None = None, test_scope: Any = None,
+                 advice_model: str | None = None):
         self.lessons_path = lessons_path
+        self.advice_model = advice_model  # the model for ``ask`` (project.json ``adviceModel``); None: the CLI's default
         self.test_scope = test_scope  # None: the agent is told nothing about which tests to run
         self.image = image
         self.profile = profile or Profile(name="agent", uid=os.getuid())
@@ -239,9 +242,10 @@ class ContainerAgent:
             labels={"factory.node": node["id"]}, docker=self.docker)
         return self._exec(args, name, attempt)
 
-    def ask(self, run_id: str, prompt: str, timeout: float | None = None, workspace: Path | str | None = None) -> str:
+    def ask(self, run_id: str, prompt: str, timeout: float | None = None, workspace: Path | str | None = None) -> Answer:
         """Answer one question for a person in the sandbox. With ``workspace`` (the ticket's repository) the AI reads the code, mounted
-        read-only, with read-only tools (Read, Grep, Glob) and up to ``ASK_TURNS`` turns; without it, one tool-less turn on an empty scratch directory."""
+        read-only, with read-only tools (Read, Grep, Glob) and up to ``ASK_TURNS`` turns; without it, one tool-less turn on an empty scratch directory.
+        The answer is a string that also carries what it cost (``cost_usd``), for the caller to record (see ``advice``)."""
         import tempfile
         code = Path(workspace) if workspace and Path(workspace).is_dir() else None
         with tempfile.TemporaryDirectory(prefix="fx-ask-") as tmp:
@@ -254,6 +258,8 @@ class ContainerAgent:
             timeout = timeout or (420.0 if code else 180.0)
             cmd = [self.claude_bin, "-p", prompt, "--output-format", "json", "--tools", tools, "--max-turns", str(turns),
                    "--append-system-prompt", rules, "--disable-slash-commands", "--strict-mcp-config"]
+            if self.advice_model:
+                cmd += ["--model", self.advice_model]
             args = docker_run_args(name=name, run_id=run_id, image=self.image, profile=self.profile,
                                    mounts=[Mount(code, "/work", True) if code else Mount(scratch, "/work", False), Mount(cfg, self.config_mount, False)],
                                    env={"CLAUDE_CONFIG_DIR": self.config_mount, **self.extra_env}, command=cmd,
@@ -269,7 +275,8 @@ class ContainerAgent:
             raise AgentError(f"no answer (exit {proc.returncode}): {proc.stderr[-300:].strip()}") from None
         if out.get("is_error") or not out.get("result"):
             raise AgentError(str(out.get("result") or "the AI gave no answer"))
-        return str(out["result"]).strip()
+        cost = out.get("total_cost_usd")
+        return Answer(str(out["result"]).strip(), float(cost) if isinstance(cost, (int, float)) else None)
 
     def _exec(self, args: list[str], name: str, attempt) -> TurnResult:
         stderr_path = attempt.dir / "stderr.log"

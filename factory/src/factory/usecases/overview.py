@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from .. import testtimes
-from ..engine import replay, skipped_nodes
-from ..runrecord import RunRecord, list_runs
+from ..advice import ADVICE_COSTS, advice_cost
+from ..engine import State, replay, skipped_nodes
+from ..runrecord import RunNotFound, RunRecord, RunView, list_runs
 from .doing import doing, history
 from .runs import find_run
 
@@ -78,16 +81,26 @@ def _behind_the_scenes(flow: dict) -> set[str]:
     return loops | escalations
 
 
-def progress(rec: RunRecord) -> dict:
+def frontier_of(rec: RunRecord) -> State | None:
+    """The replayed state of the Run; None when its record cannot be replayed (a broken record must not take the run list down)."""
+    try:
+        return replay(rec.flow(), rec)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def progress(rec: RunRecord, frontier: State | None | bool = False) -> dict:
+    """``frontier``: the Run's replayed state when the caller has it already (see ``frontier_of``)."""
     flow = rec.flow()
     order = [n["id"] for n in flow["nodes"]]
     hidden = _behind_the_scenes(flow)
     loops = {n["id"] for n in flow["nodes"] if n.get("kind") == "loop"}
     meta = {n["id"]: {"title": n.get("title") or n["id"], "kind": n.get("kind"), "about": describe_step(n)} for n in flow["nodes"]}
+    if frontier is False:
+        frontier = frontier_of(rec)
     try:
-        frontier = replay(flow, rec)
-        skipped = skipped_nodes(flow, frontier)
-    except Exception:  # a broken record must not take the run list down
+        skipped = skipped_nodes(flow, frontier) if frontier else {}
+    except Exception:  # noqa: BLE001
         frontier, skipped = None, {}
     waiting = set(frontier.pending) if frontier else set()
     # An escalation shows once it is reached: waiting for a person, or answered. A loop never shows.
@@ -122,6 +135,7 @@ def progress(rec: RunRecord) -> dict:
     if at is not None and at not in nodes:  # a hidden node: point at the shown step before it, so the board keeps its column
         at = next((nid for nid in reversed(order[:order.index(at)]) if nid in nodes), None) if at in order else None
     # A step that runs again (attempt 2 or later) is working on a fix: a failed test, a failed check or a review remark sent it back.
+    cost += advice_cost(rec.dir)  # what the factory's own AI answers cost: Inbox questions, "wait, what?", the retro
     approved_at, waiting_since = _gate_times(rec)
     fixing = bool(current and current["attempt"] > 1 and meta[current["node"]]["kind"] != "gate")
     now = current["node"] if current else (frontier.pending[0] if frontier and frontier.pending else None)
@@ -151,55 +165,124 @@ def created_ticket(rec: RunRecord) -> dict | None:
 
 
 def summary(rec: RunRecord) -> dict:
+    """What the run list and the run page show of one Run, its ``history`` included."""
+    return _summarize(rec)[0]
+
+
+def _summarize(rec: RunRecord) -> tuple[dict, State | None]:
     r = rec.run
     title, url = ticket_link(r)
     made = created_ticket(rec)
     if made:
         title, url = made["title"] or title, made["url"]
     base = ((r.get("inputs") or {}).get("project") or {}).get("baseBranch") or "main"
-    return {"progress": progress(rec), "history": history(rec, rec.flow(), base), "ticketTitle": title, "ticketUrl": url, "ticketKey": made["key"] if made else None,
-            "ticket": r["ticket"], "runId": r["runId"], "status": r["status"], "flowRevision": r.get("flowRevision"),
-            "completed": r.get("completed", []), "reason": r.get("reason"), "resumeAt": r.get("resumeAt"),
-            "updatedAt": r.get("updatedAt"), "createdAt": r.get("createdAt")}
+    frontier = frontier_of(rec)
+    return ({"progress": progress(rec, frontier), "history": history(rec, rec.flow(), base), "ticketTitle": title, "ticketUrl": url,
+             "ticketKey": made["key"] if made else None,
+             "ticket": r["ticket"], "runId": r["runId"], "status": r["status"], "flowRevision": r.get("flowRevision"),
+             "completed": r.get("completed", []), "reason": r.get("reason"), "resumeAt": r.get("resumeAt"),
+             "updatedAt": r.get("updatedAt"), "createdAt": r.get("createdAt")}, frontier)
+
+
+# The files a Run's summary is made from, apart from its attempts (every attempt change also appends to events.jsonl) and its gates.
+STAMPED = ("run.json", "events.jsonl", "flow.snapshot.json", ADVICE_COSTS)
+
+
+def stamp(run_dir: Path) -> tuple:
+    """Cheap fingerprint of a Run's files: it changes whenever the Run's summary may change. A few stat calls, no reads."""
+    parts: list = []
+    for name in STAMPED:
+        try:
+            parts.append(_stat((run_dir / name).stat()))
+        except OSError:
+            parts.append(None)
+    try:
+        with os.scandir(run_dir / "gates") as it:
+            parts.append(tuple(sorted((e.name, *_stat(e.stat())) for e in it if e.name.endswith(".json"))))
+    except OSError:
+        parts.append(None)
+    return tuple(parts)
+
+
+def _stat(st: os.stat_result) -> tuple:
+    return st.st_ino, st.st_size, st.st_mtime_ns
+
+
+class RunSummaries:
+    """Each Run's summary, kept in memory until one of its files changes (``stamp``): a finished or waiting Run is not worked out again on
+    every poll of the board. A Run with a step at work is always worked out afresh (its agent's log and test timer move on their own)."""
+
+    def __init__(self) -> None:
+        self._cache: dict[str, tuple[tuple, dict, dict]] = {}
+        self._lock = threading.Lock()
+
+    def get(self, run_dir: Path) -> tuple[dict, dict]:
+        """(summary with ``history``, the Run's latest output per step). Treat both as read-only: they are shared between requests."""
+        key, now = str(run_dir), stamp(run_dir)
+        with self._lock:
+            hit = self._cache.get(key)
+        if hit and hit[0] == now:
+            return hit[1], hit[2]
+        s, frontier = _summarize(RunView.load(run_dir))
+        outputs = frontier.outputs if frontier else {}
+        with self._lock:
+            if s["progress"]["current"] is None:
+                self._cache[key] = (now, s, outputs)
+            else:
+                self._cache.pop(key, None)
+        return s, outputs
+
+    def keep_only(self, run_dirs: list[Path]) -> None:
+        """Forget Runs that are gone."""
+        keep = {str(d) for d in run_dirs}
+        with self._lock:
+            for key in [k for k in self._cache if k not in keep]:
+                del self._cache[key]
 
 
 class ListRuns:
-    """Every Run's summary. A Run waiting at its merge gate also says whether colleagues approved its pull request (``approval``)."""
+    """Every Run's summary, without its history (the run page has that). A Run waiting at its merge gate also says whether colleagues
+    approved its pull request (``approval``)."""
 
-    def __init__(self, root: Path, check_approval: Any = None):
+    def __init__(self, root: Path, check_approval: Any = None, summaries: RunSummaries | None = None):
         self.root, self.check_approval = Path(root), check_approval
+        self.summaries = summaries or RunSummaries()
 
     def execute(self) -> list[dict]:
         out = []
-        for d in list_runs(self.root):
-            rec = RunRecord.load(d)
-            s = summary(rec)
+        dirs = list_runs(self.root)
+        self.summaries.keep_only(dirs)
+        for d in dirs:
+            try:
+                full, outputs = self.summaries.get(d)
+            except RunNotFound:
+                continue
+            s = {k: v for k, v in full.items() if k != "history"}
             if self.check_approval is not None and s["status"] == "waiting_gate" and (s["progress"] or {}).get("at") == "merge-approval":
-                s["approval"] = self.check_approval.execute(replay(rec.flow(), rec).outputs)
+                s["approval"] = self.check_approval.execute(outputs)
             out.append(s)
         return sorted(out, key=lambda r: r["updatedAt"] or "", reverse=True)
 
 
 class ShowRun:
-    def __init__(self, root: Path):
+    """One Run for its page: the summary with its ``history``, the newest events and every attempt."""
+
+    def __init__(self, root: Path, summaries: RunSummaries | None = None):
         self.root = Path(root)
+        self.summaries = summaries or RunSummaries()
 
     def execute(self, ticket: str, run_id: str) -> dict:
-        rec = find_run(self.root, ticket, run_id)
-        attempts = {n: rec.attempts(n) for n in [nd["id"] for nd in rec.flow()["nodes"]] if rec.attempts(n)}
-        return {**summary(rec), "events": rec.events()[-200:], "attempts": attempts,
-                "nodes": [{"id": n["id"], "kind": n["kind"]} for n in rec.flow()["nodes"]]}
+        rec = RunView.load(find_run(self.root, ticket, run_id).dir)
+        nodes = rec.flow()["nodes"]
+        attempts = {n["id"]: rec.attempts(n["id"]) for n in nodes if rec.attempts(n["id"])}
+        return {**self.summaries.get(rec.dir)[0], "events": rec.events()[-200:], "attempts": attempts,
+                "nodes": [{"id": n["id"], "kind": n["kind"]} for n in nodes]}
 
 
 def _gate_times(rec: RunRecord) -> tuple[str | None, str | None]:
     """When the plan was approved, and since when the oldest open gate waits."""
     approved, waiting = None, None
-    gates = rec.dir / "gates"
-    for p in sorted(gates.glob("*.json")) if gates.exists() else []:
-        try:
-            g = json.loads(p.read_text("utf-8"))
-        except (OSError, ValueError):
-            continue
+    for g in rec.gates():
         if g.get("status") == "answered" and g.get("node", "").startswith("plan") and (g.get("answer") or {}).get("decision") == "approve":
             approved = g.get("answeredAt")
         if g.get("status") == "open" and (waiting is None or g.get("createdAt", "") < waiting):

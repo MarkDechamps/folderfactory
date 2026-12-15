@@ -23,7 +23,7 @@ from .usecases import errors
 from .usecases.inbox import AnswerInboxItem, AskAboutInboxItem, ListInbox, proof_rows  # noqa: F401  (proof_rows is re-exported)
 from .usecases.issues import ListIssues, PickIssue, ScoutTechDebt
 from .usecases.merge import CheckApproval, CheckMerge, SweepMergeGates
-from .usecases.overview import ListRuns, ShowRun
+from .usecases.overview import ListRuns, RunSummaries, ShowRun
 from .usecases.runs import ResumeRun, StopRun
 from .usecases.settings import ChangeSettings, GetSettings
 
@@ -267,8 +267,9 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None, intake: A
 
     check_merge = CheckMerge(lambda: getattr(worker, "builtins", None))
     check_approval = CheckApproval(lambda: getattr(worker, "builtins", None))
-    list_runs_ = ListRuns(root, check_approval)
-    show_run = ShowRun(root)
+    summaries = RunSummaries()  # one cache for the board and the run page
+    list_runs_ = ListRuns(root, check_approval, summaries)
+    show_run = ShowRun(root, summaries)
     get_settings = GetSettings(root, worker)
     change_settings = ChangeSettings(worker, get_settings)
     list_issues = ListIssues(root, intake)
@@ -281,9 +282,10 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None, intake: A
     ask_item = AskAboutInboxItem(root, lambda: worker.make_agent(), check_approval)
     glossary_cache: dict[str, Any] = {"at": -1e9, "items": []}
 
+    # The board and the Inbox are polled every second: their plain-JSON answers skip FastAPI's response validation.
     @app.get("/api/runs")
-    def runs() -> list[dict]:
-        return list_runs_.execute()
+    def runs() -> JSONResponse:
+        return JSONResponse(list_runs_.execute())
 
     @app.get("/api/runs/{ticket}/{run_id}")
     def run_detail(ticket: str, run_id: str) -> dict:
@@ -329,8 +331,8 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None, intake: A
         return scout.execute((body.idea if body else None) or None)
 
     @app.get("/api/inbox")
-    def inbox() -> list[dict]:
-        return list_inbox.execute()
+    def inbox() -> JSONResponse:
+        return JSONResponse(list_inbox.execute())
 
     @app.post("/api/inbox/{ticket}/{run_id}/{gate_id}/answer")
     def answer(ticket: str, run_id: str, gate_id: str, body: Answer) -> dict:

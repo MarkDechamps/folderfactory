@@ -36,7 +36,8 @@ Docker-dependent tests need these local images (built once):
 ## Running it for real (ticket 26)
 
 1. Copy `examples/project.example.json`, fill in the repo, the test command and a runner image that has your build
-   tools and warm dependency cache.
+   tools and warm dependency cache. Optional `adviceModel` (for example `"sonnet"`): the model of the answers the server asks for
+   itself (Inbox questions, "wait, what?", the retro after a Run); without it the CLI's default. Their cost counts in the Run's cost.
 2. Export credentials (they never enter a Run record or an agent container):
    `FACTORY_GITHUB_TOKEN` (fine-grained: Issues, Pull requests, Contents write on the one repo) and
    `FACTORY_ANTHROPIC_API_KEY` (held by the gateway container only).

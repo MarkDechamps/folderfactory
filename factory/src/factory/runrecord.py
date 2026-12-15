@@ -315,6 +315,18 @@ class RunRecord:
             return None
         return {p: json.loads((d / "outputs" / f"{p}.json").read_text("utf-8")) for p in ports}
 
+    def gates(self) -> list[dict]:
+        """Every Gate and question of the Run (``gates/<id>.json``), in file-name order; an unreadable file is left out."""
+        out = []
+        for p in sorted((self.dir / "gates").glob("*.json")):
+            try:
+                g = json.loads(p.read_text("utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(g, dict):
+                out.append(g)
+        return out
+
     def running_attempts(self) -> list[Attempt]:
         found = []
         nodes = self.dir / "nodes"
@@ -360,6 +372,45 @@ class RunRecord:
 
     def write_node_memory(self, attempt: Attempt, frontmatter: dict[str, str], body: str) -> None:
         write_memory(attempt.dir / "memory.md", frontmatter, body, self.fs)
+
+
+class RunView(RunRecord):
+    """A read-only look at a Run as it is now, for the pages: every file is read at most once, however often the page's parts ask
+    (replay, progress, history, the inbox all read the same attempts and outputs). Take a new view to see later changes."""
+
+    def __init__(self, dir: Path, run: dict, fs: Fs):
+        super().__init__(dir, run, fs)
+        self._memo: dict[tuple, Any] = {}
+
+    def _once(self, key: tuple, read: Callable[[], Any]) -> Any:
+        if key not in self._memo:
+            self._memo[key] = read()
+        return self._memo[key]
+
+    def flow(self) -> dict:
+        return self._once(("flow",), super().flow)
+
+    def attempts(self, node: str) -> list[dict]:
+        return list(self._once(("attempts", node), lambda: super(RunView, self).attempts(node)))
+
+    def _read_attempt(self, node: str, number: int) -> dict:
+        known = next((a for a in self._once(("attempts", node), lambda: super(RunView, self).attempts(node)) if a.get("number") == number), None)
+        return known if known is not None else super()._read_attempt(node, number)
+
+    def read_outputs(self, node: str, number: int) -> dict[str, Any] | None:
+        return self._once(("outputs", node, number), lambda: super(RunView, self).read_outputs(node, number))
+
+    def gates(self) -> list[dict]:
+        return self._once(("gates",), super().gates)
+
+    def events(self) -> list[dict]:
+        return self._once(("events",), super().events)
+
+    def _append_event(self, type_: str, data: dict | None = None) -> None:
+        raise TypeError("a RunView is read-only: load a RunRecord to change the Run")
+
+    def _save_run(self) -> None:
+        raise TypeError("a RunView is read-only: load a RunRecord to change the Run")
 
 
 def _camel(key: str) -> str:
