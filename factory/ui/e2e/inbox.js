@@ -37,6 +37,18 @@ const { chromium } = require('playwright');
     await p.unroute('**/api/runs');
     await p.click('[data-testid=tab-inbox]');
     log.push('spinner shown for a working run');
+    // Cards fold shut from their header; the choice survives polling and a reload; "Expand all" opens them again.
+    const toggle = p.locator('[data-testid=inbox-toggle]').first();
+    if ((await toggle.getAttribute('aria-expanded')) !== 'true') throw new Error('a new card must start open');
+    await toggle.click();
+    await p.waitForSelector('[data-testid=answer-0]', { state: 'hidden', timeout: 5000 });
+    await p.reload();
+    await p.waitForSelector('[data-testid=inbox-toggle][aria-expanded=false]', { timeout: 20000 });
+    await p.waitForTimeout(2500); // one poll later it is still shut
+    if (await p.isVisible('[data-testid=answer-0]')) throw new Error('a folded card must stay folded');
+    await p.click('[data-testid=inbox-expand-all]');
+    await p.waitForSelector('[data-testid=answer-0]', { state: 'visible', timeout: 5000 });
+    log.push('cards fold and unfold');
     const send = p.locator('[data-testid=send-answers]');
     if (!(await send.isDisabled())) throw new Error('send must be disabled until every question has an answer');
     await p.fill('[data-testid=answer-0]', 'postgres');
@@ -54,6 +66,19 @@ const { chromium } = require('playwright');
     await p.waitForFunction(() => document.querySelector('[data-testid=run-status]')?.textContent === 'succeeded', null, { timeout: 20000 });
     await p.screenshot({ path: out + '/3-runs.png' });
     log.push('run status: ' + (await p.textContent('[data-testid=run-status]')));
+    // The list of Runs may come without each Run's history: an open card asks the Run's own details for it.
+    await p.route('**/api/runs', async (route) => {
+      const res = await route.fetch(); const runs = await res.json();
+      runs.forEach((r) => { delete r.history; });
+      await route.fulfill({ response: res, json: runs });
+    });
+    const detail = p.waitForRequest((req) => /\/api\/runs\/gh-12\/r1$/.test(req.url()), { timeout: 10000 });
+    await p.click('[data-testid=tab-board]');
+    await p.click('[data-testid=board-card]');
+    await detail;
+    await p.waitForSelector('[data-testid=history] li', { timeout: 10000 });
+    await p.unroute('**/api/runs');
+    log.push('history loaded from the run details');
     console.log('E2E-OK ' + JSON.stringify(log));
   } catch (e) {
     await p.screenshot({ path: out + '/fail.png' }).catch(() => {});

@@ -1,0 +1,71 @@
+import { useState } from "react";
+import { setAutoMerge, setMaxWorkers, setTestScope, setTicketUpdates, setWaitOnOverlap } from "../api";
+import { settingsPoller, usePolled } from "../poll";
+
+export function SettingsPage() {
+  const [s, error, refresh] = usePolled(settingsPoller, 3000);
+  const [msg, setMsg] = useState<string | null>(null);
+  if (error) return <p className="error">Cannot load the settings: {error}</p>;
+  if (!s) return <p className="muted">Loading…</p>;
+  // Every change: save it, say so, and read the settings again.
+  const save = async (write: () => Promise<unknown>) => {
+    try { await write(); setMsg("Saved."); refresh(); } catch (e) { setMsg(`Could not save: ${e instanceof Error ? e.message : e}`); }
+  };
+  const change = (n: number) => { if (Number.isInteger(n) && n >= 1 && n <= s.limit) void save(() => setMaxWorkers(n)); };
+  return (
+    <div className="card settings">
+      <label className="field">
+        <span>Tickets worked on at the same time</span>
+        <input type="number" min={1} max={s.limit} value={s.maxWorkers} data-testid="max-workers" onChange={(e) => change(Number(e.target.value))} />
+      </label>
+      <p className="muted">Right now {s.working} working, {s.queued} waiting for a free place. Each extra ticket uses AI budget and computer power at the same time.
+        Lowering the number never stops a ticket that is already working; it only holds back new ones. Allowed: 1 to {s.limit}. The choice is remembered.</p>
+      <label className="field check">
+        <input type="checkbox" checked={s.autoMerge} data-testid="auto-merge"
+          onChange={(e) => save(() => setAutoMerge(e.target.checked))} />
+        <span>Merge pull requests without asking me</span>
+      </label>
+      <p className="muted">Off by default. When on, the factory merges a pull request by itself only if the tests, the guard and the review passed,
+        the checks on GitHub are green, GitHub says it merges cleanly onto the exact commit that was reviewed, and no CI, credential or build file
+        was changed. Anything else still waits for you in the Inbox.</p>
+      <label className="field check">
+        <input type="checkbox" checked={s.waitOnOverlap} data-testid="wait-on-overlap"
+          onChange={(e) => save(() => setWaitOnOverlap(e.target.checked))} />
+        <span>Make a ticket wait while an earlier ticket changes the same files</span>
+      </label>
+      <p className="muted">Off by default. When on, after you approve a plan the ticket pauses (it shows why) until the earlier ticket that touches the same files is
+        finished, then carries on from the fresh main branch. This avoids most merge conflicts. Waiting tickets use no AI budget.</p>
+      <h3>Tests</h3>
+      <label className="field check">
+        <input type="checkbox" checked={s.runModuleTests} data-testid="run-module-tests"
+          onChange={(e) => save(() => setTestScope({ runModuleTests: e.target.checked }))} />
+        <span>Run the tests of the touched modules</span>
+      </label>
+      <label className="field check">
+        <input type="checkbox" checked={s.runFullTestSuite} data-testid="run-full-test-suite"
+          onChange={(e) => save(() => setTestScope({ runFullTestSuite: e.target.checked }))} />
+        <span>Run the full test suite</span>
+      </label>
+      <p className="muted">Both off by default: the factory and its agents run only the tests that the ticket adds or changes, because the checks on
+        the pull request run all tests anyway, and a failure there goes back to the agent. The first switch also runs every test of each application
+        module (Spring Modulith) that the ticket changes. The second runs all tests, as before. A change counts from the next test run.</p>
+      <h3>The ticket{s.tracker === "jira" ? " in Jira" : s.tracker === "github" ? " on GitHub" : ""}</h3>
+      <label className="field check">
+        <input type="checkbox" checked={s.updateTicketComments} data-testid="update-ticket-comments"
+          onChange={(e) => save(() => setTicketUpdates({ updateTicketComments: e.target.checked }))} />
+        <span>Update ticket comments</span>
+      </label>
+      <p className="muted">Off by default. When on, the factory posts one comment per Run on the ticket, with the pull request and a table of the
+        acceptance criteria and the tests that prove them, and keeps it up to date. When off, nothing is posted: the comment it would have posted is
+        kept with the Run's evidence, so you can show it to the team first.</p>
+      <label className="field check">
+        <input type="checkbox" checked={s.updateTicketStatus} data-testid="update-ticket-status"
+          onChange={(e) => save(() => setTicketUpdates({ updateTicketStatus: e.target.checked }))} />
+        <span>Update ticket status</span>
+      </label>
+      <p className="muted">Off by default. When on, a ticket you pick up moves to its working status, and to its review status when the pull request
+        opens. Pull requests are never merged by this switch.</p>
+      {msg && <small className="muted" data-testid="settings-msg">{msg}</small>}
+    </div>
+  );
+}
