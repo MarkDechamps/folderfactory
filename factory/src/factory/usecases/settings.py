@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from .. import settings
 from ..runrecord import RunRecord, list_runs
 from .errors import Invalid
 
@@ -20,6 +21,7 @@ class GetSettings:
                 "autoMerge": w.auto_merge, "waitOnOverlap": w.wait_on_overlap,
                 "updateTicketComments": w.update_ticket_comments, "updateTicketStatus": w.update_ticket_status,
                 "runFullTestSuite": w.run_full_test_suite, "runModuleTests": w.run_module_tests,
+                "autoDeleteHandled": w.auto_delete_handled, "autoDeleteHandledWeeks": w.auto_delete_handled_weeks,
                 "tracker": getattr(w, "tracker_kind", None)}
 
 
@@ -31,9 +33,14 @@ class ChangeSettings:
 
     def execute(self, *, max_workers: int | None = None, auto_merge: bool | None = None, wait_on_overlap: bool | None = None,
                 update_ticket_comments: bool | None = None, update_ticket_status: bool | None = None,
-                run_full_test_suite: bool | None = None, run_module_tests: bool | None = None) -> dict:
+                run_full_test_suite: bool | None = None, run_module_tests: bool | None = None,
+                auto_delete_handled: bool | None = None, auto_delete_handled_weeks: int | None = None) -> dict:
         if max_workers is not None and not 1 <= max_workers <= self.worker.MAX_LIMIT:
             raise Invalid(f"maxWorkers must be between 1 and {self.worker.MAX_LIMIT}")
+        low, high = settings.WEEKS
+        if auto_delete_handled_weeks is not None and not low <= auto_delete_handled_weeks <= high:
+            raise Invalid(f"the number of weeks must be between {low} and {high}")
         self.worker.change_settings(maxWorkers=max_workers, autoMerge=auto_merge, waitOnOverlap=wait_on_overlap, updateTicketComments=update_ticket_comments,
-                                    updateTicketStatus=update_ticket_status, runFullTestSuite=run_full_test_suite, runModuleTests=run_module_tests)
+                                    updateTicketStatus=update_ticket_status, runFullTestSuite=run_full_test_suite, runModuleTests=run_module_tests,
+                                    autoDeleteHandled=auto_delete_handled, autoDeleteHandledWeeks=auto_delete_handled_weeks)
         return self.current.execute()

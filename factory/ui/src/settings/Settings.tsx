@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { setAutoMerge, setMaxWorkers, setTestScope, setTicketUpdates, setWaitOnOverlap } from "../api";
+import { setAutoDeleteHandled, setAutoMerge, setMaxWorkers, setTestScope, setTicketUpdates, setWaitOnOverlap } from "../api";
 import { settingsPoller, usePolled } from "../poll";
 
 export function SettingsPage() {
@@ -65,6 +65,18 @@ export function SettingsPage() {
       </label>
       <p className="muted">Off by default. When on, a ticket you pick up moves to its working status, and to its review status when the pull request
         opens. Pull requests are never merged by this switch.</p>
+      <h3>The Inbox</h3>
+      <label className="field check">
+        <input type="checkbox" checked={!!s.autoDeleteHandled} data-testid="auto-delete-handled"
+          onChange={(e) => save(() => setAutoDeleteHandled({ autoDeleteHandled: e.target.checked }))} />
+        <span>Automatically delete handled items older than</span>
+        <input type="number" min={1} max={520} value={s.autoDeleteHandledWeeks ?? 4} data-testid="auto-delete-handled-weeks"
+          aria-label="Number of weeks" className="weeks"
+          onChange={(e) => { const n = Number(e.target.value); if (Number.isInteger(n) && n >= 1 && n <= 520) void save(() => setAutoDeleteHandled({ autoDeleteHandledWeeks: n })); }} />
+        <span>weeks</span>
+      </label>
+      <p className="muted">Off by default. When on, answered questions and decisions older than this disappear from the Inbox's Handled list.
+        Only the list changes: the tickets, their runs and their history stay as they are.</p>
       {msg && <small className="muted" data-testid="settings-msg">{msg}</small>}
     </div>
   );
