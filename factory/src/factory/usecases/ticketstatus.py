@@ -7,10 +7,12 @@ opened for it (any step's ``prNumber``/``prUrl`` output). With several, the most
 merged before closed, then the newest. What the status should be, from ``tracker.statuses``:
 
 - pull request open, draft or approved: ``prOpened``;
-- merged: ``merged`` when set; else any status in Jira's done category counts, and the fix takes the first transition Jira offers whose
-  target is a done status;
+- merged: any status in ``merged`` (one name, or a list such as ``["Acceptance test", "Ready For Production"]``) or in Jira's done
+  category counts; the fix moves to the first name in ``merged``, or without one, takes the first transition Jira offers whose target is a
+  done status;
 - closed without merging: shown while the ticket is still in progress, without a fix (a person decides);
-- no pull request: shown, without a fix, when the ticket is in ``prOpened`` or a done status (To Do or in progress without one is normal).
+- no pull request: shown, without a fix, when the ticket is in ``prOpened``, a ``merged`` status or a done status (To Do or in progress
+  without one is normal).
 
 Calls per refresh: Jira, one search (one call per 100 tickets of the sprint), plus one per merged ticket that needs a fix while no
 ``merged`` status is configured; GitHub, one GraphQL call per 100 pull requests updated in the last 60 days, plus one per 50 older pull
@@ -66,6 +68,12 @@ def pull_requests(root: Path) -> dict[str, dict]:
     return {t: v for t, (_, v) in found.items()}
 
 
+
+def merged_statuses(tracker: Any) -> list[str]:
+    """The statuses a ticket may have once its pull request is merged (``tracker.statuses.merged``: one name or a list), first one first."""
+    merged = tracker.statuses.get("merged")
+    return [m for m in ([merged] if isinstance(merged, str) else merged or []) if isinstance(m, str) and m.strip()]
+
 class TicketStatus:
     """List the mismatches (``execute``) and fix one (``fix``). ``intake`` gives ``tracker`` (Jira) and ``github``."""
 
@@ -87,8 +95,9 @@ class TicketStatus:
             raise NotConfigured(f"no access to GitHub: {e}") from None
 
     def merged_rule(self, tracker: Any) -> str:
-        merged = tracker.statuses.get("merged")
-        return (f"A merged pull request means the ticket is {merged!r}." if merged else
+        merged = merged_statuses(tracker)
+        return (f"A merged pull request means the ticket is {' or '.join(repr(m) for m in merged)}, or done. The fix moves it to "
+                f"{merged[0]!r}." if merged else
                 "A merged pull request means the ticket is done (any done status). The fix moves it with the first move Jira offers to a done "
                 "status. Set \"merged\" under tracker.statuses in project.json to choose one.")
 
@@ -122,8 +131,9 @@ class TicketStatus:
                "prState": pr["state"] if pr else None, "prNumber": pr["number"] if pr else None, "prUrl": pr["url"] if pr else None,
                "runId": run_id, "matches": True, "target": None, "note": None}
         status, category = t["status"].strip().lower(), t.get("category")
+        merged = merged_statuses(tracker)
         if pr is None:
-            if status == tracker.statuses["prOpened"].lower() or category == "done":
+            if status == tracker.statuses["prOpened"].lower() or status in (m.lower() for m in merged) or category == "done":
                 row.update(matches=False, note="No pull request names this ticket: check it by hand.")
             return row
         if pr["state"] in OPEN:
@@ -131,10 +141,9 @@ class TicketStatus:
             if status != want.lower():
                 row.update(matches=False, target=want)
         elif pr["state"] == "merged":
-            want = tracker.statuses.get("merged")
-            if want and status != want.lower():
-                row.update(matches=False, target=want)
-            elif not want and category != "done":
+            if merged and status not in (m.lower() for m in merged) and category != "done":
+                row.update(matches=False, target=merged[0])
+            elif not merged and category != "done":
                 row["matches"] = False
                 try:
                     row["target"] = tracker.done_status(key)

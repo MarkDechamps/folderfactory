@@ -140,3 +140,15 @@ def test_a_deleted_pull_request_does_not_hide_the_others(board):
     _, _, gh, _ = board
     got = gh.pr_states([1, 99, 2])
     assert set(got) == {1, 2} and got[2]["state"] == "merged"
+
+
+def test_a_merged_pull_request_accepts_any_of_several_statuses_and_the_fix_moves_to_the_first(board, tmp_path):
+    root, jira, gh, _ = board
+    merged = ["Acceptance test", "In Review"]  # as in a workflow with "Acceptance test" and "Ready For Production" after a merge
+    tracker = JiraTracker(jira, {"project": "PROJ", "statuses": {"merged": merged}}, settings(tmp_path))
+    got = TicketStatus(root, Intake(tracker, gh)).execute()
+    assert "PROJ-2" not in {r["key"] for r in got["rows"]}  # merged and "In Review", the second allowed status: fine
+    assert "'Acceptance test' or 'In Review'" in got["mergedRule"]
+    jira.status["PROJ-2"] = "In Progress"
+    rows = {r["key"]: r for r in TicketStatus(root, Intake(tracker, gh)).execute()["rows"]}
+    assert rows["PROJ-2"]["target"] == "Acceptance test"
