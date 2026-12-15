@@ -81,14 +81,24 @@ export function Inbox() {
   const show = (v: View) => { setView(v); if (v === "handled") loadHandled(); };
   return (
     <>
-      <div className="toolbar inboxviews" role="tablist" aria-label="Inbox views">
-        <button type="button" role="tab" aria-selected={view === "open"} className={view === "open" ? "active" : "secondary"}
-          onClick={() => show("open")} data-testid="inbox-view-open">Open{open ? ` (${open.length})` : ""}</button>
-        <button type="button" role="tab" aria-selected={view === "handled"} className={view === "handled" ? "active" : "secondary"}
-          onClick={() => show("handled")} data-testid="inbox-view-handled">Handled{handled ? ` (${handled.length})` : ""}</button>
+      <div className="inboxlayout">
+        <div className="inboxviews" role="tablist" aria-label="Inbox views" aria-orientation="vertical">
+          <button type="button" role="tab" aria-selected={view === "open"} className={`vtab ${view === "open" ? "active" : ""}`}
+            onClick={() => show("open")} data-testid="inbox-view-open">
+            <span className="vtabicon" aria-hidden="true">📥</span><span className="vtablabel">Open</span>
+            {open && <span className="vtabcount">{open.length}</span>}
+          </button>
+          <button type="button" role="tab" aria-selected={view === "handled"} className={`vtab ${view === "handled" ? "active" : ""}`}
+            onClick={() => show("handled")} data-testid="inbox-view-handled">
+            <span className="vtabicon" aria-hidden="true">✅</span><span className="vtablabel">Handled</span>
+            {handled && <span className="vtabcount">{handled.length}</span>}
+          </button>
+        </div>
+        <div className="inboxview" role="tabpanel">
+          {view === "open" ? <OpenItems onAnswered={() => setTimeout(loadHandled, 1500)} />
+            : <Handled items={handled} error={handledError} reload={loadHandled} />}
+        </div>
       </div>
-      {view === "open" ? <OpenItems onAnswered={() => setTimeout(loadHandled, 1500)} />
-        : <Handled items={handled} error={handledError} reload={loadHandled} />}
     </>
   );
 }

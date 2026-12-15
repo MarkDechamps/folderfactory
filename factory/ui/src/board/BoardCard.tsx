@@ -5,6 +5,7 @@ import { Ticket } from "../ui/Ticket";
 import { Wrench } from "../ui/Wrench";
 import { Fireworks } from "./Fireworks";
 import { Mascot } from "./Mascot";
+import { isStuck } from "./stuck";
 import { StepBox, testEta } from "./StepBox";
 import { Timers } from "./Timers";
 
@@ -31,7 +32,7 @@ export function BoardCard({ r, selected, celebrate, onSelect }: Props) {
   const p = r.progress!;
   const doing = doingText(r);
   return (
-    <article className={`bcard ${r.status} ${selected ? "selected" : ""} ${celebrate ? "celebrate" : ""}`} data-testid="board-card"
+    <article className={`bcard ${r.status} ${isStuck(r) ? "stuck" : ""} ${selected ? "selected" : ""} ${celebrate ? "celebrate" : ""}`} data-testid="board-card"
       data-ticket={r.ticket} data-run={r.runId} aria-pressed={selected}
       role="button" tabIndex={0} title={selected ? "Click to close the details" : "Click to see the details on the right"}
       onClick={onSelect}

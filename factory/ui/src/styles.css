@@ -337,8 +337,37 @@ button.secondary { background: #fff; color: #000; border: 1px solid #000; } butt
 .card.collapsed .ihead { margin-bottom: 0; }
 @media (prefers-reduced-motion: reduce) { .ihead .chevron { transition: none; } }
 /* Inbox views (Open / Handled) and handled cards */
-.inboxviews button.active { background: var(--mustard); color: #000; border-color: #000; }
 .iwhen { white-space: nowrap; }
 .card.handled .decision { border-left: 4px solid var(--mustard); padding: 4px 12px; margin-bottom: 12px; }
 .card.handled .decision .answer { margin: 2px 0 8px; }
 .field.check input.weeks { width: 5em; }
+
+/* A stuck ticket: red, with a bomb instead of the mascot. */
+.bcard.stuck { border-color: #d92d20; border-left-color: #d92d20; background: #fef3f2; box-shadow: 0 0 0 1px #d92d20; }
+.mascot.bomb { display: inline-flex; align-items: center; justify-content: center; font-size: 30px; line-height: 1; mix-blend-mode: normal;
+  animation: bomb-shake 1.6s ease-in-out infinite; transform-origin: 50% 70%; }
+@keyframes bomb-shake { 0%, 80%, 100% { transform: rotate(0); } 84% { transform: rotate(-12deg); } 88% { transform: rotate(12deg); }
+  92% { transform: rotate(-8deg); } 96% { transform: rotate(6deg); } }
+
+/* The details pane flies in from the right. */
+.runpane { animation: pane-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+@keyframes pane-in { from { transform: translateX(60px); opacity: 0; } to { transform: none; opacity: 1; } }
+
+/* The Inbox's views as tabs down the left side. */
+.inboxlayout { display: flex; gap: 16px; align-items: flex-start; }
+.inboxviews { position: sticky; top: 8px; display: flex; flex-direction: column; gap: 6px; flex: none; width: 150px; }
+.inboxview { flex: 1; min-width: 0; }
+.vtab { display: flex; align-items: center; gap: 8px; width: 100%; padding: 10px 12px; text-align: left; font-size: 15px; font-weight: 600;
+  background: #fff; color: #344054; border: 1px solid #d0d5dd; border-left: 4px solid transparent; border-radius: 0 10px 10px 0;
+  transition: background 150ms, border-color 150ms, transform 150ms; }
+.vtab:hover:not(:disabled) { background: var(--cream); transform: translateX(2px); }
+.vtab.active { background: var(--mustard); color: #000; border-color: #000; border-left-color: #000; box-shadow: 2px 2px 0 #000; }
+.vtabicon { font-size: 18px; }
+.vtablabel { flex: 1; }
+.vtabcount { min-width: 22px; padding: 1px 7px; border-radius: 999px; background: #000; color: #fff; font-size: 12px; text-align: center; }
+.vtab:not(.active) .vtabcount { background: #eaecf0; color: #344054; }
+
+@media (prefers-reduced-motion: reduce) {
+  .mascot.bomb, .runpane { animation: none; }
+  .vtab { transition: none; }
+}

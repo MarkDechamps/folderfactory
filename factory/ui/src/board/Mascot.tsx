@@ -5,6 +5,7 @@ import moodSad from "../mascot/sad.png";
 import moodThink from "../mascot/think.png";
 import moodWave from "../mascot/wave.png";
 import { RunSummary } from "../api";
+import { isStuck } from "./stuck";
 
 /** The mascot's mood for a Run: what a glance at the board should tell. */
 function moodOf(r: RunSummary): [string, string] {
@@ -21,6 +22,9 @@ function moodOf(r: RunSummary): [string, string] {
 }
 
 export function Mascot({ r }: { r: RunSummary }) {
+  if (isStuck(r)) {
+    return <span className="mascot bomb" role="img" aria-label="Stuck: it needs you" title="Stuck: it needs you" data-testid="mascot">💣</span>;
+  }
   const [src, alt] = moodOf(r);
   return <img className="mascot" src={src} alt={alt} title={alt} data-testid="mascot" />;
 }
