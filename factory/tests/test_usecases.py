@@ -428,3 +428,11 @@ def test_changed_files_link_to_their_diff_in_the_pull_request(monkeypatch):
     assert f["url"] == "https://github.com/o/r/pull/7/files#diff-" + hashlib.sha256(b"src/A.java").hexdigest()
     del outputs["open-pr"]
     assert "url" not in inbox.changed_files(outputs)["files"][0]  # no pull request yet: plain names
+
+
+def test_a_proven_or_reverted_run_says_nothing_about_what_it_is_doing(tmp_path):
+    from factory.usecases.doing import doing
+    rec = make_run(tmp_path)
+    for status in ("proven", "reverted"):
+        rec.set_status(status)
+        assert doing(rec, rec.flow(), "grill") is None

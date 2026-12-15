@@ -19,12 +19,12 @@ from typing import Any, Callable
 
 from . import proofkinds, remarks, runcontext, testmap
 from .evidence import CRITERION, build_trace_matrix, canon, parse_junit, render_comment, render_pr_body, write_bundle
-from .github import GitHub, GitHubError
+from .github import GitHub, GitHubError, checks_reason
 from .sandbox import Mount, Profile, docker_run_args
 from .testscope import TestScope, scoped_command
 from .testtimes import Timed, kind_of
 from .testtags import add_source_criteria
-from .workspace import WorkspaceService, branch_name, changed_protected_paths, git_push, sanitize_git, refresh_base_note, merged_baseline, _git
+from .workspace import WorkspaceService, branch_name, changed_protected_paths, git_push, sanitize_git, refresh_base_note, merged_baseline, git, branch_changes
 
 
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.M)
@@ -32,7 +32,7 @@ _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.M)
 
 def _hunks(repo: Path, a: str, b: str, path: str) -> list[tuple[int, int, int, int]]:
     """(old start, old count, new start, new count) of each change between two versions of one file."""
-    out = _git(repo, "diff", "--no-color", "--no-ext-diff", "-U0", a, b, "--", path)
+    out = git(repo, "diff", "--no-color", "--no-ext-diff", "-U0", a, b, "--", path)
     return [(int(m[1]), int(m[2] or 1), int(m[3]), int(m[4] or 1)) for m in _HUNK.finditer(out)]
 
 
@@ -57,7 +57,7 @@ def _unmarked(lines: list[str]) -> list[str]:
 def _diff_hunks(repo: Path, a: str, b: str, path: str) -> list[tuple[int, int, list[str], list[str]]]:
     """(old start, old count, old lines, new lines) of each change between two versions of one file."""
     out: list[tuple[int, int, list[str], list[str]]] = []
-    for line in _git(repo, "diff", "--no-color", "--no-ext-diff", "-U0", a, b, "--", path).splitlines():
+    for line in git(repo, "diff", "--no-color", "--no-ext-diff", "-U0", a, b, "--", path).splitlines():
         m = _HUNK.match(line)
         if m:
             out.append((int(m[1]), int(m[2] or 1), [], []))
@@ -185,30 +185,7 @@ def _summary(cases) -> dict:
             "errors": sum(c.status == "error" for c in cases), "skipped": sum(c.status == "skipped" for c in cases)}
 
 
-def checks_reason(c: dict) -> str:
-    """What the fix loop's agent is told when the checks on the pull request failed (see ``GitHub.checks``)."""
-    details = c.get("details") or ""
-    return ("The checks on the pull request failed: " + ", ".join(c["failed"]) + ". "
-            + (f"This is what they reported:\n{details}\n\n" if details.strip() else "They reported no details. ")
-            + "Find the cause in the code and the tests and fix it. Run the failing tests by name first (they are often older tests that the "
-            "factory did not run), then the tests of this branch.")
-
-
 MARK_HELP = testmap.HELP
-
-
-def _seen_in_run(rec) -> list[str]:
-    """Every remark id this Run already handed over: the ``seenRemarks`` that earlier steps and merge-gate answers saved. Seen only grows."""
-    seen: list[str] = []
-    files = [*sorted((rec.dir / "nodes").glob("*/*/outputs/seenRemarks.json")), *sorted((rec.dir / "gates").glob("*.json"))]
-    for f in files:
-        try:
-            data = json.loads(f.read_text("utf-8"))
-        except (OSError, ValueError):
-            continue
-        ids = (data.get("answer") or {}).get("seenRemarks") if isinstance(data, dict) else data
-        seen += [i for i in (ids if isinstance(ids, list) else []) if isinstance(i, str) and i not in seen]
-    return seen
 
 
 def _red_sha(rec) -> str | None:
@@ -231,9 +208,9 @@ def _pinned_commit(ws: dict) -> str | None:
     None otherwise: results then belong to no commit. Ignored files (build output, local settings) are not part of it."""
     shas = []
     for repo in dict.fromkeys([ws["repo"], *(ws.get("repos") or {}).values()]):
-        if _git(Path(repo), "status", "--porcelain", check=False).strip():
+        if git(Path(repo), "status", "--porcelain", check=False).strip():
             return None
-        sha = _git(Path(repo), "rev-parse", "HEAD", check=False).strip()
+        sha = git(Path(repo), "rev-parse", "HEAD", check=False).strip()
         if not sha:
             return None
         shas.append(sha)
@@ -392,7 +369,7 @@ def _support_code(repo: Path, sha: str, path: str, declared: list[str]) -> bool:
     if _TEST_NAME.search(name) or _SPEC_NAME.search(name):
         return False
     try:
-        source = _git(repo, "show", f"{sha}:{path}")
+        source = git(repo, "show", f"{sha}:{path}")
     except Exception:  # noqa: BLE001  (not in that commit: nothing to unlock)
         return False
     return not _CHECKS.search(source)
@@ -400,8 +377,7 @@ def _support_code(repo: Path, sha: str, path: str, declared: list[str]) -> bool:
 
 def branch_test_files(repo: Path, base: str) -> list[str]:
     """The test files this ticket added or changed."""
-    names = _git(repo, "diff", "--name-only", f"origin/{base}...HEAD", check=False).splitlines()
-    return [n for n in names if is_test_path(n)]
+    return [n for n in branch_changes(repo, base) if is_test_path(n)]
 
 
 def branch_test_filter(repo: Path, base: str) -> Callable:
@@ -422,6 +398,15 @@ class Builtins:
             "test-guard": self.test_guard, "open-pr": self.open_pr, "follow-up": self.follow_up, "merge": self.merge,
             "retro-enqueue": self.retro_enqueue, "overlap-check": self.overlap_check, "list-issues": self.list_issues, "create-issue": self.create_issue,
         }
+
+    @property
+    def github(self) -> GitHub | None:
+        """The GitHub adapter (None when the factory runs without one); use cases ask it about pull requests."""
+        return self.s.github
+
+    @property
+    def token(self) -> str | None:
+        return self.s.token
 
     def run(self, name: str, rec, attempt, inputs: dict, params: dict) -> dict:
         out = self._table[name](rec, inputs, params)
@@ -493,15 +478,15 @@ class Builtins:
 
     def red_check(self, rec, inputs, params) -> dict:
         ws, criteria = inputs["workspace"], inputs["acceptanceCriteria"]
-        accepted = _accepted(rec, _git(Path(ws["repo"]), "rev-parse", "HEAD"))
+        accepted = _accepted(rec, git(Path(ws["repo"]), "rev-parse", "HEAD"))
         missing = _unlinked(rec, ws, criteria, _kinds(inputs), inputs.get("testMap"), "red-check")
         if missing:
-            sha = _git(Path(ws["repo"]), "rev-parse", "HEAD")
+            sha = git(Path(ws["repo"]), "rev-parse", "HEAD")
             problems = [_unlinked_reason(missing)]
             _write_red(rec, sha, build_trace_matrix(criteria, [], _kinds(inputs))["rows"], problems, [])
             return {"verdict": "fail", "reason": problems[0], "redSha": sha, "checkedSha": sha}
         repo, res, cases, keep = self._run_tests(rec, ws, "red-check", inputs.get("testMap"))
-        sha = _git(repo, "rev-parse", "HEAD")
+        sha = git(repo, "rev-parse", "HEAD")
         matrix = build_trace_matrix(criteria, [c for c in cases if keep(c)], _kinds(inputs))
         problems = _red_problems(matrix, res)
         _write_red(rec, sha, matrix["rows"], problems, _failing(cases))
@@ -517,7 +502,7 @@ class Builtins:
             bundle = write_bundle(rec.dir / "evidence", run_id=rec.run["runId"], ticket=ticket["id"], criteria=criteria,
                                   junit_files=[], matrix=matrix)
             return {"verdict": "fail", "reason": _unlinked_reason(missing), "report": _summary([]), "evidence": str(bundle),
-                    "checkedSha": _git(Path(ws["repo"]), "rev-parse", "HEAD")}
+                    "checkedSha": git(Path(ws["repo"]), "rev-parse", "HEAD")}
         repo, res, cases, keep = self._run_tests(rec, ws, "run-tests", inputs.get("testMap"))
         matrix = build_trace_matrix(criteria, [c for c in cases if keep(c)], _kinds(inputs))
         bundle = write_bundle(rec.dir / "evidence", run_id=rec.run["runId"], ticket=ticket["id"], criteria=criteria,
@@ -539,7 +524,7 @@ class Builtins:
         if not res.junit_files:
             problems.append("no test results were produced (build failure?): " + res.output[-200:])
         return {"verdict": "fail" if problems else "pass", "reason": "; ".join(problems),
-                "report": _summary(cases), "evidence": str(bundle), "checkedSha": _git(repo, "rev-parse", "HEAD")}
+                "report": _summary(cases), "evidence": str(bundle), "checkedSha": git(repo, "rev-parse", "HEAD")}
 
     def test_guard(self, rec, inputs, params) -> dict:
         ws, red = inputs["workspace"], inputs["redSha"]
@@ -549,12 +534,12 @@ class Builtins:
         if ci:
             return {"verdict": "fail", "reason": "these files must not be changed by the factory (CI, credentials, settings): " + ", ".join(ci)
                     + ". Undo the change to them. If the ticket really needs it, say so in the summary and a person will do it."}
-        head = _git(repo, "rev-parse", "HEAD")
+        head = git(repo, "rev-parse", "HEAD")
         if inputs.get("reviewRemarks"):  # a person reviewing the pull request may ask for a test to change; the commit message says who and why
             return {"verdict": "pass", "reason": "", "checkedSha": head}
         waived = _waived_paths(inputs.get("waivers"), "guard")
         # three dots = from the merge base: tests the base branch gained later (merged in by a conflict fix) are not ours
-        protected = [f for f in _git(repo, "diff", "--name-only", f"origin/{ws['base']}...{red}").splitlines()
+        protected = [f for f in git(repo, "diff", "--name-only", f"origin/{ws['base']}...{red}").splitlines()
                      if is_test_path(f) and not _support_code(repo, red, f, inputs.get("supportFiles") or [])]
         reference, conflicted, fork = merged_baseline(repo, f"origin/{ws['base']}", red) if protected else (red, set(), red)
         changed = []
@@ -598,7 +583,7 @@ class Builtins:
         (evidence / "tracker.txt").write_text(result + "\n")
         # The commit we pushed, not what the API answers: right after a push the reply to updating an existing pull request can still show the old head,
         # and the merge approval is pinned to this sha.
-        return {"prNumber": pr["number"], "prUrl": pr["html_url"], "headSha": _git(repo, "rev-parse", "HEAD")}
+        return {"prNumber": pr["number"], "prUrl": pr["html_url"], "headSha": git(repo, "rev-parse", "HEAD")}
 
     def follow_up(self, rec, inputs, params) -> dict:
         """Watch the PR until it can merge. Failed checks, merge conflicts and remarks people write on the PR are the factory's job: they go
@@ -606,7 +591,7 @@ class Builtins:
         gh, n = self.s.github, inputs["prNumber"]
         # Flows saved before remarks were tracked do not hand seenRemarks to this step: without the fallback every look at the pull request
         # would find the same remark "new" again and send the Run round the fix loop forever.
-        seen = list(inputs["seenRemarks"] or []) if "seenRemarks" in inputs else _seen_in_run(rec)
+        seen = list(inputs["seenRemarks"] or []) if "seenRemarks" in inputs else remarks.seen_in_run(rec)
         if inputs.get("reviewRemarks"):  # the previous round handled remarks and its fix is pushed now: answer on the pull request
             sha = inputs.get("headSha") or gh.get_pr(n)["head"]["sha"]
             marker, body = remarks.reply(rec.run["runId"], inputs["reviewRemarks"], inputs.get("summary", ""), sha)

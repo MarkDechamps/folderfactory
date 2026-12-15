@@ -31,10 +31,9 @@ from jsonschema import Draft202012Validator
 
 from .agent import Blocked, NeedsInput, UsageLimited, Waiting
 from .flow import validate_flow
-from .runrecord import Attempt, RunRecord, list_runs, now
+from .runrecord import FINISHED, Attempt, RunRecord, list_runs, now
 
 TRANSIENT_FREE = 2
-TERMINAL = {"succeeded", "failed", "cancelled", "reverted", "proven", "aborted"}
 OPS = {
     "eq": lambda a, b: a == b,
     "ne": lambda a, b: a != b,
@@ -421,7 +420,7 @@ class Engine:
             lease.release()
 
     def _drive(self, rec: RunRecord) -> str:
-        if rec.run["status"] in TERMINAL:
+        if rec.run["status"] in FINISHED:
             return rec.run["status"]
         flow = rec.flow()
         checked = validate_flow(flow)

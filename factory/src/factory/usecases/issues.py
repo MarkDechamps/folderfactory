@@ -8,12 +8,11 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from ..runrecord import RunRecord, list_runs
+from ..runrecord import FINISHED, RunRecord, list_runs
 from .errors import Conflict, Invalid, NotConfigured, NotFound, Upstream
 
 HOLD_LABEL = "factory:hold"
 DEPENDS = re.compile(r"(?:blocked by|depends on|needs|requires|after|waits for)\s+(?:issue\s+)?#(\d+)", re.I)
-FINISHED = ("succeeded", "failed", "aborted", "cancelled")
 
 
 def _runs_by_ticket(root: Path) -> dict[str, list[dict]]:

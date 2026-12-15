@@ -6,9 +6,7 @@ failing tests), the reason it was sent back says more than the step's name, so t
 
 from __future__ import annotations
 
-import json
-
-from ..runrecord import RunRecord
+from ..runrecord import FINISHED, RunRecord
 
 # by built-in name for script steps, by node id for agent steps
 ACTIVITY = {
@@ -112,7 +110,7 @@ def sent_back(node: dict, out: dict, base: str) -> str | None:
 def doing(rec: RunRecord, flow: dict, now: str | None, base: str = "main") -> str | None:
     """One line for the board. ``now`` is the step that works or is next; None when the Run is finished."""
     status = rec.run.get("status")
-    if status in ("succeeded", "aborted", "failed", "cancelled") or not now:
+    if status in FINISHED or not now:
         return None
     if status in WAITING:
         return WAITING[status]
@@ -177,14 +175,7 @@ def history(rec: RunRecord, flow: dict, base: str = "main", limit: int = 200) ->
     nodes = {n["id"]: n for n in flow["nodes"]}
     loops = {nid for nid, n in nodes.items() if n.get("kind") == "loop"}
     atts = [a for nid in nodes if nid not in loops for a in rec.attempts(nid)]
-    gates = {}
-    for p in (rec.dir / "gates").glob("*.json"):
-        if not p.name.endswith(".explanation.json"):
-            try:
-                g = json.loads(p.read_text("utf-8"))
-                gates[g["id"]] = g
-            except (OSError, ValueError, KeyError):
-                pass
+    gates = {g["id"]: g for g in rec.gates() if "id" in g}
 
     def start(a: dict) -> str:
         return (gates.get(a.get("gate") or "") or {}).get("createdAt") or a.get("startedAt") or ""

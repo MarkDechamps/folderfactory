@@ -328,7 +328,8 @@ def build_worker(project: Project):
         extra_env["CLAUDE_CODE_OAUTH_TOKEN"] = secret
     agent = ContainerAgent(image=project.doc["agentImage"], profile=profile, extra_env=extra_env, extra_mounts=list(build_mounts),
                            skills_dir=(project.bundle_dir / "skills") if (project.bundle_dir / "skills").exists() else None,
-                           lessons_path=project.data_dir / "lessons.md", test_scope=TestScope(project.data_dir / "settings.json"))
+                           lessons_path=project.data_dir / "lessons.md", test_scope=TestScope(project.data_dir / "settings.json"),
+                           advice_model=project.doc.get("adviceModel"))
     worker = Worker(project.runs_dir, lambda: agent, builtins=Builtins(services), settings_path=project.data_dir / "settings.json")
     worker.tracker_kind = services.tracker.kind
     # The cache clones carry the repositories' glossaries: refresh them now, in the background, so the Glossary tab shows the project's

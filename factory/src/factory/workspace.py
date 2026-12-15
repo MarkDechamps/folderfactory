@@ -32,17 +32,51 @@ DANGEROUS_CONFIG = re.compile(r"^(core\.hookspath|core\.fsmonitor|core\.sshcomma
 HARDEN = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.pager=cat", "-c", "diff.external=", "-c", "core.sshCommand=false"]
 
 
-def _git_env(extra: dict | None = None) -> dict:
+def git_env(extra: dict | None = None) -> dict:
     """The engine's environment without its own credentials: a git call must never see FACTORY_* tokens or API keys."""
     env = {k: v for k, v in os.environ.items() if not re.search(r"(TOKEN|SECRET|API_KEY|PASSWORD|_PAT$)", k.upper()) and not k.upper().startswith("FACTORY_")}
     return {**env, **CLEAN_ENV, **(extra or {})}
 
 
-def _git(cwd: Path | None, *args: str, env: dict | None = None, check: bool = True) -> str:
-    r = subprocess.run(["git", *HARDEN, *args], cwd=cwd, env=_git_env(env), capture_output=True, text=True)
+def git(cwd: Path | None, *args: str, env: dict | None = None, check: bool = True) -> str:
+    r = subprocess.run(["git", *HARDEN, *args], cwd=cwd, env=git_env(env), capture_output=True, text=True)
     if check and r.returncode != 0:
         raise WorkspaceError(f"git {' '.join(args[:2])} failed: {r.stderr.strip()[:300]}")
     return r.stdout.strip()
+
+
+def branch_changes(repo: Path, base: str) -> list[str]:
+    """Paths the branch changed since it left ``origin/<base>`` (committed changes only); [] when git cannot tell."""
+    return git(repo, "diff", "--name-only", f"origin/{base}...HEAD", check=False).splitlines()
+
+
+def ref_sha(repo: Path, ref: str = "HEAD") -> str | None:
+    """The commit a ref points at (``HEAD``, ``refs/remotes/origin/main``), read from the repository's files without running git: cheap
+    enough to ask on every poll. None when it cannot be read that way."""
+    gitdir = Path(repo) / ".git"
+    try:
+        if gitdir.is_file():  # a linked worktree: "gitdir: <path>"
+            gitdir = (Path(repo) / gitdir.read_text("utf-8").strip().removeprefix("gitdir: ")).resolve()
+        dirs = [gitdir]
+        if (gitdir / "commondir").is_file():  # a linked worktree keeps its branches in the main repository
+            dirs.append((gitdir / (gitdir / "commondir").read_text("utf-8").strip()).resolve())
+        for _ in range(5):  # HEAD -> refs/heads/x -> sha; a few symbolic hops at most
+            loose = next((d / ref for d in dirs if (d / ref).is_file()), None)
+            if loose is not None:
+                text = loose.read_text("utf-8").strip()
+                if not text.startswith("ref: "):
+                    return text or None
+                ref = text.removeprefix("ref: ")
+                continue
+            for packed in (d / "packed-refs" for d in dirs):
+                for line in packed.read_text("utf-8").splitlines() if packed.is_file() else []:
+                    sha, _, name = line.partition(" ")
+                    if name == ref:
+                        return sha
+            return None
+    except OSError:
+        return None
+    return None
 
 
 def branch_name(ticket: str, title: str) -> str:
@@ -97,15 +131,15 @@ class WorkspaceService:
         cache = self.data / "cache" / f"{name}.git"
         auth = _auth_args(self.token)
         if cache.exists():
-            _git(cache, *auth, "remote", "update", "--prune")
+            git(cache, *auth, "remote", "update", "--prune")
         else:
             cache.parent.mkdir(parents=True, exist_ok=True)
-            _git(None, *auth, "clone", "--mirror", url, str(cache))
+            git(None, *auth, "clone", "--mirror", url, str(cache))
         return cache
 
     @staticmethod
     def _default_branch(cache: Path) -> str:
-        head = _git(cache, "symbolic-ref", "--short", "HEAD")
+        head = git(cache, "symbolic-ref", "--short", "HEAD")
         return head
 
     # -- workspaces ----------------------------------------------------------
@@ -122,11 +156,11 @@ class WorkspaceService:
             cache = self._cache(name, url)
             default = self._default_branch(cache)
             root.mkdir(parents=True, exist_ok=True)
-            _git(None, "clone", "--reference", str(cache), str(cache), str(dest))
-            _git(dest, "remote", "set-url", "origin", url)
-            _git(dest, "checkout", "-b", ws.branch, f"origin/{default}")
-            _git(dest, "config", "user.name", "factory")
-            _git(dest, "config", "user.email", "factory@localhost")
+            git(None, "clone", "--reference", str(cache), str(cache), str(dest))
+            git(dest, "remote", "set-url", "origin", url)
+            git(dest, "checkout", "-b", ws.branch, f"origin/{default}")
+            git(dest, "config", "user.name", "factory")
+            git(dest, "config", "user.email", "factory@localhost")
             shutil.copyfile(dest / ".git" / "config", dest / ".git" / "factory-config.orig")
         for name, url in (reference_repos or {}).items():
             ws.reference[name] = self._reference(name, url)
@@ -137,7 +171,7 @@ class WorkspaceService:
         if not dest.exists():
             cache = self._cache(name, url)
             dest.parent.mkdir(parents=True, exist_ok=True)
-            _git(None, "clone", "--reference", str(cache), str(cache), str(dest))
+            git(None, "clone", "--reference", str(cache), str(cache), str(dest))
             _readonly(dest)
         return dest
 
@@ -157,11 +191,11 @@ def sanitize_git(repo: Path) -> None:
     if hooks.exists():
         shutil.rmtree(hooks)
     hooks.mkdir()
-    out = _git(repo, "config", "--local", "--list", check=False)
+    out = git(repo, "config", "--local", "--list", check=False)
     for line in out.splitlines():
         key = line.split("=", 1)[0]
         if DANGEROUS_CONFIG.match(key.lower()):
-            _git(repo, "config", "--local", "--unset-all", key, check=False)
+            git(repo, "config", "--local", "--unset-all", key, check=False)
     for extra in ("info/attributes", "info/exclude"):
         p = repo / ".git" / extra
         if extra.endswith("attributes") and p.exists():
@@ -169,8 +203,8 @@ def sanitize_git(repo: Path) -> None:
 
 
 def changed_protected_paths(repo: Path, base: str) -> list[str]:
-    names = _git(repo, "diff", "--name-only", f"{base}...HEAD").splitlines()
-    names += [line[3:] for line in _git(repo, "status", "--porcelain").splitlines()]  # uncommitted too
+    names = git(repo, "diff", "--name-only", f"{base}...HEAD").splitlines()
+    names += [line[3:] for line in git(repo, "status", "--porcelain").splitlines()]  # uncommitted too
     flagged = {n for n in names if any(fnmatch.fnmatch(n, pat) or fnmatch.fnmatch(Path(n).name, pat) for pat in PROTECTED)}
     return sorted(flagged)
 
@@ -200,7 +234,7 @@ def diff_summary(repo: Path, base: str, red_sha: str | None = None) -> dict:
     """What the agents changed, for the person who approves the merge: every file with its size, and a red flag on the risky ones.
     ``flags`` per file: ci (protected path), build (build or test configuration), new-test (a test file added after the red check)."""
     rows = []
-    for line in _git(repo, "diff", "--numstat", f"{base}...HEAD", check=False).splitlines():
+    for line in git(repo, "diff", "--numstat", f"{base}...HEAD", check=False).splitlines():
         parts = line.split("\t")
         if len(parts) != 3:
             continue
@@ -212,7 +246,7 @@ def diff_summary(repo: Path, base: str, red_sha: str | None = None) -> dict:
             flags.append("build")
         rows.append({"file": name, "added": int(added) if added.isdigit() else None, "removed": int(removed) if removed.isdigit() else None, "flags": flags})
     if red_sha:
-        late = set(_git(repo, "diff", "--name-only", "--diff-filter=A", f"{red_sha}..HEAD", check=False).splitlines())
+        late = set(git(repo, "diff", "--name-only", "--diff-filter=A", f"{red_sha}..HEAD", check=False).splitlines())
         for r in rows:
             if r["file"] in late and is_test_file(r["file"]):
                 r["flags"].append("new-test")
@@ -222,7 +256,7 @@ def diff_summary(repo: Path, base: str, red_sha: str | None = None) -> dict:
 
 
 def _is_ancestor(repo: Path, a: str, b: str) -> bool:
-    return subprocess.run(["git", *HARDEN, "merge-base", "--is-ancestor", a, b], cwd=repo, env=_git_env()).returncode == 0
+    return subprocess.run(["git", *HARDEN, "merge-base", "--is-ancestor", a, b], cwd=repo, env=git_env()).returncode == 0
 
 
 def merged_baseline(repo: Path, base: str, red: str) -> tuple[str, set[str], str]:
@@ -231,11 +265,11 @@ def merged_baseline(repo: Path, base: str, red: str) -> tuple[str, set[str], str
     by itself were resolved by the agent: they come back as the second value and are not judged. The third value is the base commit the first one
     builds on: diffing the two shows what the test-first step itself wrote."""
     # The newest base commit this branch actually contains (the base may have moved on since the agent merged it).
-    contained = subprocess.run(["git", *HARDEN, "merge-base", "HEAD", base], cwd=repo, env=_git_env(), capture_output=True, text=True).stdout.strip()
-    fork = subprocess.run(["git", *HARDEN, "merge-base", red, base], cwd=repo, env=_git_env(), capture_output=True, text=True).stdout.strip() or base
+    contained = subprocess.run(["git", *HARDEN, "merge-base", "HEAD", base], cwd=repo, env=git_env(), capture_output=True, text=True).stdout.strip()
+    fork = subprocess.run(["git", *HARDEN, "merge-base", red, base], cwd=repo, env=git_env(), capture_output=True, text=True).stdout.strip() or base
     if not contained or _is_ancestor(repo, contained, red):
         return red, set(), fork
-    r = subprocess.run(["git", *HARDEN, "merge-tree", "--write-tree", "--name-only", red, contained], cwd=repo, env=_git_env(), capture_output=True, text=True)
+    r = subprocess.run(["git", *HARDEN, "merge-tree", "--write-tree", "--name-only", red, contained], cwd=repo, env=git_env(), capture_output=True, text=True)
     out = r.stdout.splitlines()
     if r.returncode not in (0, 1) or not out:
         return red, set(), fork
@@ -249,10 +283,10 @@ def fetch_base(repo: Path, base: str, token: str | None = None, remote: str = "o
     if token:
         basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
         args += ["-c", f"http.extraheader=Authorization: Basic {basic}"]
-    _git(repo, *args, "fetch", "--no-tags", remote, f"+{base}:refs/remotes/{remote}/{base}")
+    git(repo, *args, "fetch", "--no-tags", remote, f"+{base}:refs/remotes/{remote}/{base}")
     # The workspace borrows objects from the engine's cache (alternates), and that path does not exist inside the agent's container: git would
     # skip copying objects the cache already has, and the agent could not read the new base. Copy everything reachable into the workspace itself.
-    _git(repo, "repack", "-a", "-d", "-q")
+    git(repo, "repack", "-a", "-d", "-q")
 
 
 def refresh_base_note(repo: Path, base: str, token: str | None = None) -> str:
@@ -274,4 +308,4 @@ def _auth_args(token: str | None) -> list[str]:
 def git_push(repo: Path, branch: str, token: str | None = None, remote: str = "origin") -> None:
     """Push as the engine: sanitized repo, clean config, token only in a one-shot header."""
     sanitize_git(repo)
-    _git(repo, *_auth_args(token), "push", "--no-verify", remote, f"{branch}:{branch}")
+    git(repo, *_auth_args(token), "push", "--no-verify", remote, f"{branch}:{branch}")

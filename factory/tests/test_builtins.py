@@ -7,7 +7,7 @@ import pytest
 from factory.builtins import Builtins, Services, UnsafeLocalRunner
 from factory.github import GitHub
 from factory.runrecord import Fs, RunRecord
-from factory.workspace import WorkspaceService, _git
+from factory.workspace import WorkspaceService, git
 
 from fake_github import FakeGitHub
 from helpers import flow, node
@@ -242,7 +242,7 @@ def test_follow_up_sends_merge_conflicts_back_to_be_fixed(env):
     alt = Path(ws["repo"]) / ".git" / "objects" / "info" / "alternates"  # the agent's container cannot see the engine's cache
     if alt.exists():
         alt.rename(alt.with_name("alternates.off"))
-    _git(Path(ws["repo"]), "rev-list", "--objects", "origin/main")  # every object of the new base must be readable without it
+    git(Path(ws["repo"]), "rev-list", "--objects", "origin/main")  # every object of the new base must be readable without it
     fake.prs[1]["mergeable"], fake.prs[1]["mergeable_state"] = True, "clean"
     assert call("follow-up", {"prNumber": 1, "workspace": ws})["state"] == "ready"
 
@@ -256,14 +256,14 @@ def test_guard_ignores_tests_that_arrived_with_a_merge_of_the_base_branch(env):
     (other / "test_other.py").write_text("def test_other():\\n    assert True\\n")
     for cmd in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "other ticket test"], ["push", "-q", "origin", "HEAD"]):
         subprocess.run(["git", *cmd], cwd=other, check=True)
-    _git(Path(ws["repo"]), "fetch", "-q", "origin")
-    _git(Path(ws["repo"]), "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-edit", f"origin/{ws['base']}")
+    git(Path(ws["repo"]), "fetch", "-q", "origin")
+    git(Path(ws["repo"]), "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-edit", f"origin/{ws['base']}")
     assert call("test-guard", {"workspace": ws, "redSha": red})["verdict"] == "pass"
     # the base moves on again after the merge: the branch still contains only the older base, and that must not matter
     (other / "test_third.py").write_text("def test_third():\n    assert True\n")
     for cmd in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "third"], ["push", "-q", "origin", "HEAD"]):
         subprocess.run(["git", *cmd], cwd=other, check=True)
-    _git(Path(ws["repo"]), "fetch", "-q", "origin")
+    git(Path(ws["repo"]), "fetch", "-q", "origin")
     assert call("test-guard", {"workspace": ws, "redSha": red})["verdict"] == "pass"
 
 
@@ -275,8 +275,8 @@ def test_guard_still_catches_weakened_tests_after_a_base_merge(env):
     (other / "test_other.py").write_text("def test_other():\n    assert True\n")
     for cmd in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "other"], ["push", "-q", "origin", "HEAD"]):
         subprocess.run(["git", *cmd], cwd=other, check=True)
-    _git(repo, "fetch", "-q", "origin")
-    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-edit", f"origin/{ws['base']}")
+    git(repo, "fetch", "-q", "origin")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-edit", f"origin/{ws['base']}")
     (repo / "test_calc.py").write_text("def test_add():\n    assert True\n")  # the agent weakens an acceptance test after the merge
     commit_all(repo, "weaken")
     out = call("test-guard", {"workspace": ws, "redSha": red})

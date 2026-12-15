@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from datetime import datetime, timezone
 import threading
 import time
@@ -16,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import glossary as glossary_lib
+from . import settings
 from .engine import Engine, LeaseHeld, recover
 from .runcontext import PROVIDERS
 from .runrecord import RunRecord, list_runs
@@ -23,7 +23,7 @@ from .usecases import errors
 from .usecases.inbox import AnswerInboxItem, AskAboutInboxItem, ListInbox, proof_rows  # noqa: F401  (proof_rows is re-exported)
 from .usecases.issues import ListIssues, PickIssue, ScoutTechDebt
 from .usecases.merge import CheckApproval, CheckMerge, SweepMergeGates
-from .usecases.overview import ListRuns, ShowRun
+from .usecases.overview import ListRuns, RunSummaries, ShowRun
 from .usecases.runs import ResumeRun, StopRun
 from .usecases.settings import ChangeSettings, GetSettings
 
@@ -42,30 +42,12 @@ class Worker:
                  max_workers: int = 3, settings_path: Path | None = None):
         self.root, self.make_agent, self.interval, self.builtins = Path(root), make_agent, interval, builtins
         self.settings_path = Path(settings_path) if settings_path else None
-        self.max_workers = self._clamp(max_workers)
-        if self.settings_path and self.settings_path.exists():
-            try:
-                self.max_workers = self._clamp(json.loads(self.settings_path.read_text("utf-8"))["maxWorkers"])
-            except (ValueError, KeyError, TypeError, OSError):
-                pass
-        self.auto_merge = False
-        self.wait_on_overlap = False
-        self.update_ticket_comments = False  # off until the person switches it on: the factory starts as a quiet guest on the board
-        self.update_ticket_status = False
-        self.run_full_test_suite = False  # off: only the tests the branch added or changed run (the pull request's CI runs them all)
-        self.run_module_tests = False
+        self.settings = settings.load(self.settings_path, maxWorkers=max_workers)
+        try:
+            self.settings["maxWorkers"] = self._clamp(self.settings["maxWorkers"])
+        except (ValueError, TypeError):
+            self.settings["maxWorkers"] = self._clamp(max_workers)
         self._last_sweep = 0.0
-        if self.settings_path and self.settings_path.exists():
-            try:
-                saved = json.loads(self.settings_path.read_text("utf-8"))
-                self.auto_merge = bool(saved.get("autoMerge", False))
-                self.wait_on_overlap = bool(saved.get("waitOnOverlap", False))
-                self.update_ticket_comments = bool(saved.get("updateTicketComments", False))
-                self.update_ticket_status = bool(saved.get("updateTicketStatus", False))
-                self.run_full_test_suite = bool(saved.get("runFullTestSuite", False))
-                self.run_module_tests = bool(saved.get("runModuleTests", False))
-            except (ValueError, TypeError, OSError):
-                pass
         self._active: set[str] = set()
         self._threads: set[threading.Thread] = set()
         self._cancel: set[str] = set()
@@ -74,57 +56,39 @@ class Worker:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
+    max_workers = property(lambda self: self.settings["maxWorkers"])
+    auto_merge = property(lambda self: self.settings["autoMerge"])
+    wait_on_overlap = property(lambda self: self.settings["waitOnOverlap"])
+    update_ticket_comments = property(lambda self: self.settings["updateTicketComments"])
+    update_ticket_status = property(lambda self: self.settings["updateTicketStatus"])
+    run_full_test_suite = property(lambda self: self.settings["runFullTestSuite"])
+    run_module_tests = property(lambda self: self.settings["runModuleTests"])
+
     def _clamp(self, n: Any) -> int:
         return max(1, min(self.MAX_LIMIT, int(n)))
 
-    def set_max_workers(self, n: int) -> int:
-        """Change how many Runs may work at once. Runs already working are not interrupted when the number goes down."""
+    def change_settings(self, **values: Any) -> None:
+        """Change the given settings (``settings.DEFAULTS`` keys; None leaves one as it is) and remember them. Readers of settings.json
+        (tracker, test scope, overlap wait) see the change from their next read; fewer Runs at once never interrupts a working one."""
+        given = {k: v for k, v in values.items() if v is not None}
+        if not given:
+            return
         with self._lock:
-            self.max_workers = self._clamp(n)
-        self._save()
+            for key, value in given.items():
+                if key not in settings.DEFAULTS:
+                    raise KeyError(key)
+                self.settings[key] = self._clamp(value) if key == "maxWorkers" else bool(value)
+        if self.settings_path:
+            settings.save(self.settings_path, self.settings)
         self.wake()
+
+    def set_max_workers(self, n: int) -> int:
+        self.change_settings(maxWorkers=n)
         return self.max_workers
 
-    def _save(self) -> None:
-        if self.settings_path:
-            self.settings_path.parent.mkdir(parents=True, exist_ok=True)
-            self.settings_path.write_text(json.dumps({"maxWorkers": self.max_workers, "autoMerge": self.auto_merge, "waitOnOverlap": self.wait_on_overlap,
-                                                      "updateTicketComments": self.update_ticket_comments,
-                                                      "updateTicketStatus": self.update_ticket_status,
-                                                      "runFullTestSuite": self.run_full_test_suite, "runModuleTests": self.run_module_tests}), "utf-8")
-
-    def set_update_ticket_comments(self, on: bool) -> bool:
-        """Policy switch (off by default): post the evidence comment and the pull request link on the ticket."""
-        self.update_ticket_comments = bool(on)
-        self._save()
-        return self.update_ticket_comments
-
-    def set_update_ticket_status(self, on: bool) -> bool:
-        """Policy switch (off by default): move the ticket to its working and review statuses as a Run starts and opens its pull request."""
-        self.update_ticket_status = bool(on)
-        self._save()
-        return self.update_ticket_status
-
-    def set_test_scope(self, *, full: bool | None = None, modules: bool | None = None) -> None:
-        """Which tests the factory runs (see ``testscope``); read at each test run, so a change counts from the next one."""
-        if full is not None:
-            self.run_full_test_suite = bool(full)
-        if modules is not None:
-            self.run_module_tests = bool(modules)
-        self._save()
-
     def set_auto_merge(self, on: bool) -> bool:
-        """Policy switch (off by default): the factory merges a pull request itself when every check below is met."""
-        self.auto_merge = bool(on)
-        self._save()
-        self.wake()
+        self.change_settings(autoMerge=on)
         return self.auto_merge
-
-    def set_wait_on_overlap(self, on: bool) -> bool:
-        """Policy switch (off by default): a ticket waits for an earlier unfinished ticket that changes the same files."""
-        self.wait_on_overlap = bool(on)
-        self._save()
-        return self.wait_on_overlap
 
     def auto_merge_ready(self) -> int:
         """Answer the merge gates the factory may answer by itself (see ``SweepMergeGates``). Returns how many were answered."""
@@ -303,8 +267,9 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None, intake: A
 
     check_merge = CheckMerge(lambda: getattr(worker, "builtins", None))
     check_approval = CheckApproval(lambda: getattr(worker, "builtins", None))
-    list_runs_ = ListRuns(root, check_approval)
-    show_run = ShowRun(root)
+    summaries = RunSummaries()  # one cache for the board and the run page
+    list_runs_ = ListRuns(root, check_approval, summaries)
+    show_run = ShowRun(root, summaries)
     get_settings = GetSettings(root, worker)
     change_settings = ChangeSettings(worker, get_settings)
     list_issues = ListIssues(root, intake)
@@ -317,9 +282,10 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None, intake: A
     ask_item = AskAboutInboxItem(root, lambda: worker.make_agent(), check_approval)
     glossary_cache: dict[str, Any] = {"at": -1e9, "items": []}
 
+    # The board and the Inbox are polled every second: their plain-JSON answers skip FastAPI's response validation.
     @app.get("/api/runs")
-    def runs() -> list[dict]:
-        return list_runs_.execute()
+    def runs() -> JSONResponse:
+        return JSONResponse(list_runs_.execute())
 
     @app.get("/api/runs/{ticket}/{run_id}")
     def run_detail(ticket: str, run_id: str) -> dict:
@@ -365,8 +331,8 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None, intake: A
         return scout.execute((body.idea if body else None) or None)
 
     @app.get("/api/inbox")
-    def inbox() -> list[dict]:
-        return list_inbox.execute()
+    def inbox() -> JSONResponse:
+        return JSONResponse(list_inbox.execute())
 
     @app.post("/api/inbox/{ticket}/{run_id}/{gate_id}/answer")
     def answer(ticket: str, run_id: str, gate_id: str, body: Answer) -> dict:

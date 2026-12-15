@@ -229,3 +229,12 @@ def publish_evidence(gh: GitHub, issue: int, bundle_dir) -> int:
     d = Path(bundle_dir)
     manifest = json.loads((d / "manifest.json").read_text("utf-8"))
     return gh.upsert_marker_comment(issue, manifest["runId"], (d / "comment.md").read_text("utf-8"))
+
+
+def checks_reason(c: dict) -> str:
+    """What the fix loop's agent is told when the checks on the pull request failed (see ``GitHub.checks``)."""
+    details = c.get("details") or ""
+    return ("The checks on the pull request failed: " + ", ".join(c["failed"]) + ". "
+            + (f"This is what they reported:\n{details}\n\n" if details.strip() else "They reported no details. ")
+            + "Find the cause in the code and the tests and fix it. Run the failing tests by name first (they are often older tests that the "
+            "factory did not run), then the tests of this branch.")

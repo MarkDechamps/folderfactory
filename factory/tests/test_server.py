@@ -149,7 +149,7 @@ class _Gh:
 
 class _B:
     def __init__(self, gh):
-        self.s = type("S", (), {"github": gh})()
+        self.github, self.token = gh, None
 
 
 def _merge_gate_client(tmp_path, gh):

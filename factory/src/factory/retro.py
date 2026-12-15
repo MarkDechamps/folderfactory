@@ -9,9 +9,11 @@ import re
 from pathlib import Path
 from typing import Callable
 
-from .runrecord import RunRecord
+from .advice import record_cost
+from .runrecord import FINISHED, RunRecord
 
-TERMINAL_FOR_RETRO = {"succeeded", "failed", "aborted"}
+# finished Runs worth looking back on: not a Run a person stopped, nor the states that only come after a merge
+TERMINAL_FOR_RETRO = FINISHED - {"cancelled", "reverted", "proven"}
 MAX_LESSONS, MAX_LEN, KEEP_LINES = 5, 300, 40
 
 
@@ -32,6 +34,32 @@ def digest(rec: RunRecord) -> str:
         if g.get("status") == "answered" and g.get("node") != "grill":
             lines.append(f"- a person decided at {g['node']}: {json.dumps(g.get('answer'))[:300]}")
     return "\n".join(lines)[:6000]
+
+
+# A person's answer that only lets the work go on as planned: nothing went wrong, so there is nothing to learn from it.
+ROUTINE_DECISIONS = {"approve", "create", "merge"}
+
+
+def worth_a_retro(rec: RunRecord) -> bool:
+    """Is there anything to learn from this Run? Yes when it failed, when a step failed or ran more than once (a retry, a loop sent the
+    work back), when the worker disputed a rule, or when a person did more than approve as planned (another choice, a note, an answer to
+    an agent's question). A Run that went straight through is not worth an AI call: it would only answer with empty lists."""
+    if rec.run["status"] in ("failed", "aborted"):
+        return True
+    nodes = rec.dir / "nodes"
+    for nd in sorted(nodes.iterdir()) if nodes.exists() else []:
+        att = rec.attempts(nd.name)
+        if len(att) > 1 or any(a.get("status") in ("failed", "interrupted") for a in att):
+            return True
+        if any(a.get("status") == "succeeded" and (rec.read_outputs(nd.name, a["number"]) or {}).get("dispute") for a in att):
+            return True
+    for g in rec.gates():
+        if g.get("status") != "answered" or g.get("node") == "grill":
+            continue
+        answer = g.get("answer") or {}
+        if answer.get("decision") not in ROUTINE_DECISIONS or any(answer.get(k) for k in ("note", "remarks", "reason")):
+            return True
+    return False
 
 
 def _clean(text: str) -> str:
@@ -75,7 +103,13 @@ def run_retro(rec: RunRecord, ask: Callable[[str, str], str], lessons: Path, imp
     marker = rec.dir / "retro.json"
     if marker.exists() or rec.run["status"] not in TERMINAL_FOR_RETRO:
         return None
-    out = parse(ask(rec.run["runId"], PROMPT.format(digest=digest(rec), n=MAX_LESSONS)))
+    if not worth_a_retro(rec):
+        marker.write_text(json.dumps({"lessons": [], "improvements": [], "skipped": "the Run went straight through: nothing to learn"}, indent=2),
+                          encoding="utf-8")
+        return None
+    answer = ask(rec.run["runId"], PROMPT.format(digest=digest(rec), n=MAX_LESSONS))
+    record_cost(rec.dir, "retro", answer)
+    out = parse(answer)
     out["lessons"] = _append(lessons, out["lessons"], rec.run["runId"])
     out["improvements"] = _append(improvements, out["improvements"], rec.run["runId"])
     marker.write_text(json.dumps(out, indent=2), encoding="utf-8")

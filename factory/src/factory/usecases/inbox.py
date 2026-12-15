@@ -8,14 +8,15 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
-from .. import plainwords
+from .. import plainwords, remarks
+from ..advice import record_cost
 from ..engine import answer_gate, answer_input, replay
 from ..runcontext import decisions
-from ..runrecord import RunRecord, list_runs
-from ..workspace import diff_summary
+from ..runrecord import RunNotFound, RunRecord, RunView, list_runs
+from ..workspace import diff_summary, ref_sha
 from .errors import Conflict, Invalid, NotFound, Unavailable, Upstream
 from .merge import CheckMerge
-from .overview import progress, ticket_link
+from .overview import frontier_of, progress, stamp, ticket_link
 from .runs import Scheduler, check_identifier, find_run
 
 
@@ -47,6 +48,14 @@ def changed_files(outputs: dict) -> dict | None:
     return found
 
 
+def _workspace_key(outputs: dict) -> tuple | None:
+    """Where the Run's workspace stands: its HEAD and its base branch (the changed files are the diff between the two)."""
+    ws = (outputs.get("setup") or {}).get("workspace") or {}
+    if not ws.get("repo"):
+        return None
+    return ref_sha(Path(ws["repo"])), ref_sha(Path(ws["repo"]), f"refs/remotes/origin/{ws.get('base', 'main')}")
+
+
 def _gate_file(rec: RunRecord, gate_id: str) -> Path:
     path = rec.dir / "gates" / f"{check_identifier(gate_id)}.json"
     if not path.exists():
@@ -55,32 +64,64 @@ def _gate_file(rec: RunRecord, gate_id: str) -> Path:
 
 
 class ListInbox:
+    """What waits for a person. The Inbox is polled: an item is worked out once and kept until its Run's files change (``stamp``), its
+    workspace moves (HEAD or the base branch, which the changed files depend on) or, for a plan, another Run changes (the overlaps).
+    Whether the pull request can merge and who approved it are asked live, through their own short caches."""
+
     def __init__(self, root: Path, check_merge: CheckMerge, check_approval: Any = None):
         self.root, self.check_merge, self.check_approval = Path(root), check_merge, check_approval
+        self._cache: dict[str, tuple[tuple, dict]] = {}
+        self._lock = threading.Lock()
 
     def execute(self) -> list[dict]:
-        items = []
-        for d in list_runs(self.root):
-            rec = RunRecord.load(d)
+        dirs = list_runs(self.root)
+        stamps = {d: stamp(d) for d in dirs}
+        items, seen = [], set()
+        for d in dirs:
+            try:
+                rec = RunView.load(d)
+            except RunNotFound:
+                continue
             if rec.run["status"] in ("waiting_gate", "waiting_input"):
-                items += self._items_of(rec)
+                items += self._items_of(rec, stamps, seen)
+        with self._lock:
+            for key in [k for k in self._cache if k not in seen]:
+                del self._cache[key]
         return sorted(items, key=lambda i: i["createdAt"] or "")
 
-    def _items_of(self, rec: RunRecord) -> list[dict]:
-        gates = rec.dir / "gates"
-        if not gates.exists():
-            return []
-        items, context = [], None
-        for p in sorted(gates.glob("*.json")):
-            g = json.loads(p.read_text("utf-8"))
+    def _items_of(self, rec: RunRecord, stamps: dict[Path, tuple], seen: set[str]) -> list[dict]:
+        items, frontier = [], None
+        for g in rec.gates():
             if g.get("status") != "open":
                 continue
-            if context is None:
-                context = {"completed": rec.run.get("completed", []), "lastOutputs": replay(rec.flow(), rec).outputs}
-            items.append(self._item(rec, g, context))
+            key = f"{rec.dir}/{g['id']}"
+            seen.add(key)
+            others = tuple(v for d, v in stamps.items() if d != rec.dir) if g["node"] == "plan-approval" else None
+            with self._lock:
+                hit = self._cache.get(key)
+            item = None
+            if hit:
+                old_key, cached = hit
+                if old_key == (stamps.get(rec.dir), _workspace_key(cached["context"]["lastOutputs"]), others):
+                    item = cached
+            if item is None:
+                if frontier is None:
+                    frontier = frontier_of(rec)
+                outputs = frontier.outputs if frontier else {}
+                context = {"completed": rec.run.get("completed", []), "lastOutputs": outputs}
+                item = self._item(rec, g, context, frontier)
+                with self._lock:
+                    self._cache[key] = ((stamps.get(rec.dir), _workspace_key(outputs), others), item)
+            items.append(self._live(item, g))
         return items
 
-    def _item(self, rec: RunRecord, g: dict, context: dict) -> dict:
+    def _live(self, item: dict, g: dict) -> dict:
+        """The cached item with what GitHub says now about its pull request."""
+        outputs = item["context"]["lastOutputs"]
+        return {**item, "merge": self.check_merge.execute(outputs) if "merge" in json.dumps(g.get("outputs") or {}) else None,
+                "approval": self.check_approval.execute(outputs) if self.check_approval is not None and g["node"] == "merge-approval" else None}
+
+    def _item(self, rec: RunRecord, g: dict, context: dict, frontier: Any) -> dict:
         outputs = context["lastOutputs"]
         merging = "merge" in g["node"]
         title, url = ticket_link(rec.run)
@@ -92,9 +133,7 @@ class ListInbox:
                 "overlaps": self._overlaps(rec, outputs) if g["node"] == "plan-approval" else None, "createdAt": g.get("createdAt"),
                 "context": context, "proof": proof_rows(outputs) if merging else None,
                 "decisions": decisions(rec, rec.flow()) if merging else None,
-                "costUsd": progress(rec)["costUsd"] if merging else None,
-                "merge": self.check_merge.execute(outputs) if "merge" in json.dumps(g.get("outputs") or {}) else None,
-                "approval": self.check_approval.execute(outputs) if self.check_approval is not None and g["node"] == "merge-approval" else None}
+                "costUsd": progress(rec, frontier)["costUsd"] if merging else None}
 
     def _overlaps(self, rec: RunRecord, outputs: dict) -> list[dict] | None:
         """Other unfinished tickets that change the same files as this plan expects to: merge conflicts waiting to happen."""
@@ -160,6 +199,7 @@ class AskAboutInboxItem:
             text = advisor(run_id, prompt, workspace=rec.run.get("workspace") if read_code else None)
         except Exception as e:  # noqa: BLE001 - shown to the person as is
             raise Upstream(str(e)) from None
+        record_cost(rec.dir, "ask" if read_code else "explain", text)
         answer_text, _, task = text.rpartition("\nTASK:")
         return {"answer": (answer_text or text).strip(), "task": task.strip() or None} if answer_text else {"answer": text, "task": None}
 
@@ -209,11 +249,10 @@ class AskAboutInboxItem:
 
     def _pull_request_now(self, rec: RunRecord, outputs: dict) -> dict:
         """The facts a merge decision turns on, short and complete, ahead of the long step results."""
-        from ..builtins import _seen_in_run
         follow = outputs.get("follow-up") or {}
         proof = proof_rows(outputs) or []
         return {"githubChecksAndRemarks": "all green, no open remarks" if follow.get("state") == "ready" else follow.get("state") or "unknown",
-                "remarksFromPeopleHandled": len(_seen_in_run(rec)), "remarksStillOpen": len(follow.get("reviewRemarks") or []),
+                "remarksFromPeopleHandled": len(remarks.seen_in_run(rec)), "remarksStillOpen": len(follow.get("reviewRemarks") or []),
                 "criteriaProven": f"{sum(r['verdict'] in ('pass', 'review') for r in proof)} of {len(proof)}",
                 "tests": (outputs.get("verify") or {}).get("verdict"), "codeReview": (outputs.get("review") or {}).get("verdict"),
                 "approvalByColleagues": self.check_approval.execute(outputs) if self.check_approval is not None else None}

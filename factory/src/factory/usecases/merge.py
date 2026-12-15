@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .. import remarks
-from ..builtins import checks_reason
+from ..github import checks_reason
 from ..engine import answer_gate, replay
 from ..runrecord import RunRecord, list_runs
 from ..workspace import diff_summary, refresh_base_note
@@ -16,7 +16,7 @@ from ..workspace import diff_summary, refresh_base_note
 
 def github_of(builtins: Any) -> Any:
     """The GitHub adapter of the built-in nodes, or None when the factory runs without one."""
-    return getattr(getattr(builtins, "s", None), "github", None)
+    return getattr(builtins, "github", None)
 
 
 def pull_request_of(outputs: dict) -> dict | None:
@@ -163,7 +163,7 @@ class SweepMergeGates:
         if "changes" not in choices or not ws.get("repo"):  # runs started before the fix loop existed cannot be sent back
             return 0
         base = ws.get("base", "main")
-        reason = _conflict_reason(base) + refresh_base_note(Path(ws["repo"]), base, token=getattr(self.builtins.s, "token", None))
+        reason = _conflict_reason(base) + refresh_base_note(Path(ws["repo"]), base, token=getattr(self.builtins, "token", None))
         answer_gate(rec, gate["id"], {"decision": "changes", "reason": reason})
         return 1
 

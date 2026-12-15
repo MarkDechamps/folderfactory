@@ -208,3 +208,22 @@ def test_completed_scenario_passes_invariants(tmp_path):
     rec = check_invariants(tmp_path / "t" / "r")
     assert rec.run["status"] == "waiting_gate"
     assert rec.run["completed"] == ["grill", "plan"]
+
+
+def test_two_records_of_one_run_number_their_events_without_gaps_or_repeats(tmp_path):
+    from tests.test_server import ask_flow
+    a = RunRecord.create(tmp_path, ticket="gh-1", run_id="r1", flow=ask_flow(), fs=Fs(fsync=False))
+    b = RunRecord.load(a.dir, fs=Fs(fsync=False))
+    for i in range(3):
+        a.set_status("running", note="x" * 5000 * i)  # a long event does not fit in one read of the file's end
+        b.set_status("queued")
+    assert [e["seq"] for e in a.events()] == list(range(1, 8))
+
+
+def test_an_event_after_a_torn_last_line_starts_on_its_own_line(tmp_path):
+    from tests.test_server import ask_flow
+    rec = RunRecord.create(tmp_path, ticket="gh-1", run_id="r1", flow=ask_flow(), fs=Fs(fsync=False))
+    with open(rec.dir / "events.jsonl", "ab") as f:
+        f.write(b'{"seq": 2, "ty')
+    rec.set_status("running")
+    assert [e["seq"] for e in rec.events()] == [1, 2]

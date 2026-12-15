@@ -25,6 +25,8 @@ RUN_STATES = {
     "queued", "running", "waiting_gate", "waiting_input", "paused_limit", "paused_manual",
     "retrying", "failed", "succeeded", "following_up", "proven", "reverted", "cancelled", "aborted",
 }
+# A Run in one of these states is over: the engine never runs it again (a person may resume a failed or stopped one, which queues it).
+FINISHED = frozenset({"succeeded", "failed", "cancelled", "reverted", "proven", "aborted"})
 ATTEMPT_STATES = {"pending", "running", "succeeded", "failed", "skipped", "interrupted"}
 
 
@@ -125,7 +127,6 @@ class RunRecord:
         self.dir = Path(dir)
         self.run = run
         self.fs = fs
-        self._next_seq: int | None = None
 
     # -- construction -------------------------------------------------------
 
@@ -200,15 +201,39 @@ class RunRecord:
 
     def _append_event(self, type_: str, data: dict | None = None) -> None:
         p = self._events_path
-        if p.exists():
-            events, good = self._scan_events()
-            if good != p.stat().st_size:
-                self.fs.truncate(p, good)  # repair a torn tail before appending
-            seq = (events[-1]["seq"] if events else 0) + 1
-        else:
-            seq = 1
+        seq = self._last_seq(p) + 1 if p.exists() else 1
         event = {"seq": seq, "ts": now(), "type": type_, "data": data or {}}
         self.fs.append(p, (json.dumps(event, sort_keys=True) + "\n").encode())
+
+    def _last_seq(self, p: Path) -> int:
+        """The seq of the last intact event, read from the end of the file (another RunRecord of the same Run may have appended since
+        this one last did). A torn trailing line is cut off first, so the next event starts on a line of its own."""
+        with open(p, "rb") as f:
+            size = f.seek(0, 2)
+            chunk, tail = 4096, b""
+            while True:
+                start = max(0, size - chunk)
+                f.seek(start)
+                tail = f.read(size - start)
+                cut = tail.rfind(b"\n")
+                if cut == -1 and start > 0:
+                    chunk *= 4
+                    continue
+                good = start + cut + 1 if cut != -1 else 0  # end of the intact prefix
+                prev = tail.rfind(b"\n", 0, cut) if cut != -1 else -1
+                if cut != -1 and prev == -1 and start > 0:
+                    chunk *= 4  # the last intact line does not fit in the chunk yet
+                    continue
+                break
+        if good != size:
+            self.fs.truncate(p, good)  # repair a torn tail before appending
+        if good == 0:
+            return 0
+        last = tail[prev + 1:cut]
+        try:
+            return int(json.loads(last)["seq"])
+        except (ValueError, KeyError, TypeError) as e:
+            raise ValueError(f"{p}: corrupt event at byte {start + prev + 1}: {e}") from e
 
     # -- run.json -----------------------------------------------------------
 
@@ -290,6 +315,18 @@ class RunRecord:
             return None
         return {p: json.loads((d / "outputs" / f"{p}.json").read_text("utf-8")) for p in ports}
 
+    def gates(self) -> list[dict]:
+        """Every Gate and question of the Run (``gates/<id>.json``), in file-name order; an unreadable file is left out."""
+        out = []
+        for p in sorted((self.dir / "gates").glob("*.json")):
+            try:
+                g = json.loads(p.read_text("utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(g, dict):
+                out.append(g)
+        return out
+
     def running_attempts(self) -> list[Attempt]:
         found = []
         nodes = self.dir / "nodes"
@@ -335,6 +372,45 @@ class RunRecord:
 
     def write_node_memory(self, attempt: Attempt, frontmatter: dict[str, str], body: str) -> None:
         write_memory(attempt.dir / "memory.md", frontmatter, body, self.fs)
+
+
+class RunView(RunRecord):
+    """A read-only look at a Run as it is now, for the pages: every file is read at most once, however often the page's parts ask
+    (replay, progress, history, the inbox all read the same attempts and outputs). Take a new view to see later changes."""
+
+    def __init__(self, dir: Path, run: dict, fs: Fs):
+        super().__init__(dir, run, fs)
+        self._memo: dict[tuple, Any] = {}
+
+    def _once(self, key: tuple, read: Callable[[], Any]) -> Any:
+        if key not in self._memo:
+            self._memo[key] = read()
+        return self._memo[key]
+
+    def flow(self) -> dict:
+        return self._once(("flow",), super().flow)
+
+    def attempts(self, node: str) -> list[dict]:
+        return list(self._once(("attempts", node), lambda: super(RunView, self).attempts(node)))
+
+    def _read_attempt(self, node: str, number: int) -> dict:
+        known = next((a for a in self._once(("attempts", node), lambda: super(RunView, self).attempts(node)) if a.get("number") == number), None)
+        return known if known is not None else super()._read_attempt(node, number)
+
+    def read_outputs(self, node: str, number: int) -> dict[str, Any] | None:
+        return self._once(("outputs", node, number), lambda: super(RunView, self).read_outputs(node, number))
+
+    def gates(self) -> list[dict]:
+        return self._once(("gates",), super().gates)
+
+    def events(self) -> list[dict]:
+        return self._once(("events",), super().events)
+
+    def _append_event(self, type_: str, data: dict | None = None) -> None:
+        raise TypeError("a RunView is read-only: load a RunRecord to change the Run")
+
+    def _save_run(self) -> None:
+        raise TypeError("a RunView is read-only: load a RunRecord to change the Run")
 
 
 def _camel(key: str) -> str:
