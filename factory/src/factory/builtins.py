@@ -94,6 +94,9 @@ class RunnerResult:
     reused_from: str = ""  # when these are the kept results of an earlier run: when that run was made
 
 
+OUTPUT_KEPT = 2_000_000  # characters of a build's output: Maven prints the compiler's warnings long before the end
+
+
 def _clear_results(repo: Path, junit_glob: str) -> None:
     """Old results must never be mistaken for the results of this run."""
     for old in repo.glob(junit_glob):
@@ -101,7 +104,7 @@ def _clear_results(repo: Path, junit_glob: str) -> None:
 
 
 def _result(repo: Path, junit_glob: str, done: subprocess.CompletedProcess) -> RunnerResult:
-    return RunnerResult(done.returncode, sorted(repo.glob(junit_glob)), (done.stdout + done.stderr)[-4000:])
+    return RunnerResult(done.returncode, sorted(repo.glob(junit_glob)), (done.stdout + done.stderr)[-OUTPUT_KEPT:])
 
 
 class UnsafeLocalRunner:
@@ -262,6 +265,8 @@ ENVIRONMENT_TROUBLE = re.compile("|".join([
     r"Could not transfer artifact", r"Connection reset", r"Read timed out", r"Connect(?:ion)? timed out", r"UnknownHostException",
 ]), re.I)
 COMPILE_ERROR = re.compile(r"COMPILATION ERROR|Compilation failure", re.I)
+DEPRECATION = re.compile(r"deprecat|marked for removal", re.I)
+JAVAC_WARNING = re.compile(r"^\[WARNING\]\s+(\S+\.java)(?::\[(\d+)(?:,\d+)?\])?:?\s+(.*)$", re.M)
 CUT_OFF = (124, 137, 143)  # timed out, killed (also what an out-of-memory kill looks like), stopped
 
 
@@ -295,6 +300,15 @@ def _environmental(res: RunnerResult) -> str | None:
     return None
 
 
+def _compiler_warnings(output: str, changed: list[str]) -> tuple[list[str], list[str]]:
+    """The javac warnings in Maven output about the Java files the branch changed, as "File.java:37 text" lines: the deprecation and
+    marked-for-removal ones, and the others."""
+    java = [n for n in changed if n.endswith(".java")]
+    found = [(path, line, text) for path, line, text in JAVAC_WARNING.findall(output) if any(path.endswith("/" + n) or path == n for n in java)]
+    lines = [(DEPRECATION.search(text), f"{Path(path).name}{':' + line if line else ''} {text}") for path, line, text in found]
+    return [t for d, t in lines if d], [t for d, t in lines if not d]
+
+
 def _last_run(rec, step: str) -> Path:
     return rec.dir / "artifacts" / LAST_RUN / step
 
@@ -325,7 +339,7 @@ def _keep_run(rec, step: str, key: dict, res: RunnerResult) -> None:
     (keep / "junit").mkdir(parents=True)
     for i, f in enumerate(res.junit_files):
         shutil.copyfile(f, keep / "junit" / f"{i:04d}-{Path(f).name}")
-    (keep / "output.log").write_text(res.output[-20000:], "utf-8")
+    (keep / "output.log").write_text(res.output[-OUTPUT_KEPT:], "utf-8")
     (keep / "meta.json").write_text(json.dumps({"key": key, "exitCode": res.exit_code}), "utf-8")
 
 
@@ -614,9 +628,17 @@ class Builtins:
                             "scope it to its own situation, keep its purpose, and say which test you changed and why in your summary")
         if res.exit_code != 0 and not problems:
             problems.append(f"test command exited with {res.exit_code}")
+        deprecated, other = _compiler_warnings(res.output, branch_changes(repo, ws["base"]))
+        if deprecated:
+            problems.append("the build warns about deprecated code in files this branch changed. Code that is deprecated or marked for removal "
+                            "must not be used: use the replacement the warning or the API documentation names. " + "; ".join(deprecated))
+        note = ""
+        if other:
+            note = "Other compiler warnings in the files of this branch (they do not fail the build): " + "; ".join(other)
         if not res.junit_files:
             problems.append("no test results were produced (build failure?): " + res.output[-200:])
-        return {"verdict": "fail" if problems else "pass", "reason": " ".join(filter(None, ["; ".join(problems), problems and _reuse_note(res)])),
+        return {"verdict": "fail" if problems else "pass",
+                "reason": " ".join(filter(None, ["; ".join(problems), note, problems and _reuse_note(res)])),
                 "report": _summary(cases), "evidence": str(bundle), "checkedSha": git(repo, "rev-parse", "HEAD")}
 
     def test_guard(self, rec, inputs, params) -> dict:
@@ -704,10 +726,15 @@ class Builtins:
                 if not last_poll and self._rerun_infrastructure(rec, c):
                     self.s.sleep(self.s.poll_interval)  # the job runs again: no worker for a fault in the CI's own machinery
                     continue
-                out = result("needs-fix", checks_reason(c), c["failed"])
+                out = result("needs-fix", checks_reason(c) + self._warnings_note(n, c, False), c["failed"])
                 out["ciSha"] = c.get("sha") or ""
                 return out
             if c["state"] == "success":
+                if warned := self._warnings_note(n, c, True):  # green, but the build warns about code this pull request changes
+                    out = result("needs-fix", "The checks passed, but they warn about deprecated code in files this pull request changes. "
+                                 "Change the code so it compiles without these warnings." + warned)
+                    out["ciSha"] = c.get("sha") or ""
+                    return out
                 pr = gh.get_pr(n)
                 if pr.get("mergeable") is False or pr.get("mergeable_state") == "dirty":
                     return result("needs-fix", self._conflict_instructions(pr, inputs.get("workspace")))
@@ -718,6 +745,14 @@ class Builtins:
             if not last_poll:
                 self.s.sleep(self.s.poll_interval)
         return result("needs-human", f"timed out waiting for checks after {self.s.max_polls} polls")
+
+    def _warnings_note(self, n: int, c: dict, deprecated_only: bool) -> str:
+        """The warning annotations of the checks that are about files the pull request changes, as lines for the worker (empty when there
+        are none). Only deprecated or marked-for-removal code when ``deprecated_only``: other warnings never hold back a green pull request."""
+        found = [w for w in c.get("warnings") or [] if not deprecated_only or DEPRECATION.search(w["note"])]
+        changed = set(self.s.github.pr_files(n)) if found else set()
+        notes = [w["note"] for w in found if w["path"] in changed and w["note"] not in c.get("details", "")]
+        return "\n\nWarnings in the files of this pull request:\n" + "\n".join(notes) if notes else ""
 
     def _rerun_infrastructure(self, rec, c: dict) -> bool:
         """When every failed check failed because of the CI's infrastructure (a test container that did not start, the network, a runner that

@@ -263,6 +263,7 @@ class GitHub:
         pending = [r["name"] for r in runs if r["status"] != "completed"]
         state = "failure" if bad else "pending" if pending else "success"
         details, infra, jobs = [], {}, {}
+        warnings = [w for r in runs if r["status"] == "completed" for w in self._warnings(r)]
         for r in bad:
             job = actions_job(r)
             log = self.job_log(job) if job else None
@@ -272,7 +273,28 @@ class GitHub:
                 infra[r["name"]] = label
             details.append(self._failure_details(r, log=log))
         return {"state": state, "total": len(runs), "failed": [r["name"] for r in bad], "pending": pending, "sha": sha,
-                "details": "\n\n".join(details), "infra": infra, "jobs": jobs}
+                "details": "\n\n".join(details), "infra": infra, "jobs": jobs, "warnings": warnings}
+
+    def pr_files(self, pr_number: int) -> list[str]:
+        """The paths the pull request changes."""
+        return [f["filename"] for f in self._call("GET", f"pulls/{pr_number}/files?per_page=100") or []]
+
+    def _annotations(self, run: dict, limit: int) -> list[dict]:
+        if not (run.get("output") or {}).get("annotations_count") or run.get("id") is None:
+            return []
+        try:
+            return self._call("GET", f"check-runs/{run['id']}/annotations?per_page={limit}") or []
+        except GitHubError:
+            return []
+
+    @staticmethod
+    def _note(a: dict) -> str:
+        where = f"{a.get('path', '')}:{a.get('start_line', '')}".strip(":")
+        return f"- {where} {a.get('title') or ''}: {(a.get('message') or '').strip()[:600]}".replace("  ", " ")
+
+    def _warnings(self, run: dict, limit: int = 50) -> list[dict]:
+        """The warning annotations of a check ({"path", "note"}): the compiler's warnings about the files of a pull request show up here."""
+        return [{"path": a.get("path", ""), "note": self._note(a)} for a in self._annotations(run, limit) if a.get("annotation_level") == "warning"]
 
     def job_log(self, job_id: int) -> str | None:
         """The plain-text log of a GitHub Actions job, or None when it cannot be read (no "Actions: read" permission, expired, not Actions).
@@ -308,15 +330,8 @@ class GitHub:
         found = cilog.excerpt(log) if log else ""
         if found:
             lines.append("The error lines of its log:\n" + found)
-        if out.get("annotations_count") and run.get("id") is not None:
-            try:
-                notes = self._call("GET", f"check-runs/{run['id']}/annotations?per_page={max_notes}") or []
-            except GitHubError:
-                notes = []
-            # Notices are other steps talking (a dependency snapshot upload, a cache report): they say nothing about the failure.
-            for a in [a for a in notes if a.get("annotation_level") != "notice"][:max_notes]:
-                where = f"{a.get('path', '')}:{a.get('start_line', '')}".strip(":")
-                lines.append(f"- {where} {a.get('title') or ''}: {(a.get('message') or '').strip()[:600]}".replace("  ", " "))
+        # Notices are other steps talking (a dependency snapshot upload, a cache report): they say nothing about the failure.
+        lines += [self._note(a) for a in self._annotations(run, max_notes) if a.get("annotation_level") != "notice"][:max_notes]
         return "\n".join(lines)
 
     def preflight(self, issue: int) -> dict:

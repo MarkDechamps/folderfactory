@@ -118,6 +118,50 @@ def test_verify_runs_tests_and_writes_the_evidence_bundle(env):
     assert (bundle / "comment.md").exists()
 
 
+class _WithBuildOutput(UnsafeLocalRunner):
+    """The local runner, with the lines a Maven build would print added to its output."""
+
+    def __init__(self, extra: str):
+        self.extra = extra
+
+    def run(self, repo, command, junit_glob, timeout=900):
+        res = super().run(repo, command, junit_glob, timeout)
+        res.output = self.extra + res.output
+        return res
+
+
+DEPRECATED = "[WARNING] /work/src/main/java/be/x/WithClockProcessor.java:[37,9] BeanOverrideHandler(...) in BeanOverrideHandler has been deprecated and marked for removal\n"
+OTHER_FILE = "[WARNING] /work/src/main/java/be/x/OldCode.java:[5,1] Thing() in Thing has been deprecated and marked for removal\n"
+UNCHECKED = "[WARNING] /work/src/main/java/be/x/WithClockProcessor.java:[12,3] unchecked call to add(E) as a member of the raw type List\n"
+
+
+def _verify_with_java(env, build_output):
+    call, rec, remote, fake, sleeps, services = env
+    ws, repo, red = make_green(call, rec)
+    java = repo / "src/main/java/be/x"
+    java.mkdir(parents=True)
+    (java / "WithClockProcessor.java").write_text("class WithClockProcessor {}\n")
+    commit_all(repo, "java")
+    services.runner = _WithBuildOutput(build_output)
+    return call("run-tests", {"workspace": ws, "acceptanceCriteria": ["AC-1", "AC-2"], "ticket": TICKET})
+
+
+def test_verify_fails_on_a_deprecation_warning_in_a_file_the_branch_changed(env):
+    out = _verify_with_java(env, DEPRECATED)
+    assert out["verdict"] == "fail"
+    assert "WithClockProcessor.java:37" in out["reason"] and "deprecated and marked for removal" in out["reason"]
+
+
+def test_verify_ignores_a_deprecation_warning_in_a_file_the_branch_did_not_change(env):
+    out = _verify_with_java(env, OTHER_FILE)
+    assert out["verdict"] == "pass" and "OldCode" not in out["reason"]
+
+
+def test_verify_reports_other_warnings_in_changed_files_without_failing(env):
+    out = _verify_with_java(env, UNCHECKED)
+    assert out["verdict"] == "pass" and "WithClockProcessor.java:12" in out["reason"] and "unchecked" in out["reason"]
+
+
 def test_verify_fails_on_a_failing_test_and_on_missing_coverage(env):
     call, rec, *_ = env
     ws = setup(call, rec)
@@ -408,6 +452,50 @@ def test_follow_up_sends_a_code_failure_to_the_worker_without_a_rerun(env):
     _failing_ci(env, ASSERTION_LOG)
     out = call("follow-up", {"prNumber": 1})
     assert out["state"] == "needs-fix" and fake.reruns == [] and "expected: <400> but was: <500>" in out["reason"]
+
+
+def _ci_with_warnings(env, conclusion, annotations):
+    call, rec, remote, fake, sleeps, services = env
+    ws, repo, red = make_green(call, rec)
+    ver = call("run-tests", {"workspace": ws, "acceptanceCriteria": ["AC-1", "AC-2"], "ticket": TICKET})
+    call("open-pr", {"workspace": ws, "ticket": TICKET, "evidence": ver["evidence"]}, {"base": "main"})
+    sha = fake.prs[1]["head"]["sha"]
+    fake.checks[sha] = [{"name": "build", "status": "completed", "conclusion": conclusion, "id": 5,
+                         "output": {"annotations_count": len(annotations)}}]
+    fake.annotations[5] = annotations
+    fake.pr_files[1] = ["src/main/java/be/x/WithClockProcessor.java"]
+
+
+def _warning(path, line, message):
+    return {"path": path, "start_line": line, "annotation_level": "warning", "message": message}
+
+
+MARKED = "BeanOverrideHandler(...) has been deprecated and marked for removal"
+
+
+def test_follow_up_sends_a_deprecation_warning_on_a_changed_file_back_when_the_checks_passed(env):
+    call, *_ = env
+    _ci_with_warnings(env, "success", [_warning("src/main/java/be/x/WithClockProcessor.java", 37, MARKED)])
+    out = call("follow-up", {"prNumber": 1})
+    assert out["state"] == "needs-fix" and "WithClockProcessor.java:37" in out["reason"] and "marked for removal" in out["reason"]
+
+
+def test_follow_up_lets_warnings_on_other_files_and_other_warnings_pass(env):
+    call, *_ = env
+    _ci_with_warnings(env, "success", [_warning("src/main/java/be/x/OldCode.java", 5, MARKED),
+                                       _warning("src/main/java/be/x/WithClockProcessor.java", 12, "unchecked call")])
+    assert call("follow-up", {"prNumber": 1})["state"] == "ready"
+
+
+def test_follow_up_hands_the_worker_the_warnings_on_changed_files_when_the_checks_failed(env):
+    call, rec, remote, fake, *_ = env
+    _ci_with_warnings(env, "failure", [])
+    sha = fake.prs[1]["head"]["sha"]
+    fake.checks[sha].append({"name": "compile", "status": "completed", "conclusion": "success", "id": 6, "output": {"annotations_count": 2}})
+    fake.annotations[6] = [_warning("src/main/java/be/x/WithClockProcessor.java", 12, "unchecked call"),
+                           _warning("src/main/java/be/x/OldCode.java", 5, "old warning")]
+    out = call("follow-up", {"prNumber": 1})
+    assert out["state"] == "needs-fix" and "WithClockProcessor.java:12" in out["reason"] and "OldCode" not in out["reason"]
 
 
 def test_follow_up_says_stalled_when_the_checks_fail_the_same_way_on_the_same_commit(env):
