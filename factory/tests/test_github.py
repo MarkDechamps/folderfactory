@@ -150,3 +150,31 @@ def test_pr_approval_says_when_the_latest_standing_approval_was_given(gh):
                        {"id": 2, "state": "APPROVED", "user": {"login": "bob"}, "submitted_at": "2026-12-15T11:00:00Z"},
                        {"id": 3, "state": "DISMISSED", "user": {"login": "bob"}, "submitted_at": "2026-12-15T12:00:00Z"}]
     assert client.pr_approval(3)["approvedAt"] == "2026-12-15T09:00:00Z"  # bob's approval was dismissed: ann's is the one that counts
+
+
+def test_a_failed_actions_job_brings_the_error_lines_of_its_log(gh):
+    from test_cilog import CONTAINER_LOG
+
+    client, fake = gh
+    pr = client.open_pr(head="b", base="main", title="T", body="B")
+    fake.checks[pr["head"]["sha"]] = [
+        {"name": "Scan, build, test", "status": "completed", "conclusion": "failure", "id": 77,
+         "details_url": "https://github.com/o/r/actions/runs/5/job/77", "output": {"annotations_count": 2}}]
+    fake.annotations[77] = [{"path": ".github", "start_line": 3605, "annotation_level": "notice", "message": "{\"manifests\": {}}"},
+                            {"path": ".github", "start_line": 4373, "annotation_level": "failure", "message": "Process completed with exit code 1."}]
+    fake.job_logs[77] = CONTAINER_LOG
+    s = client.checks(pr["number"])
+    assert "Container startup failed for image apache/kafka-native:4.2.2" in s["details"] and "manifests" not in s["details"]
+    assert "Process completed with exit code 1." in s["details"]
+    assert s["infra"] == {"Scan, build, test": "a test container did not start"} and s["jobs"] == {"Scan, build, test": 77}
+    assert s["sha"] == pr["head"]["sha"]
+    assert fake.blob_auth == [None]  # the redirect to the log's storage is followed without the token
+
+
+def test_a_job_log_that_cannot_be_read_leaves_the_annotations(gh):
+    client, fake = gh
+    pr = client.open_pr(head="b", base="main", title="T", body="B")
+    fake.checks[pr["head"]["sha"]] = [{"name": "ci", "status": "completed", "conclusion": "failure", "id": 8,
+                                       "details_url": "https://github.com/o/r/actions/runs/5/job/8", "output": {"annotations_count": 0}}]
+    s = client.checks(pr["number"])  # no log: 404, as without the "Actions: read" permission
+    assert s["infra"] == {} and s["jobs"] == {"ci": 8} and s["details"] == "Check 'ci': failure"

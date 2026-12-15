@@ -13,6 +13,8 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+from . import cilog
+
 MARKER = "<!-- factory:evidence run={run} -->"
 
 
@@ -240,27 +242,69 @@ class GitHub:
         return self._call("POST", f"issues/{number}/comments", {"body": body})["id"]
 
     def checks(self, pr_number: int) -> dict:
-        """The checks on the pull request's head commit. On a failure, ``details`` says what each failed check reported (its summary and
-        annotations: a test reporter lists the failed tests and their messages there), so the agent knows what to fix and which tests to run."""
+        """The checks on the pull request's head commit. On a failure, ``details`` says what each failed check reported (its summary, its
+        failure annotations, and for a GitHub Actions job the error lines of its log: see ``cilog``), so the agent knows what to fix and
+        which tests to run. ``infra`` names the failed checks whose log shows only an infrastructure fault (check name: what broke), and
+        ``jobs`` the Actions job behind each failed check (check name: job id), so the caller can run such a job again instead."""
         pr = self.get_pr(pr_number)
-        runs = self._call("GET", f"commits/{pr['head']['sha']}/check-runs")["check_runs"]
+        sha = pr["head"]["sha"]
+        runs = self._call("GET", f"commits/{sha}/check-runs")["check_runs"]
         bad = [r for r in runs if r["status"] == "completed" and r["conclusion"] not in ("success", "neutral", "skipped")]
         pending = [r["name"] for r in runs if r["status"] != "completed"]
         state = "failure" if bad else "pending" if pending else "success"
-        return {"state": state, "total": len(runs), "failed": [r["name"] for r in bad], "pending": pending,
-                "details": "\n\n".join(self._failure_details(r) for r in bad)}
+        details, infra, jobs = [], {}, {}
+        for r in bad:
+            job = actions_job(r)
+            log = self.job_log(job) if job else None
+            if job:
+                jobs[r["name"]] = job
+            if log is not None and (label := cilog.infrastructure(log)):
+                infra[r["name"]] = label
+            details.append(self._failure_details(r, log=log))
+        return {"state": state, "total": len(runs), "failed": [r["name"] for r in bad], "pending": pending, "sha": sha,
+                "details": "\n\n".join(details), "infra": infra, "jobs": jobs}
 
-    def _failure_details(self, run: dict, max_notes: int = 20, room: int = 3000) -> str:
+    def job_log(self, job_id: int) -> str | None:
+        """The plain-text log of a GitHub Actions job, or None when it cannot be read (no "Actions: read" permission, expired, not Actions).
+        GitHub answers with a redirect to short-lived storage that must be fetched without the token."""
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **k):
+                return None
+        req = urllib.request.Request(f"{self.api}/repos/{self.repo}/actions/jobs/{job_id}/logs", headers={
+            "Authorization": f"Bearer {self.token}", "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "factory-engine"})
+        try:
+            try:
+                with urllib.request.build_opener(NoRedirect).open(req, timeout=30) as resp:
+                    return resp.read().decode("utf-8", "replace")
+            except urllib.error.HTTPError as e:
+                if e.code not in (301, 302, 303, 307, 308) or not e.headers.get("Location"):
+                    return None
+                where = e.headers["Location"]
+            with urllib.request.urlopen(urllib.request.Request(where, headers={"User-Agent": "factory-engine"}), timeout=60) as resp:
+                return resp.read().decode("utf-8", "replace")
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+            return None
+
+    def rerun_job(self, job_id: int) -> None:
+        """Run one GitHub Actions job again (needs "Actions: write")."""
+        self._call("POST", f"actions/jobs/{job_id}/rerun", {})
+
+    def _failure_details(self, run: dict, max_notes: int = 20, room: int = 3000, log: str | None = None) -> str:
         out = run.get("output") or {}
         lines = [f"Check {run['name']!r}: {run.get('conclusion')}" + (f" ({out['title']})" if out.get("title") else "")]
         if out.get("summary"):
             lines.append(out["summary"].strip()[:room])
+        found = cilog.excerpt(log) if log else ""
+        if found:
+            lines.append("The error lines of its log:\n" + found)
         if out.get("annotations_count") and run.get("id") is not None:
             try:
                 notes = self._call("GET", f"check-runs/{run['id']}/annotations?per_page={max_notes}") or []
             except GitHubError:
                 notes = []
-            for a in notes[:max_notes]:
+            # Notices are other steps talking (a dependency snapshot upload, a cache report): they say nothing about the failure.
+            for a in [a for a in notes if a.get("annotation_level") != "notice"][:max_notes]:
                 where = f"{a.get('path', '')}:{a.get('start_line', '')}".strip(":")
                 lines.append(f"- {where} {a.get('title') or ''}: {(a.get('message') or '').strip()[:600]}".replace("  ", " "))
         return "\n".join(lines)
@@ -281,6 +325,12 @@ def publish_evidence(gh: GitHub, issue: int, bundle_dir) -> int:
     d = Path(bundle_dir)
     manifest = json.loads((d / "manifest.json").read_text("utf-8"))
     return gh.upsert_marker_comment(issue, manifest["runId"], (d / "comment.md").read_text("utf-8"))
+
+
+def actions_job(run: dict) -> int | None:
+    """The GitHub Actions job behind a check run (its id), or None for checks of other apps."""
+    m = re.search(r"/actions/runs/\d+/job(?:s)?/(\d+)", str(run.get("details_url") or run.get("html_url") or ""))
+    return int(m.group(1)) if m else None
 
 
 def checks_reason(c: dict) -> str:

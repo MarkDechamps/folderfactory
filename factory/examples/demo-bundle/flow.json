@@ -157,7 +157,8 @@
           "skills": [
             "skills/review.md"
           ],
-          "maxTurns": 20
+          "maxTurns": 20,
+          "reuseWhenUnchanged": true
         }
       ]
     },

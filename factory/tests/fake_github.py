@@ -15,6 +15,10 @@ class FakeGitHub:
         self.reviews = {}  # pr number -> reviews
         self.resolved = set()  # ids of the inline comments whose review thread is resolved
         self.annotations = {}  # check-run id -> annotations
+        self.job_logs = {}  # Actions job id -> plain-text log (served the way GitHub does: a redirect to storage, fetched without the token)
+        self.reruns = []  # Actions job ids asked to run again
+        self.on_rerun = None  # called with the job id when a re-run is asked
+        self.blob_auth = []  # the authorization header each log download carried
         self.next_id = 1000
         self.requests = []
         self.fail_next: list[int] = []
@@ -35,6 +39,20 @@ class FakeGitHub:
             do_GET = do_POST = do_PATCH = do_DELETE = do_PUT = _do
 
             def _send(self, status, out):
+                if isinstance(out, dict) and "__location__" in out:
+                    self.send_response(status)
+                    self.send_header("location", out["__location__"])
+                    self.send_header("content-length", "0")
+                    self.end_headers()
+                    return
+                if isinstance(out, dict) and "__text__" in out:
+                    data = out["__text__"].encode()
+                    self.send_response(status)
+                    self.send_header("content-type", "text/plain")
+                    self.send_header("content-length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
                 data = json.dumps(out).encode()
                 self.send_response(status)
                 self.send_header("content-type", "application/json")
@@ -89,6 +107,10 @@ class FakeGitHub:
         q = dict(p.split("=", 1) for p in query.split("&") if "=" in p)
         if path == "/graphql":
             return self._graphql(body)
+        m = re.fullmatch(r"/blob/(\d+)", path)
+        if m and method == "GET":
+            self.blob_auth.append(self.requests[-1][3])
+            return 200, {"__text__": self.job_logs[int(m.group(1))]}
         if path == "/user" and method == "GET":
             return 200, {"login": "factory-user"}
         m = re.fullmatch(r"/repos/([^/]+)/([^/]+)/(.*)", path)
@@ -195,6 +217,16 @@ class FakeGitHub:
         m2 = re.fullmatch(r"check-runs/(\d+)/annotations", rest)
         if m2 and method == "GET":
             return 200, self.annotations.get(int(m2.group(1)), [])
+        m2 = re.fullmatch(r"actions/jobs/(\d+)/logs", rest)
+        if m2 and method == "GET":
+            job = int(m2.group(1))
+            return (302, {"__location__": f"{self.url}/blob/{job}"}) if job in self.job_logs else (404, {"message": "Not Found"})
+        m2 = re.fullmatch(r"actions/jobs/(\d+)/rerun", rest)
+        if m2 and method == "POST":
+            self.reruns.append(int(m2.group(1)))
+            if self.on_rerun:
+                self.on_rerun(int(m2.group(1)))
+            return 201, {}
         m2 = re.fullmatch(r"commits/([^/]+)/check-runs", rest)
         if m2 and method == "GET":
             runs = self.checks.get(m2.group(1), [])

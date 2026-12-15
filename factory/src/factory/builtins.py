@@ -493,7 +493,17 @@ class Builtins:
         out = self._table[name](rec, inputs, params)
         if "verdict" in out and "checkedSha" in out:
             out["stalled"] = self._stalled(rec, attempt.node, out)
+        if out.get("ciSha"):
+            out["stalled"] = self._ci_stalled(rec, attempt.node, out)
         return out
+
+    @staticmethod
+    def _ci_stalled(rec, node: str, out: dict) -> bool:
+        """The pull request's checks fail on the same commit with the same report as the last time this step looked: the worker's round
+        changed nothing (it made no commit), so another round cannot change the outcome either. The repair loop then hands over at once."""
+        prev = [a for a in rec.attempts(node) if a["status"] == "succeeded"]
+        last = (rec.read_outputs(node, prev[-1]["number"]) or {}) if prev else {}
+        return out.get("state") == "needs-fix" and last.get("ciSha") == out["ciSha"] and last.get("reason") == out.get("reason")
 
     @staticmethod
     def _stalled(rec, node: str, out: dict) -> bool:
@@ -691,7 +701,12 @@ class Builtins:
                 return result("needs-fix", remarks.reason(new), handed=new)
             c = gh.checks(n)
             if c["state"] == "failure":
-                return result("needs-fix", checks_reason(c), c["failed"])
+                if not last_poll and self._rerun_infrastructure(rec, c):
+                    self.s.sleep(self.s.poll_interval)  # the job runs again: no worker for a fault in the CI's own machinery
+                    continue
+                out = result("needs-fix", checks_reason(c), c["failed"])
+                out["ciSha"] = c.get("sha") or ""
+                return out
             if c["state"] == "success":
                 pr = gh.get_pr(n)
                 if pr.get("mergeable") is False or pr.get("mergeable_state") == "dirty":
@@ -703,6 +718,29 @@ class Builtins:
             if not last_poll:
                 self.s.sleep(self.s.poll_interval)
         return result("needs-human", f"timed out waiting for checks after {self.s.max_polls} polls")
+
+    def _rerun_infrastructure(self, rec, c: dict) -> bool:
+        """When every failed check failed because of the CI's infrastructure (a test container that did not start, the network, a runner that
+        stopped: see ``cilog.infrastructure``), run those jobs again, once per commit and check, and say so. A worker cannot fix such a
+        failure, and without a new commit nothing would ever run the check again: the fix loop went round and round on it. False when
+        something else failed too, when a job already had its second chance on this commit, or when GitHub refuses the re-run."""
+        infra, jobs, sha = c.get("infra") or {}, c.get("jobs") or {}, c.get("sha") or ""
+        if not c.get("failed") or any(name not in infra or name not in jobs for name in c["failed"]):
+            return False
+        path = rec.dir / "artifacts" / "ci-reruns.json"
+        done = json.loads(path.read_text("utf-8")) if path.exists() else []
+        if any(d.get("sha") == sha and d.get("check") in c["failed"] for d in done):
+            return False
+        for name in c["failed"]:
+            try:
+                self.s.github.rerun_job(jobs[name])
+            except GitHubError as e:
+                print(f"could not run check {name!r} again: {e}", flush=True)
+                return False
+            done.append({"sha": sha, "check": name, "job": jobs[name], "why": infra[name], "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps(done, indent=2), "utf-8")
+        return True
 
     def _answer_in_threads(self, rec, n: int, handed: list[dict], answers: object, sha: str) -> None:
         """Each inline remark gets the agent's answer in its own thread; a remark the agent says it fully applied gets its thread resolved.
