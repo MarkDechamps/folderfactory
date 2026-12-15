@@ -14,6 +14,7 @@ class FakeGitHub:
         self.review_comments = {}  # pr number -> inline review comments
         self.reviews = {}  # pr number -> reviews
         self.resolved = set()  # ids of the inline comments whose review thread is resolved
+        self.pr_files = {}  # pr number -> paths the pull request changes
         self.annotations = {}  # check-run id -> annotations
         self.job_logs = {}  # Actions job id -> plain-text log (served the way GitHub does: a redirect to storage, fetched without the token)
         self.reruns = []  # Actions job ids asked to run again
@@ -199,6 +200,9 @@ class FakeGitHub:
         if m2 and method == "PATCH":  # like GitHub right after a push: the reply can still show the old head commit
             self.prs[int(m2.group(1))].update(body)
             return 200, self.prs[int(m2.group(1))]
+        m2 = re.fullmatch(r"pulls/(\d+)/files", rest)
+        if m2 and method == "GET":
+            return 200, [{"filename": f} for f in self.pr_files.get(int(m2.group(1)), [])]
         m2 = re.fullmatch(r"pulls/(\d+)/(comments|reviews)", rest)
         if m2 and method == "GET":
             items = (self.review_comments if m2.group(2) == "comments" else self.reviews).get(int(m2.group(1)), [])
