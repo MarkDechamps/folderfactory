@@ -56,6 +56,7 @@ def parse_stream(lines: Iterable[str | bytes], on_session: Callable[[str], None]
             rate = ev.get("rate_limit_info") or rate
         elif ev.get("type") == "result":
             final = ev
+            break  # one prompt, one result: anything after it is the agent waking itself up, not part of this turn
 
     res = TurnResult(status="error", session_id=session)
     if rate:

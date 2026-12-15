@@ -134,7 +134,8 @@ class AnswerInboxItem:
 
 
 class AskAboutInboxItem:
-    """Let the person ask the AI about an Inbox item. Read-only: the AI sees the item's text, never the repository, and decides nothing."""
+    """Let the person ask the AI about an Inbox item. Read-only: the AI sees the item's text and reads the ticket's workspace (mounted
+    read-only, read-only tools), and decides nothing."""
 
     MAX_QUESTION = 2000
     MAX_CONTEXT = 30000
@@ -153,7 +154,7 @@ class AskAboutInboxItem:
             raise Unavailable("no AI is available to answer questions here")
         prompt = self._prompt(rec, json.loads(path.read_text("utf-8")), question)
         try:
-            text = advisor(run_id, prompt)
+            text = advisor(run_id, prompt, workspace=rec.run.get("workspace"))
         except Exception as e:  # noqa: BLE001 - shown to the person as is
             raise Upstream(str(e)) from None
         answer_text, _, task = text.rpartition("\nTASK:")

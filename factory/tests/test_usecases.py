@@ -169,8 +169,10 @@ def test_asking_needs_a_question_and_an_ai(tmp_path):
         ask.execute("gh-1", "r1", gate_id, "   ")
     with pytest.raises(errors.Unavailable):
         ask.execute("gh-1", "r1", gate_id, "why?")
-    agent.ask = lambda run_id, prompt: "Pick A.\n\nTASK: write it down"
+    seen = {}
+    agent.ask = lambda run_id, prompt, **kw: seen.update(kw) or "Pick A.\n\nTASK: write it down"
     assert ask.execute("gh-1", "r1", gate_id, "why?") == {"answer": "Pick A.", "task": "write it down"}
+    assert "workspace" in seen  # the AI is handed the ticket's code to read (None while the Run has no workspace yet)
 
 
 
@@ -184,7 +186,7 @@ def test_wait_what_explains_an_item_once_and_reads_it_back_after(tmp_path):
     gates = tmp_path / "runs" / "gh-1" / "r1" / "gates"
     gate_id = next(gates.glob("*.json")).stem
     prompts = []
-    agent.ask = lambda run_id, prompt: prompts.append(prompt) or "**What is happening:** it waits for you."
+    agent.ask = lambda run_id, prompt, **_: prompts.append(prompt) or "**What is happening:** it waits for you."
     ask = AskAboutInboxItem(tmp_path / "runs", lambda: agent)
     assert ask.explain("gh-1", "r1", gate_id)["answer"] == "**What is happening:** it waits for you."
     assert ask.explain("gh-1", "r1", gate_id)["answer"] == "**What is happening:** it waits for you."
@@ -210,7 +212,7 @@ def test_wait_what_at_the_merge_gate_knows_the_pull_request_now_and_asks_again_o
             return {"state": state[0], "approvedBy": ["ann"] if state[0] == "approved" else [], "changesBy": []}
 
     prompts = []
-    agent.ask = lambda run_id, prompt: prompts.append(prompt) or f"answer {len(prompts)}"
+    agent.ask = lambda run_id, prompt, **_: prompts.append(prompt) or f"answer {len(prompts)}"
     ask = AskAboutInboxItem(tmp_path / "runs", lambda: agent, Approval())
     assert ask.explain("gh-1", "r1", gate_id)["answer"] == "answer 1"
     assert '"pullRequestNow"' in prompts[0] and '"state": "waiting"' in prompts[0] and "waits for a colleague's approval" in prompts[0]

@@ -233,6 +233,8 @@ def test_a_test_that_passed_before_and_fails_now_fails_the_verify_step(env, tmp_
     xml.write_text(TWO % ("", "<failure message='broken'/>"))  # after the change: the new test passes, the old one broke
     out = call("run-tests", {"workspace": ws, "acceptanceCriteria": ["AC-1"], "ticket": TICKET})
     assert out["verdict"] == "fail" and "1 test that passed before this change now fail: io.x.OldTest.oldRule" in out["reason"]
+    (Path(ws["repo"]) / "fix.txt").write_text("the fix\n")
+    commit_all(Path(ws["repo"]), "fix the old rule")  # a new commit: results of the same commit would be reused
     xml.write_text(TWO % ("", ""))
     assert call("run-tests", {"workspace": ws, "acceptanceCriteria": ["AC-1"], "ticket": TICKET})["verdict"] == "pass"
 
@@ -411,3 +413,50 @@ def test_the_pull_request_lists_what_the_senior_check_decided(env):
     body = render_pr_body("r1", "Add numbers", "", {"rows": [], "summary": {"pass": 0, "review": 0, "ok": False}},
                           ["AC-2 already works, so its test passes before the change."])
     assert "Decisions the factory took" in body and "AC-2 already works" in body
+
+
+def test_the_same_commit_is_not_built_twice_unless_a_senior_check_asks_for_it(env, tmp_path):
+    call, rec, remote, fake, sleeps, services = env
+    ws = setup(call, rec)
+    _commit_java_test(ws)
+    xml = tmp_path / "r.xml"
+    runs = []
+
+    class Counting(_Two):
+        def run(self, repo, cmd, junit_glob, timeout=900):
+            runs.append(cmd)
+            return super().run(repo, cmd, junit_glob, timeout)
+
+    services.runner = Counting(xml)
+    xml.write_text(TWO % ("<failure message='red'/>", ""))
+    inputs = {"workspace": ws, "acceptanceCriteria": ["AC-1"]}
+    first = call("red-check", inputs)
+    assert call("red-check", inputs) == first and len(runs) == 1  # same commit, same command: the results are read again
+    judged = rec.dir / "nodes" / "judge-tests" / "1" / "outputs"
+    judged.mkdir(parents=True)
+    (judged / "rerunTests.json").write_text("true")  # a flaky failure: the senior check wants a real run
+    call("red-check", inputs)
+    assert len(runs) == 2
+    call("red-check", inputs)
+    assert len(runs) == 2  # the request was for one run, made after the results it distrusted
+    (Path(ws["repo"]) / "more.txt").write_text("x\n")
+    commit_all(Path(ws["repo"]), "another commit")
+    call("red-check", inputs)
+    assert len(runs) == 3
+
+
+def test_a_criterion_the_test_map_links_to_no_test_fails_without_a_build(env, tmp_path):
+    call, rec, remote, fake, sleeps, services = env
+    ws = setup(call, rec)
+    _commit_java_test(ws)
+    runs = []
+
+    class Never:
+        def run(self, repo, cmd, junit_glob, timeout=900):
+            runs.append(cmd)
+            raise AssertionError("no build expected")
+
+    services.runner = Never()
+    out = call("run-tests", {"workspace": ws, "acceptanceCriteria": ["AC-1", "AC-2"], "ticket": TICKET,
+                             "testMap": {"AC-1": ["RoundsTest.rejectsZeroRounds"]}})
+    assert out["verdict"] == "fail" and out["reason"].startswith("AC-2 has no test linked to it") and runs == []

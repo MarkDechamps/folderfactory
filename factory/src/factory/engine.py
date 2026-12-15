@@ -147,6 +147,8 @@ class State:
     loop_base: dict[str, int] = field(default_factory=dict)  # how often each loop had run when a person last decided: rounds count from there
     came_from: dict[str, str] = field(default_factory=dict)  # which node's result last asked for each node
     dispute: str | None = None  # the latest worker says a rule is wrong for this ticket (its ``dispute`` output)
+    disputed: str | None = None  # the check that rule belongs to
+    last_failed: str | None = None  # the latest check that failed
 
 
 def edge_fires(edge: dict, outputs: dict) -> bool:
@@ -194,8 +196,11 @@ def replay(flow: dict, rec: RunRecord) -> State:
             st.loop_base = {x["id"]: st.succeeded.get(x["id"], 0) for x in flow["nodes"] if x["kind"] == "loop"}  # a person decided: fresh rounds
         if "dispute" in node.get("outputs", {}):
             st.dispute = outputs.get("dispute") or None
-        elif node.get("kind") == "gate" or outputs.get("route") == "exhausted" or outputs.get("verdict") == "pass":
-            st.dispute = None  # handed over, answered by a person, or the check it was about passes after all
+            st.disputed = st.last_failed  # the check whose rule the worker disputes: the one that sent the work back
+        elif node.get("kind") == "gate" or outputs.get("route") == "exhausted" or (outputs.get("verdict") == "pass" and n == st.disputed):
+            st.dispute = None  # handed over, answered by a person, or the check it was about passes after all (another check passing says nothing)
+        if outputs.get("verdict") == "fail":
+            st.last_failed = n
         for wanted in asked.values():
             wanted.discard(n)  # n has run: every request for it is answered
         asked[n] = set()

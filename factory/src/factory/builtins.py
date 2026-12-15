@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta, timezone
 import re
+import shutil
 import os
 import subprocess
 import time
@@ -17,7 +18,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import proofkinds, remarks, runcontext, testmap
-from .evidence import build_trace_matrix, parse_junit, render_comment, render_pr_body, write_bundle
+from .evidence import CRITERION, build_trace_matrix, canon, parse_junit, render_comment, render_pr_body, write_bundle
 from .github import GitHub, GitHubError
 from .sandbox import Mount, Profile, docker_run_args
 from .testscope import TestScope, scoped_command
@@ -222,6 +223,71 @@ DISPUTE_HELP = ("If you are sure this rule is wrong for this ticket (for example
                 "senior check decides.")
 
 
+LAST_RUN = "last-test-run"
+
+
+def _pinned_commit(repo: Path) -> str | None:
+    """The commit the tests run on, when the working tree has nothing uncommitted; None otherwise (results then belong to no commit)."""
+    if _git(repo, "status", "--porcelain", check=False).strip():
+        return None
+    return _git(repo, "rev-parse", "HEAD", check=False).strip() or None
+
+
+def _rerun_asked_since(rec, t: float) -> bool:
+    """A senior check said the last results cannot be trusted (a flaky test, a broken environment) after they were made."""
+    for f in (rec.dir / "nodes").glob("*/*/outputs/rerunTests.json"):
+        try:
+            if f.stat().st_mtime > t and json.loads(f.read_text("utf-8")) is True:
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
+def _reused(rec, step: str, sha: str | None, cmd: list[str]) -> RunnerResult | None:
+    """The results of this step's last test run, when it ran the same command on the same commit and nobody asked to run again. Same code and
+    same tests give the same results, so a recheck after a changed rule, or a round that changed nothing, does not wait for the build."""
+    keep = rec.dir / "artifacts" / LAST_RUN / step
+    try:
+        meta = json.loads((keep / "meta.json").read_text("utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not sha or meta.get("sha") != sha or meta.get("cmd") != cmd or _rerun_asked_since(rec, (keep / "meta.json").stat().st_mtime):
+        return None
+    files = sorted((keep / "junit").glob("*.xml"))
+    if not files:
+        return None
+    return RunnerResult(int(meta.get("exitCode", 0)), files, (keep / "output.log").read_text("utf-8", "replace"))
+
+
+def _keep_run(rec, step: str, sha: str | None, cmd: list[str], res: RunnerResult) -> None:
+    keep = rec.dir / "artifacts" / LAST_RUN / step
+    shutil.rmtree(keep, ignore_errors=True)
+    if not sha or not res.junit_files:
+        return
+    (keep / "junit").mkdir(parents=True)
+    for i, f in enumerate(res.junit_files):
+        shutil.copyfile(f, keep / "junit" / f"{i:04d}-{Path(f).name}")
+    (keep / "output.log").write_text(res.output[-20000:], "utf-8")
+    (keep / "meta.json").write_text(json.dumps({"sha": sha, "cmd": cmd, "exitCode": res.exit_code}), "utf-8")
+
+
+def _unlinked(rec, ws: dict, criteria: list[str], kinds: dict[str, str], given_map: object, step: str) -> list[str]:
+    """Criteria that the test map links to no test, known before any build: running it would only report them as untested. Without a
+    map (a Run whose tests carried criterion marks) this is left to the build."""
+    repo = Path(ws["repo"])
+    files = branch_test_files(repo, ws["base"])
+    tmap = testmap.current(rec.dir, given_map, repo, "HEAD" if step == "red-check" else _red_sha(rec), files)
+    ids = [(canon(CRITERION.findall(c)) or [c])[0] for c in criteria]  # "AC-1: the text" -> "AC-1", as the trace matrix names them
+    if not tmap:
+        return []
+    return [c for c in ids if kinds.get(c) != "review" and not tmap.get(c)]
+
+
+def _unlinked_reason(missing: list[str]) -> str:
+    return "; ".join(f"{c} has no test linked to it. {MARK_HELP}" for c in missing) + " (The tests were not run for this.)"
+
+
 def _red_problems(matrix: dict, res: RunnerResult) -> list[str]:
     """Why the red check is not red yet. How a criterion must behave on the unchanged baseline depends on its kind (see ``proofkinds``):
     a ``change`` criterion needs a linked test that FAILS by assertion, a ``guard`` criterion needs linked tests that PASS (they pin what works
@@ -267,6 +333,24 @@ def is_test_path(path: str) -> bool:
     """Tests are guarded after the red check; build files (pom.xml, package.json...) are not: the implementation needs them."""
     parts = path.split("/")
     return any(p.lower() in _TEST_DIRS for p in parts[:-1]) or bool(_TEST_NAME.search(parts[-1]))
+
+
+_CODE = (".java", ".kt", ".groovy", ".scala", ".py", ".ts", ".tsx", ".js", ".jsx", ".cs", ".go", ".rb")
+_CHECKS = re.compile(r"@(?:Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate|Property)\b|^\s*(?:async\s+)?def test_|\b(?:it|test|describe)\(|"
+                     r"\bassert|\bexpect\(|\bverify\(|\.should|\bfail\(", re.M)
+
+
+def _support_code(repo: Path, sha: str, path: str) -> bool:
+    """A source file under the test folders that holds no test and checks nothing: a helper the ticket must build (for example a test
+    annotation's processor that the test-first step left as an empty stub). It is implementation, not an acceptance test, so it is not locked.
+    Test data (resources, expected files) and anything with a test or an assertion in it stays locked."""
+    if not path.endswith(_CODE) or _TEST_NAME.search(path.rsplit("/", 1)[-1]):
+        return False
+    try:
+        source = _git(repo, "show", f"{sha}:{path}")
+    except Exception:  # noqa: BLE001  (not in that commit: nothing to unlock)
+        return False
+    return not _CHECKS.search(source)
 
 
 def branch_test_files(repo: Path, base: str) -> list[str]:
@@ -341,8 +425,14 @@ class Builtins:
         repo = Path(ws["repo"])
         sanitize_git(repo)
         cmd, what = scoped_command(project["testCommand"], repo, ws["base"], self.s.test_scope)
-        with Timed(rec.dir, kind_of(project["testCommand"], cmd), step):  # the board fills the step's bar from earlier runs of this kind
-            res = self.s.runner.run(repo, cmd, project.get("junitGlob", "junit.xml"))
+        sha = _pinned_commit(repo)
+        res = _reused(rec, step, sha, cmd)
+        if res is not None:
+            what = f"{what} (not run again: same commit {sha[:8]} and same command as the last run, its results are reused)"
+        else:
+            with Timed(rec.dir, kind_of(project["testCommand"], cmd), step):  # the board fills the step's bar from earlier runs of this kind
+                res = self.s.runner.run(repo, cmd, project.get("junitGlob", "junit.xml"))
+            _keep_run(rec, step, sha, cmd, res)
         cases = [c for f in res.junit_files for c in parse_junit(f)]
         # The report shows method names only. Which criterion a test proves is in the Run's test map (see testmap); Runs whose tests still
         # carry @Tag or @DisplayName marks are read from the source as well.
@@ -357,6 +447,10 @@ class Builtins:
 
     def red_check(self, rec, inputs, params) -> dict:
         ws, criteria = inputs["workspace"], inputs["acceptanceCriteria"]
+        missing = _unlinked(rec, ws, criteria, _kinds(inputs), inputs.get("testMap"), "red-check")
+        if missing:
+            sha = _git(Path(ws["repo"]), "rev-parse", "HEAD")
+            return {"verdict": "fail", "reason": _unlinked_reason(missing), "redSha": sha, "checkedSha": sha}
         repo, res, cases, keep = self._run_tests(rec, ws, "red-check", inputs.get("testMap"))
         sha = _git(repo, "rev-parse", "HEAD")
         matrix = build_trace_matrix(criteria, [c for c in cases if keep(c)], _kinds(inputs))
@@ -367,6 +461,13 @@ class Builtins:
 
     def run_tests(self, rec, inputs, params) -> dict:
         ws, criteria, ticket = inputs["workspace"], inputs["acceptanceCriteria"], inputs["ticket"]
+        missing = _unlinked(rec, ws, criteria, _kinds(inputs), inputs.get("testMap"), "run-tests")
+        if missing:
+            matrix = build_trace_matrix(criteria, [], _kinds(inputs))
+            bundle = write_bundle(rec.dir / "evidence", run_id=rec.run["runId"], ticket=ticket["id"], criteria=criteria,
+                                  junit_files=[], matrix=matrix)
+            return {"verdict": "fail", "reason": _unlinked_reason(missing), "report": _summary([]), "evidence": str(bundle),
+                    "checkedSha": _git(Path(ws["repo"]), "rev-parse", "HEAD")}
         repo, res, cases, keep = self._run_tests(rec, ws, "run-tests", inputs.get("testMap"))
         matrix = build_trace_matrix(criteria, [c for c in cases if keep(c)], _kinds(inputs))
         bundle = write_bundle(rec.dir / "evidence", run_id=rec.run["runId"], ticket=ticket["id"], criteria=criteria,
@@ -403,7 +504,8 @@ class Builtins:
             return {"verdict": "pass", "reason": "", "checkedSha": head}
         waived = _waived_paths(inputs.get("waivers"), "guard")
         # three dots = from the merge base: tests the base branch gained later (merged in by a conflict fix) are not ours
-        protected = [f for f in _git(repo, "diff", "--name-only", f"origin/{ws['base']}...{red}").splitlines() if is_test_path(f)]
+        protected = [f for f in _git(repo, "diff", "--name-only", f"origin/{ws['base']}...{red}").splitlines()
+                     if is_test_path(f) and not _support_code(repo, red, f)]
         reference, conflicted, fork = merged_baseline(repo, f"origin/{ws['base']}", red) if protected else (red, set(), red)
         changed = []
         for f in (f for f in protected if f not in conflicted and f not in waived):

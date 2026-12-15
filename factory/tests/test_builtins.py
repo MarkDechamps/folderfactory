@@ -347,3 +347,24 @@ def test_unmarked_drops_only_criterion_marks():
     after = ['    @Test', '    void rejectsAbove720Hours() {']
     assert _unmarked(before) == _unmarked(after)
     assert _unmarked(['@Tag("slow")', 'assertThat(x).isEqualTo(5);']) != _unmarked(['assertThat(x).isEqualTo(5);'])
+
+
+def test_guard_does_not_lock_a_helper_the_ticket_must_build_but_locks_one_that_checks_something(env):
+    call, rec, *_ = env
+    ws = setup(call, rec)
+    repo = Path(ws["repo"])
+    d = repo / "src/test/java/io/x"
+    d.mkdir(parents=True)
+    (d / "WithClockProcessor.java").write_text("package io.x;\nclass WithClockProcessor {\n    Object handler() { return null; }\n}\n")
+    (d / "ShiftAssertions.java").write_text("package io.x;\nclass ShiftAssertions {\n    static void same(Object a, Object b) { assert a.equals(b); }\n}\n")
+    (d / "expected.json").write_text('{"hours": 8}\n')
+    red = commit_all(repo, "tests, with a stub the implementation fills in")
+    (d / "WithClockProcessor.java").write_text("package io.x;\nclass WithClockProcessor {\n    Object handler() { return new Object(); }\n}\n")
+    commit_all(repo, "implement the processor")
+    assert call("test-guard", {"workspace": ws, "redSha": red})["verdict"] == "pass"
+    (d / "ShiftAssertions.java").write_text("package io.x;\nclass ShiftAssertions {\n    static void same(Object a, Object b) { }\n}\n")
+    (d / "expected.json").write_text('{"hours": 9}\n')
+    commit_all(repo, "weaken the checks")
+    out = call("test-guard", {"workspace": ws, "redSha": red})
+    assert out["verdict"] == "fail" and "ShiftAssertions.java" in out["reason"] and "expected.json" in out["reason"]
+    assert "WithClockProcessor" not in out["reason"]

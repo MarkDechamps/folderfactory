@@ -508,3 +508,20 @@ def test_a_gate_shows_the_latest_assessment_with_its_question(tmp_path):
     assert Engine(FakeAgent()).run(rec) == "waiting_gate"
     question = json.loads((rec.dir / "gates" / "ask-1.json").read_text())["question"]
     assert question.startswith("Retry?") and "I recommend hours." in question
+
+
+def test_a_dispute_of_one_check_survives_another_check_passing(tmp_path):
+    """work -> tests (pass) -> guard (fail) -> loop: the worker disputes the guard's rule; the tests passing in between do not answer it."""
+    f = flow(
+        [node("start", impls=[emit()]), node("work", "agent", impls=[agent_impl()], outputs={"dispute": DISPUTE}),
+         node("tests", impls=[emit(verdict="pass")], outputs={"verdict": S}), node("guard", impls=[emit(verdict="fail")], outputs={"verdict": S}),
+         node("loop", "loop", maxAttempts=3), node("stop", "gate", outputs={"decision": {"enum": ["abort"]}})],
+        [{"from": "start", "to": "work"}, {"from": "work", "to": "tests"},
+         {"from": "tests", "to": "guard", "when": {"output": "verdict", "op": "eq", "value": "pass"}},
+         {"from": "guard", "to": "loop", "when": {"output": "verdict", "op": "eq", "value": "fail"}},
+         {"from": "loop", "to": "work", "when": {"route": "retry"}}, {"from": "loop", "to": "stop", "when": {"route": "exhausted"}}],
+    )
+    rec = make(tmp_path, f)
+    assert Engine(FakeAgent({"work": [{}, {"dispute": "this file is the implementation, not a test"}]})).run(rec) == "waiting_gate"
+    assert len(rec.attempts("guard")) == 2  # the second round's dispute ended the loop: no third round
+    assert rec.read_outputs("loop", 2)["route"] == "exhausted"

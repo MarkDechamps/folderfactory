@@ -226,7 +226,7 @@ def test_answering_a_missing_item_is_a_404(waiting):
 
 def test_ask_rejects_a_very_long_question_and_reports_a_failing_ai(waiting):
     client, agent, url = waiting
-    agent.ask = lambda run_id, prompt: (_ for _ in ()).throw(RuntimeError("model overloaded"))
+    agent.ask = lambda run_id, prompt, **_: (_ for _ in ()).throw(RuntimeError("model overloaded"))
     assert client.post(url + "/ask", json={"question": "x" * 2001}).status_code == 422
     r = client.post(url + "/ask", json={"question": "why?"})
     assert r.status_code == 502 and "model overloaded" in r.json()["detail"]

@@ -45,7 +45,7 @@ class ScriptedAgent:
         if nid == "plan":
             return AgentResult({"plan": "1. tests for AC-1, AC-2. 2. implement add()."})
         if nid == "test-first":
-            (repo / "test_calc.py").write_text(TEST_GREEN_AFTER)
+            (repo / "test_calc.py").write_text(TEST_GREEN_AFTER + ("" if n == 1 else f"\n# rewritten after the review, round {n}\n"))
             commit_all(repo, "test: acceptance tests")
             return AgentResult({"summary": "tests written"})
         if nid == "implement":
@@ -315,10 +315,11 @@ def test_the_tests_are_reviewed_before_they_are_locked_and_a_defect_sends_them_b
     assert rec.run["status"] == "succeeded", (rec.run.get("reason"), names(rec))
     seq = names(rec)
     assert seq.count("test-first") == 2 and seq.count("test-review") == 2 and seq.count("red-loop") == 1
-    # the reviewer's reason reached the agent that rewrites the tests, and the order is red check, then test review, then implementation
+    # the reviewer's reason reached the agent that rewrites the tests, and the order is test review, then red check, then implementation:
+    # the tests are reviewed before anything (a senior check included) can let them through to the implementation
     assert "AC-2 has no test" in agent.calls["test-first"][1]["reason"] and not agent.calls["test-first"][0].get("reason")
     first_pass = seq[seq.index("test-first"):]
-    assert first_pass.index("red-check") < first_pass.index("test-review") < first_pass.index("implement")
+    assert first_pass.index("test-review") < first_pass.index("red-check") < first_pass.index("implement")
 
 
 def test_the_final_review_never_sends_a_run_back_to_change_tests(world):
@@ -326,3 +327,28 @@ def test_the_final_review_never_sends_a_run_back_to_change_tests(world):
     flow = rec.flow()
     review = next(n for n in flow["nodes"] if n["id"] == "review")
     assert "locked" in review["implementations"][0]["prompt"]  # the final reviewer is told that tests can no longer change
+
+
+def test_a_changed_locked_test_goes_straight_to_the_senior_check_not_another_round(world):
+    rec, services, fake, remote = world
+
+    class WeakensATestFirst(ScriptedAgent):
+        def run(self, node, impl, inputs, attempt):
+            if node["id"] != "implement":
+                return super().run(node, impl, inputs, attempt)
+            self.calls.setdefault("implement", []).append(inputs)
+            repo = Path(inputs["workspace"]["repo"])
+            first = len(self.calls["implement"]) == 1
+            (repo / "calc.py").write_text(IMPLEMENTATION)
+            (repo / "test_calc.py").write_text(TEST_GREEN_AFTER.replace("== 5", "== 5 or True") if first else TEST_GREEN_AFTER)
+            commit_all(repo, "implement" if first else "restore the test")
+            return AgentResult({"summary": "done"})
+
+    agent = WeakensATestFirst(judgments=[{"decision": "retry", "judgment": "A locked test was loosened.",
+                                          "reason": "Restore test_calc.py exactly as the red check left it."}])
+    rec = drive(rec, agent, services)
+    assert rec.run["status"] == "succeeded", (rec.run.get("reason"), names(rec))
+    seq = names(rec)
+    after = seq[seq.index("guard"):]
+    assert after[:3] == ["guard", "judge-code-budget", "judge-code"]  # no implement round in between
+    assert "Restore test_calc.py" in agent.calls["implement"][1]["reason"]

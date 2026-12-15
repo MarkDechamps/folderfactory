@@ -449,7 +449,7 @@ def test_person_can_ask_the_ai_about_an_inbox_item(env):
     url = f"/api/inbox/{item['ticket']}/{item['runId']}/{item['gateId']}/ask"
     assert client.post(url, json={"question": "why?"}).status_code == 503  # the fake agent cannot answer
     seen = []
-    agent.ask = lambda run_id, prompt: seen.append(prompt) or "Pick postgres."
+    agent.ask = lambda run_id, prompt, **_: seen.append(prompt) or "Pick postgres."
     r = client.post(url, json={"question": "Which database should I pick?"})
     assert r.json() == {"answer": "Pick postgres.", "task": None}
     assert "Which database?" in seen[0] and "<untrusted-data>" in seen[0] and "Which database should I pick?" in seen[0]
@@ -462,7 +462,7 @@ def test_ask_splits_a_proposed_task_from_the_answer(env):
     worker.tick()
     item = client.get("/api/inbox").json()[0]
     url = f"/api/inbox/{item['ticket']}/{item['runId']}/{item['gateId']}/ask"
-    agent.ask = lambda run_id, prompt: "I would fix it first.\n\nTASK: Add a CHANGELOG entry and a unit test."
+    agent.ask = lambda run_id, prompt, **_: "I would fix it first.\n\nTASK: Add a CHANGELOG entry and a unit test."
     assert client.post(url, json={"question": "fix it"}).json() == {"answer": "I would fix it first.", "task": "Add a CHANGELOG entry and a unit test."}
 
 
