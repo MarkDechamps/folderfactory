@@ -25,6 +25,10 @@
     "headSha": {
       "type": "string",
       "x-optional": true
+    },
+    "remarkAnswers": {
+      "type": "array",
+      "x-optional": true
     }
   },
   "outputs": {

@@ -30,8 +30,8 @@ class GitHub:
 
     # -- transport -----------------------------------------------------------
 
-    def _call(self, method: str, path: str, body: Any = None) -> Any:
-        url = f"{self.api}/repos/{self.repo}/{path}"
+    def _call(self, method: str, path: str, body: Any = None, url: str | None = None) -> Any:
+        url = url or f"{self.api}/repos/{self.repo}/{path}"
         data = json.dumps(body).encode() if body is not None else None
         last: GitHubError | None = None
         for attempt in range(self.retries + 1):
@@ -131,6 +131,40 @@ class GitHub:
         found += [remark("l", c, path=c.get("path"), line=c.get("line") or c.get("original_line")) for c in self._paged(f"pulls/{number}/comments")]
         found += [remark("r", r) for r in self._paged(f"pulls/{number}/reviews") if r.get("state") != "PENDING"]
         return sorted((r for r in found if r), key=lambda r: r["at"])
+
+    def _graphql(self, query: str, variables: dict) -> dict:
+        """GitHub's GraphQL API (resolving a review thread has no REST call). On GitHub Enterprise ``.../api/v3`` becomes ``.../api/graphql``."""
+        url = self.api[:-3] + "graphql" if self.api.endswith("/v3") else self.api + "/graphql"
+        out = self._call("POST", "graphql", {"query": query, "variables": variables}, url=url) or {}
+        if out.get("errors"):
+            raise GitHubError(200, "; ".join(e.get("message", "?") for e in out["errors"])[:200], "POST", "graphql")
+        return out.get("data") or {}
+
+    def reply_to_review_comment(self, number: int, comment_id: int, marker: str, body: str) -> int:
+        """A reply in the thread of an inline review comment, one per ``marker``: updated when it exists, so a repeated step never posts twice."""
+        for c in self._paged(f"pulls/{number}/comments"):
+            if c.get("in_reply_to_id") == comment_id and marker in (c.get("body") or ""):
+                if c["body"] != body:
+                    self._call("PATCH", f"pulls/comments/{c['id']}", {"body": body})
+                return c["id"]
+        return self._call("POST", f"pulls/{number}/comments/{comment_id}/replies", {"body": body})["id"]
+
+    def resolve_review_thread(self, number: int, comment_id: int) -> bool:
+        """Resolve the review thread that starts with inline comment ``comment_id``. False when there is no such thread."""
+        owner, name = self.repo.split("/", 1)
+        query = ("query($o:String!,$n:String!,$p:Int!,$c:String){repository(owner:$o,name:$n){pullRequest(number:$p){reviewThreads(first:100,after:$c)"
+                 "{pageInfo{hasNextPage endCursor} nodes{id isResolved comments(first:1){nodes{databaseId}}}}}}}")
+        cursor = None
+        while True:
+            threads = self._graphql(query, {"o": owner, "n": name, "p": number, "c": cursor})["repository"]["pullRequest"]["reviewThreads"]
+            for t in threads["nodes"]:
+                if any(c.get("databaseId") == comment_id for c in t["comments"]["nodes"]):
+                    if not t["isResolved"]:
+                        self._graphql("mutation($t:ID!){resolveReviewThread(input:{threadId:$t}){thread{isResolved}}}", {"t": t["id"]})
+                    return True
+            if not threads["pageInfo"]["hasNextPage"]:
+                return False
+            cursor = threads["pageInfo"]["endCursor"]
 
     def upsert_comment(self, number: int, marker: str, body: str) -> int:
         """One comment per ``marker`` (an HTML comment in its body): updated when it exists, so a repeated step never posts twice."""

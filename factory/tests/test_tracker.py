@@ -116,7 +116,7 @@ def test_an_approved_tech_debt_ticket_is_created_as_the_configured_type_under_it
     t = JiraTracker(jira, {"project": "PROJ", "createType": "Task", "createParent": "PROJ-262"}, settings(tmp_path))  # both switches off
     assert t.create("A debt", "Why.\n\nHow.", ["tech debt"]) == {"key": "PROJ-900", "url": "https://example.atlassian.net/browse/PROJ-900"}
     [f] = [b["fields"] for b in posted]
-    assert f["issuetype"] == {"name": "Task"} and f["parent"] == {"key": "PROJ-262"} and f["labels"] == ["tech-debt"]
+    assert f["issuetype"] == {"name": "Task"} and f["parent"] == {"key": "PROJ-262"} and "labels" not in f
 
 
 def test_comments_switch_posts_one_comment_per_run_and_links_the_pr_without_moving_status(tmp_path):

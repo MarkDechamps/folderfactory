@@ -392,13 +392,14 @@ class JiraTracker:
 
     def create(self, title: str, body: str, labels: list[str]) -> dict:
         """Create the ticket a person approved in the Inbox (the tech-debt scout). That approval is the consent, so the Settings switches,
-        which are about updating existing tickets, do not apply. Type and parent come from project.json: ``createType``, ``createParent``."""
+        which are about updating existing tickets, do not apply. Type and parent come from project.json: ``createType``, ``createParent``.
+        ``labels`` is ignored: the team does not want the factory to put labels on Jira tickets."""
         same = self.jira.search(f'project = "{self.project}" AND statusCategory != Done AND summary ~ "\\"{title[:100]}\\""', ["summary"], 20)
         hit = next((i for i in same if i["fields"]["summary"].strip().lower() == title.strip().lower()), None)
         if hit is None:
             doc = markdown_adf(body)
             fields = {"project": {"key": self.project}, "summary": title, "description": doc,
-                      "issuetype": {"name": self.conf.get("createType", "Story")}, "labels": [re.sub(r"\s+", "-", l) for l in labels]}
+                      "issuetype": {"name": self.conf.get("createType", "Story")}}
             if self.conf.get("createParent"):
                 fields["parent"] = {"key": self.conf["createParent"]}
             hit = self.jira.call("POST", "issue", {"fields": fields})

@@ -27,7 +27,7 @@ def _where(r: dict) -> str:
 
 def reason(remarks: list[dict]) -> str:
     """What the implementing agent is told."""
-    listed = "\n".join(f"{i}. @{r['author']}{_where(r)} ({r['url']}):\n{r['body']}" for i, r in enumerate(remarks, 1))
+    listed = "\n".join(f"{i}. @{r['author']}{_where(r)} ({r['url']}), id {r['id']}:\n{r['body']}" for i, r in enumerate(remarks, 1))
     return ("People reviewed the pull request and wrote these remarks:\n\n" + listed + "\n\n"
             "Handle each remark. A correct remark is applied. In this round you may also change tests, the acceptance tests of this ticket "
             "included, when a correct remark asks for it (the guard allows it). A remark that is wrong, or that asks for nothing, changes nothing: "
@@ -36,7 +36,10 @@ def reason(remarks: list[dict]) -> str:
             "why, and who asked for it (the reviewer's name and the link of the remark). If you rename, move, add or remove an acceptance test, give "
             "the complete new `testMap`. A remark that asks to remove criterion ids from test code (@Tag, prefixes) is right: remove them, and "
             "make sure `testMap` links every criterion to its tests. In your summary, answer each remark by its number: what "
-            "you changed, or why you changed nothing. The factory posts that summary on the pull request, where people read it: "
+            "you changed, or why you changed nothing. Also give `remarkAnswers`: one entry per remark, "
+            "{\"id\": \"<the remark's id>\", \"applied\": true or false, \"answer\": \"one or two sentences: what you changed, or why you changed nothing\"}. "
+            "The factory posts each answer in the remark's own thread and closes the thread when `applied` is true, so set it only when the "
+            "remark is fully done. The factory posts the summary on the pull request, where people read it: "
             + plainwords.RULES)
 
 
@@ -47,4 +50,18 @@ def reply(run_id: str, remarks: list[dict], summary: str, sha: str) -> tuple[str
     body = (f"{marker}\n**What is happening:** the factory handled the review remarks below. The change is in commit {sha[:7]}.\n\n{who}\n\n"
             f"**What was done, per remark:**\n\n{(summary or '').strip() or 'The agent wrote no summary.'}\n\n"
             "**What you can do:** check the change. If something is still wrong, write a new remark: the factory picks it up within a minute.\n")
+    return marker, body
+
+
+def thread_reply(run_id: str, remark_id: str, answer: str, applied: bool, sha: str) -> tuple[str, str]:
+    """(marker, body) of the factory's answer in the thread of one remark. The marker keeps it one reply, and keeps the factory from taking
+    its own reply for a new remark (see ``GitHub.pr_remarks``)."""
+    marker = f"<!-- factory:reply run={run_id} remark={remark_id} -->"
+    answer = " ".join(answer.split())
+    if applied:
+        body = (f"{marker}\n**What is happening:** this remark is handled in commit {sha[:7]}.\n\n**What was done:** {answer}\n\n"
+                "**What you can do:** check the change. If it is not right yet, reply in this thread: the factory picks it up within a minute.\n")
+    else:
+        body = (f"{marker}\n**What is happening:** the factory looked at this remark and changed nothing for it.\n\n**Why:** {answer}\n\n"
+                "**What you can do:** if you still want the change, reply in this thread and say so: the factory picks it up within a minute.\n")
     return marker, body

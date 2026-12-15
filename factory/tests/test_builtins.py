@@ -321,3 +321,29 @@ def test_guard_catches_a_skip_inserted_right_above_a_new_test(env):
     commit_all(repo, "skip it")
     out = call("test-guard", {"workspace": ws, "redSha": red})
     assert out["verdict"] == "fail" and "test_calc.py (line" in out["reason"] and "Older tests" in out["reason"]
+
+
+def test_guard_lets_criterion_marks_be_taken_out_of_acceptance_tests(env):
+    # a reviewer asks for the AC ids to leave the test code; the test map links criteria to tests now, so the tests are unchanged
+    call, rec, *_ = env
+    ws = setup(call, rec)
+    repo = Path(ws["repo"])
+    (repo / "test_calc.py").write_text(TEST_GREEN_AFTER.replace("def test_adds_two", "def test_AC_1_adds_two"))
+    commit_all(repo, "tests")
+    red = call("red-check", {"workspace": ws, "acceptanceCriteria": ["AC-1", "AC-2"]})["redSha"]
+    (repo / "calc.py").write_text(IMPLEMENTATION)
+    commit_all(repo, "implement")
+    (repo / "test_calc.py").write_text(TEST_GREEN_AFTER)
+    commit_all(repo, "drop the AC prefix, as the reviewer asked")
+    assert call("test-guard", {"workspace": ws, "redSha": red})["verdict"] == "pass"
+    (repo / "test_calc.py").write_text(TEST_GREEN_AFTER.replace("== 5", "== 5 or True"))
+    commit_all(repo, "and weaken it")
+    assert call("test-guard", {"workspace": ws, "redSha": red})["verdict"] == "fail"
+
+
+def test_unmarked_drops_only_criterion_marks():
+    from factory.builtins import _unmarked
+    before = ['import org.junit.jupiter.api.Tag;', '    @Tag("AC-6")', '    @Tag("AC-7")', '    @Test', '    void AC_6_AC_7_rejectsAbove720Hours() {']
+    after = ['    @Test', '    void rejectsAbove720Hours() {']
+    assert _unmarked(before) == _unmarked(after)
+    assert _unmarked(['@Tag("slow")', 'assertThat(x).isEqualTo(5);']) != _unmarked(['assertThat(x).isEqualTo(5);'])

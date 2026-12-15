@@ -18,7 +18,7 @@ from typing import Any, Callable
 
 from . import proofkinds, remarks, runcontext, testmap
 from .evidence import build_trace_matrix, parse_junit, render_comment, render_pr_body, write_bundle
-from .github import GitHub
+from .github import GitHub, GitHubError
 from .sandbox import Mount, Profile, docker_run_args
 from .testscope import TestScope, scoped_command
 from .testtimes import Timed, kind_of
@@ -35,12 +35,47 @@ def _hunks(repo: Path, a: str, b: str, path: str) -> list[tuple[int, int, int, i
     return [(int(m[1]), int(m[2] or 1), int(m[3]), int(m[4] or 1)) for m in _HUNK.finditer(out)]
 
 
+_MARK_ANN = re.compile(r"@(?:[\w.]*\.)?(?:Tag|DisplayName)\(\s*\"[^\"]*\bAC[-_]?\d+[^\"]*\"\s*\)\s*")
+_MARK_PREFIX = re.compile(r"(?<![A-Za-z0-9])(?:AC_?\d+_)+")
+_TAG_IMPORT = re.compile(r"^\s*import\s+org\.junit\.jupiter\.api\.(?:Tag|DisplayName)\s*;\s*$")
+
+
+def _unmarked(lines: list[str]) -> list[str]:
+    """The lines without criterion marks: ``@Tag("AC-1")``, ``@DisplayName("AC-1: ...")``, ``AC_1_`` name prefixes and their imports.
+    Removing those changes no test: the test map links criteria to tests now (see testmap), and reviewers ask for them to go."""
+    out = []
+    for line in lines:
+        if _TAG_IMPORT.match(line):
+            continue
+        line = _MARK_PREFIX.sub("", _MARK_ANN.sub("", line))
+        if line.strip():
+            out.append(line.rstrip())
+    return out
+
+
+def _diff_hunks(repo: Path, a: str, b: str, path: str) -> list[tuple[int, int, list[str], list[str]]]:
+    """(old start, old count, old lines, new lines) of each change between two versions of one file."""
+    out: list[tuple[int, int, list[str], list[str]]] = []
+    for line in _git(repo, "diff", "--no-color", "--no-ext-diff", "-U0", a, b, "--", path).splitlines():
+        m = _HUNK.match(line)
+        if m:
+            out.append((int(m[1]), int(m[2] or 1), [], []))
+        elif out and line[:1] == "-" and not line.startswith("---"):
+            out[-1][2].append(line[1:])
+        elif out and line[:1] == "+" and not line.startswith("+++"):
+            out[-1][3].append(line[1:])
+    return out
+
+
 def _touched_test_lines(repo: Path, fork: str, reference: str, path: str) -> list[int]:
     """Lines the test-first step wrote in this file (as numbered in ``reference``) that were edited or deleted since, or that got a line
-    inserted between or right above them (an added ``@Disabled``). Edits to the rest of the file, such as older tests a new rule breaks, are allowed."""
+    inserted between or right above them (an added ``@Disabled``). Edits to the rest of the file, such as older tests a new rule breaks, are allowed,
+    and so is taking criterion marks out (see ``_unmarked``)."""
     written = {n for _os, _oc, ns, nc in _hunks(repo, fork, reference, path) for n in range(ns, ns + nc)}
     touched: set[int] = set()
-    for os_, oc, _ns, _nc in _hunks(repo, reference, "HEAD", path):
+    for os_, oc, old, new in _diff_hunks(repo, reference, "HEAD", path):
+        if _unmarked(old) == _unmarked(new):
+            continue
         if oc:
             touched |= written & set(range(os_, os_ + oc))
         elif os_ + 1 in written:  # inserted after line os_: inside the new test, or right above it
@@ -159,6 +194,20 @@ def checks_reason(c: dict) -> str:
 
 
 MARK_HELP = testmap.HELP
+
+
+def _seen_in_run(rec) -> list[str]:
+    """Every remark id this Run already handed over: the ``seenRemarks`` that earlier steps and merge-gate answers saved. Seen only grows."""
+    seen: list[str] = []
+    files = [*sorted((rec.dir / "nodes").glob("*/*/outputs/seenRemarks.json")), *sorted((rec.dir / "gates").glob("*.json"))]
+    for f in files:
+        try:
+            data = json.loads(f.read_text("utf-8"))
+        except (OSError, ValueError):
+            continue
+        ids = (data.get("answer") or {}).get("seenRemarks") if isinstance(data, dict) else data
+        seen += [i for i in (ids if isinstance(ids, list) else []) if isinstance(i, str) and i not in seen]
+    return seen
 
 
 def _red_sha(rec) -> str | None:
@@ -403,10 +452,14 @@ class Builtins:
         """Watch the PR until it can merge. Failed checks, merge conflicts and remarks people write on the PR are the factory's job: they go
         back to the fix loop. Remarks are not held until a "changes requested" review: each new one goes back as soon as it is seen."""
         gh, n = self.s.github, inputs["prNumber"]
-        seen = list(inputs.get("seenRemarks") or [])
+        # Flows saved before remarks were tracked do not hand seenRemarks to this step: without the fallback every look at the pull request
+        # would find the same remark "new" again and send the Run round the fix loop forever.
+        seen = list(inputs["seenRemarks"] or []) if "seenRemarks" in inputs else _seen_in_run(rec)
         if inputs.get("reviewRemarks"):  # the previous round handled remarks and its fix is pushed now: answer on the pull request
-            marker, body = remarks.reply(rec.run["runId"], inputs["reviewRemarks"], inputs.get("summary", ""), inputs.get("headSha") or gh.get_pr(n)["head"]["sha"])
+            sha = inputs.get("headSha") or gh.get_pr(n)["head"]["sha"]
+            marker, body = remarks.reply(rec.run["runId"], inputs["reviewRemarks"], inputs.get("summary", ""), sha)
             gh.upsert_comment(n, marker, body)
+            self._answer_in_threads(rec, n, inputs["reviewRemarks"], inputs.get("remarkAnswers"), sha)
 
         def result(state: str, reason: str = "", failed: list | None = None, handed: list | None = None) -> dict:
             return {"state": state, "failed": failed or [], "reason": reason, "reviewRemarks": handed or [], "seenRemarks": remarks.seen_after(seen, handed or [])}
@@ -430,6 +483,24 @@ class Builtins:
             if not last_poll:
                 self.s.sleep(self.s.poll_interval)
         return result("needs-human", f"timed out waiting for checks after {self.s.max_polls} polls")
+
+    def _answer_in_threads(self, rec, n: int, handed: list[dict], answers: object, sha: str) -> None:
+        """Each inline remark gets the agent's answer in its own thread; a remark the agent says it fully applied gets its thread resolved.
+        Answers are matched by remark id, so an answer from an earlier round never lands on a new remark. Conversation comments and review
+        texts have no thread: the summary comment answers them. A failure here is logged, never fatal: the summary is already posted."""
+        by_id = {a["id"]: a for a in (answers if isinstance(answers, list) else []) if isinstance(a, dict) and isinstance(a.get("id"), str)}
+        for r in handed:
+            a = by_id.get(r["id"])
+            if not r["id"].startswith("l") or not a or not str(a.get("answer") or "").strip():
+                continue
+            comment_id = int(r["id"][1:])
+            marker, body = remarks.thread_reply(rec.run["runId"], r["id"], str(a["answer"]), a.get("applied") is True, sha)
+            try:
+                self.s.github.reply_to_review_comment(n, comment_id, marker, body)
+                if a.get("applied") is True:
+                    self.s.github.resolve_review_thread(n, comment_id)
+            except GitHubError as e:
+                print(f"could not answer remark {r['id']} in its thread on PR #{n}: {e}", flush=True)
 
     def _conflict_instructions(self, pr: dict, ws: dict | None) -> str:
         """What the fix loop's agent is told when the branch conflicts with its base. The base is refreshed first, so the agent can merge it offline."""

@@ -273,6 +273,62 @@ def test_a_remark_on_the_pr_goes_back_to_the_agent_and_the_factory_answers_it_on
     assert "<!-- factory:" in answer and "@alice: https://gh/r5" in answer and "1. Renamed it." in answer and "abcdef1" in answer
 
 
+def test_the_factory_answers_inline_remarks_in_their_thread_and_resolves_the_applied_ones(env):
+    call, rec, remote, fake, sleeps, services = env
+    _open_pr(call, rec, fake)
+    fake.review_comments[1] = [{"id": 5, "body": "Drop the AC prefixes.", "user": _person(), "html_url": "https://gh/r5", "path": "t.py", "line": 3,
+                                "created_at": "2026-12-14T10:00:00Z"},
+                               {"id": 6, "body": "Use a record here.", "user": _person(), "html_url": "https://gh/r6", "path": "c.py", "line": 9,
+                                "created_at": "2026-12-14T10:01:00Z"}]
+    fake.issues[1]["comments"].append({"id": 7, "body": "Looks fine overall.", "user": _person(), "created_at": "2026-12-14T10:02:00Z"})
+    out = call("follow-up", {"prNumber": 1})
+    assert "id l5" in out["reason"] and "remarkAnswers" in out["reason"]
+    answers = [{"id": "l5", "applied": True, "answer": "The test names no longer start with AC_."},
+               {"id": "l6", "applied": False, "answer": "A record cannot extend the base class this uses."},
+               {"id": "c7", "applied": True, "answer": "Thanks."},
+               {"id": "l99", "applied": True, "answer": "From an earlier round."}]
+    after = {"prNumber": 1, "seenRemarks": out["seenRemarks"], "reviewRemarks": out["reviewRemarks"], "summary": "1. Done. 2. Not done. 3. Thanks.",
+             "remarkAnswers": answers, "headSha": "abcdef123"}
+    assert call("follow-up", after)["state"] == "ready"  # the factory's own replies are not new remarks
+    call("follow-up", after)  # repeated step: still one reply per thread
+    replies = {c["in_reply_to_id"]: c["body"] for c in fake.review_comments[1] if c.get("in_reply_to_id")}
+    assert len([c for c in fake.review_comments[1] if c.get("in_reply_to_id")]) == 2
+    assert "<!-- factory:reply" in replies[5] and "commit abcdef1" in replies[5] and "no longer start with AC_" in replies[5]
+    assert "changed nothing" in replies[6] and "cannot extend" in replies[6] and "**What you can do:**" in replies[6]
+    assert fake.resolved == {5}  # only the applied inline remark; the rejected one stays open for the reviewer
+
+
+def test_a_thread_reply_that_github_refuses_does_not_stop_the_follow_up(env):
+    call, rec, remote, fake, sleeps, services = env
+    _open_pr(call, rec, fake)
+    fake.review_comments[1] = [{"id": 5, "body": "Rename it.", "user": _person(), "html_url": "https://gh/r5", "path": "t.py", "line": 3,
+                                "created_at": "2026-12-14T10:00:00Z"}]
+    out = call("follow-up", {"prNumber": 1})
+    after = {"prNumber": 1, "seenRemarks": out["seenRemarks"], "reviewRemarks": out["reviewRemarks"], "summary": "1. Renamed.",
+             "remarkAnswers": [{"id": "l5", "applied": True, "answer": "Renamed."}], "headSha": "abcdef123"}
+    real = fake._graphql
+    fake._graphql = lambda body: (200, {"errors": [{"message": "Resource not accessible by integration"}]})
+    try:
+        assert call("follow-up", after)["state"] == "ready"
+    finally:
+        fake._graphql = real
+    assert fake.resolved == set() and any(c.get("in_reply_to_id") == 5 for c in fake.review_comments[1])
+
+
+def test_a_run_whose_flow_does_not_pass_seen_remarks_still_hands_a_remark_over_only_once(env):
+    # flows saved before remark tracking call the PR step with prNumber alone: the step reads what it saw from the Run itself
+    call, rec, remote, fake, sleeps, services = env
+    _open_pr(call, rec, fake)
+    fake.review_comments[1] = [{"id": 5, "body": "Rename it.", "user": _person(), "html_url": "https://gh/r5", "path": "t.py", "line": 3,
+                                "created_at": "2026-12-14T10:00:00Z"}]
+    out = call("follow-up", {"prNumber": 1})
+    assert out["state"] == "needs-fix"
+    saved = rec.dir / "nodes" / "follow-up" / "1" / "outputs"
+    saved.mkdir(parents=True)
+    (saved / "seenRemarks.json").write_text(json.dumps(out["seenRemarks"]))
+    assert call("follow-up", {"prNumber": 1})["state"] == "ready"
+
+
 def test_bots_the_factory_itself_and_empty_reviews_are_not_remarks(env):
     call, rec, remote, fake, sleeps, services = env
     _open_pr(call, rec, fake)

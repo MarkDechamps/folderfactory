@@ -13,6 +13,7 @@ class FakeGitHub:
         self.checks = {}  # sha -> list of check-run dicts
         self.review_comments = {}  # pr number -> inline review comments
         self.reviews = {}  # pr number -> reviews
+        self.resolved = set()  # ids of the inline comments whose review thread is resolved
         self.annotations = {}  # check-run id -> annotations
         self.next_id = 1000
         self.requests = []
@@ -61,9 +62,21 @@ class FakeGitHub:
             pr["head"]["sha"] = self.resolve_head(pr["head"]["ref"])
         return pr
 
+    def _graphql(self, body):
+        """Just enough of GitHub's GraphQL API for review threads: one thread per top-level inline comment."""
+        v = body.get("variables") or {}
+        if body["query"].startswith("mutation"):
+            self.resolved.add(int(v["t"][1:]))
+            return 200, {"data": {"resolveReviewThread": {"thread": {"isResolved": True}}}}
+        tops = [c for c in self.review_comments.get(v["p"], []) if not c.get("in_reply_to_id")]
+        nodes = [{"id": f"T{c['id']}", "isResolved": c["id"] in self.resolved, "comments": {"nodes": [{"databaseId": c["id"]}]}} for c in tops]
+        return 200, {"data": {"repository": {"pullRequest": {"reviewThreads": {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": nodes}}}}}
+
     def route(self, method, path, body):
         path, _, query = path.partition("?")
         q = dict(p.split("=", 1) for p in query.split("&") if "=" in p)
+        if path == "/graphql":
+            return self._graphql(body)
         m = re.fullmatch(r"/repos/([^/]+)/([^/]+)/(.*)", path)
         if not m:
             return 404, {"message": "no"}
@@ -140,6 +153,19 @@ class FakeGitHub:
             items = (self.review_comments if m2.group(2) == "comments" else self.reviews).get(int(m2.group(1)), [])
             page = int(q.get("page", "1")); per = int(q.get("per_page", "30"))
             return 200, items[(page - 1) * per: page * per]
+        m2 = re.fullmatch(r"pulls/(\d+)/comments/(\d+)/replies", rest)
+        if m2 and method == "POST":
+            self.next_id += 1
+            c = {"id": self.next_id, "body": body["body"], "in_reply_to_id": int(m2.group(2)), "user": {"login": "factory", "type": "User"},
+                 "created_at": "2026-12-15T10:00:00Z"}
+            self.review_comments.setdefault(int(m2.group(1)), []).append(c)
+            return 201, c
+        m2 = re.fullmatch(r"pulls/comments/(\d+)", rest)
+        if m2 and method == "PATCH":
+            for c in (c for cs in self.review_comments.values() for c in cs if c["id"] == int(m2.group(1))):
+                c.update(body)
+                return 200, c
+            return 404, {"message": "Not Found"}
         m2 = re.fullmatch(r"pulls/(\d+)/merge", rest)
         if m2 and method == "PUT":
             pr = self.prs[int(m2.group(1))]

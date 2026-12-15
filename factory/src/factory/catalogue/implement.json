@@ -42,6 +42,11 @@
       "type": "string",
       "x-optional": true,
       "description": "only when a factory rule is wrong for this ticket: which rule, and why"
+    },
+    "remarkAnswers": {
+      "type": "array",
+      "x-optional": true,
+      "description": "only after PR remarks: [{\"id\": \"<remark id>\", \"applied\": true|false, \"answer\": \"what was done, or why not\"}]"
     }
   },
   "implementations": [
