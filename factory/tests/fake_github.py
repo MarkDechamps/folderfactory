@@ -65,6 +65,16 @@ class FakeGitHub:
     def _graphql(self, body):
         """Just enough of GitHub's GraphQL API for review threads: one thread per top-level inline comment."""
         v = body.get("variables") or {}
+        if "pullRequests(" in body["query"]:  # the repository's pull requests, newest update first, two per page
+            prs = sorted(self.prs.values(), key=lambda p: p.get("updatedAt", ""), reverse=True)
+            start = int(v.get("c") or 0)
+            nodes = [{"number": p["number"], "url": p["html_url"], "title": p.get("title", ""), "headRefName": p.get("head", {}).get("ref", ""),
+                      "isDraft": bool(p.get("draft")), "merged": bool(p.get("merged")), "updatedAt": p.get("updatedAt", ""),
+                      "state": "MERGED" if p.get("merged") else "CLOSED" if p["state"] == "closed" else "OPEN",
+                      "latestReviews": {"nodes": [{"state": r["state"]} for r in self.reviews.get(p["number"], [])]}} for p in prs[start:start + 2]]
+            more = start + 2 < len(prs)
+            return 200, {"data": {"repository": {"pullRequests": {"pageInfo": {"hasNextPage": more, "endCursor": str(start + 2) if more else None},
+                                                                  "nodes": nodes}}}}
         if "isDraft" in body["query"]:  # pull request states, several per query (aliases p<number>)
             out = {}
             for n in map(int, re.findall(r"p(\d+):pullRequest", body["query"])):

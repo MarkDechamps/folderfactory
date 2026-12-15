@@ -94,8 +94,11 @@ both off until switched on. With comments off, the comment it would have posted 
 A tech-debt ticket is created when a person presses "Create ticket" in the Inbox, whatever the two switches say; "Create ticket and pick it
 up" also picks the new ticket up once it exists (as the Issues tab does). **On pick-up, assign the ticket to me and move it to its working
 status** (on by default) assigns a picked-up ticket to the account of the Jira credentials and moves it to `statuses.started`; a failure is a
-warning, never a refused pick-up. The **Ticket status** tab lists tickets whose status does not match their pull request (open, draft or
-approved: `prOpened`; merged: `statuses.merged`, else any done status, fixed with Jira's first move to a done status) and fixes one at a time.
+warning, never a refused pick-up. The **Ticket status** tab checks every ticket of the open sprint (`"ticketStatusJql"` replaces that search; the sprint's
+name comes from `"sprintField"`, default `customfield_10020`) against the pull request that names its key in its title or branch, or that
+the factory opened for it. It lists the mismatches (open, draft or approved: `prOpened`; merged: `statuses.merged`, else any done status,
+fixed with Jira's first move to a done status; a ticket in review or done without a pull request) and fixes one at a time. One refresh: one
+paged Jira search, one GitHub call per 100 pull requests updated in the last 60 days (`src/factory/usecases/ticketstatus.py`).
 
 Private Maven repositories (needs `"runnerNetwork": "proxy"` and `"buildCaches": {"mvn": "/cache"}`):
 

@@ -159,10 +159,10 @@ export type Size = { files: number; added: number; removed: number };
 /** A Jira ticket whose status does not match its pull request (Ticket status tab). */
 export type TicketStatusRow = {
   key: string; title: string; url: string; assignee: string | null; status: string;
-  prState: "open" | "draft" | "approved" | "merged" | "closed"; prNumber: number; prUrl: string; runId: string;
+  prState: "open" | "draft" | "approved" | "merged" | "closed" | null; prNumber: number | null; prUrl: string | null; runId: string | null;
   matches: boolean; target: string | null; note: string | null;
 };
-export type TicketStatusList = { rows: TicketStatusRow[]; checked: number; mergedRule: string };
+export type TicketStatusList = { rows: TicketStatusRow[]; sprint: string | null; checked: number; mismatched: number; mergedRule: string; githubCalls: number };
 export const getTicketStatus = () => fetch("/api/ticket-status").then((r) => json<TicketStatusList>(r));
 export const fixTicketStatus = (key: string) =>
   fetch(`/api/ticket-status/${encodeURIComponent(key)}/fix`, { method: "POST" }).then((r) => json<TicketStatusRow>(r));
