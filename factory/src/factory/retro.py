@@ -9,9 +9,10 @@ import re
 from pathlib import Path
 from typing import Callable
 
-from .runrecord import RunRecord
+from .runrecord import FINISHED, RunRecord
 
-TERMINAL_FOR_RETRO = {"succeeded", "failed", "aborted"}
+# finished Runs worth looking back on: not a Run a person stopped, nor the states that only come after a merge
+TERMINAL_FOR_RETRO = FINISHED - {"cancelled", "reverted", "proven"}
 MAX_LESSONS, MAX_LEN, KEEP_LINES = 5, 300, 40
 
 

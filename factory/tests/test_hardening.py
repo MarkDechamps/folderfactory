@@ -1,7 +1,7 @@
 import subprocess
 
 from factory.evidence import _md, render_comment
-from factory.workspace import _git, _git_env, changed_protected_paths, diff_summary
+from factory.workspace import git, git_env, changed_protected_paths, diff_summary
 
 
 def test_evidence_text_from_agents_is_inert():
@@ -16,7 +16,7 @@ def test_evidence_text_from_agents_is_inert():
 def test_git_calls_never_see_engine_credentials(monkeypatch):
     monkeypatch.setenv("FACTORY_GITHUB_TOKEN", "secret")
     monkeypatch.setenv("SOME_API_KEY", "secret")
-    env = _git_env()
+    env = git_env()
     assert "FACTORY_GITHUB_TOKEN" not in env and "SOME_API_KEY" not in env
 
 

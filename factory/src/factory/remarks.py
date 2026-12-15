@@ -6,6 +6,8 @@ A remark is ``{id, author, url, body, at}`` plus ``path`` and ``line`` for an in
 
 from __future__ import annotations
 
+import json
+
 from . import plainwords
 
 
@@ -17,6 +19,20 @@ def unseen(remarks: list[dict], seen: list | None) -> list[dict]:
 
 def seen_after(seen: list | None, remarks: list[dict]) -> list[str]:
     return [*(seen or []), *(r["id"] for r in remarks if r["id"] not in set(seen or []))]
+
+
+def seen_in_run(rec) -> list[str]:
+    """Every remark id this Run already handed over: the ``seenRemarks`` that earlier steps and merge-gate answers saved. Seen only grows."""
+    seen: list[str] = []
+    files = [*sorted((rec.dir / "nodes").glob("*/*/outputs/seenRemarks.json")), *sorted((rec.dir / "gates").glob("*.json"))]
+    for f in files:
+        try:
+            data = json.loads(f.read_text("utf-8"))
+        except (OSError, ValueError):
+            continue
+        ids = (data.get("answer") or {}).get("seenRemarks") if isinstance(data, dict) else data
+        seen += [i for i in (ids if isinstance(ids, list) else []) if isinstance(i, str) and i not in seen]
+    return seen
 
 
 def _where(r: dict) -> str:

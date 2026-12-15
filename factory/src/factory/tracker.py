@@ -22,6 +22,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from . import settings
 from .evidence import plain_evidence
 from .github import GitHub, publish_evidence
 
@@ -34,12 +35,7 @@ class TicketPolicy:
         self.path = Path(settings_path) if settings_path else None
 
     def _get(self, key: str) -> bool:
-        if self.path is None:
-            return True
-        try:
-            return bool(json.loads(self.path.read_text("utf-8")).get(key, False))
-        except (OSError, ValueError, AttributeError):
-            return False
+        return True if self.path is None else settings.value(self.path, key)
 
     @property
     def comments(self) -> bool:

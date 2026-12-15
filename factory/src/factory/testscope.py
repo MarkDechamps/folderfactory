@@ -9,11 +9,11 @@ The selection works for Maven (``-Dtest=``). Any other test command always runs 
 
 from __future__ import annotations
 
-import json
 import re
 from pathlib import Path
 
-from .workspace import _git
+from . import settings
+from .workspace import branch_changes
 
 _SOURCE = re.compile(r"^(?:.*/)?src/(?:main|test)/(?:java|kotlin)/(.+)/[^/]+\.(?:java|kt)$")
 _TEST_SOURCE = re.compile(r"^(?:.*/)?src/test/(?:java|kotlin)/.+/([^/]+)\.(?:java|kt)$")
@@ -29,12 +29,7 @@ class TestScope:
         self.path = Path(settings_path) if settings_path else None
 
     def _get(self, key: str) -> bool:
-        if self.path is None:
-            return True
-        try:
-            return bool(json.loads(self.path.read_text("utf-8")).get(key, False))
-        except (OSError, ValueError, AttributeError):
-            return False
+        return True if self.path is None else settings.value(self.path, key)
 
     @property
     def full(self) -> bool:
@@ -49,14 +44,10 @@ def is_maven(command: list[str]) -> bool:
     return any(Path(a).name in ("mvn", "mvnw", "mvnw.cmd") for a in command[:2])
 
 
-def _changed(repo: Path, base: str) -> list[str]:
-    return _git(repo, "diff", "--name-only", f"origin/{base}...HEAD", check=False).splitlines()
-
-
 def changed_test_classes(repo: Path, base: str) -> list[str]:
     """Simple names of the test classes the branch added or changed (deleted files are left out: there is nothing to run)."""
     out = []
-    for f in _changed(repo, base):
+    for f in branch_changes(repo, base):
         m = _TEST_SOURCE.match(f)
         if m and (repo / f).exists() and m.group(1) not in out:
             out.append(m.group(1))
@@ -84,7 +75,7 @@ def touched_modules(repo: Path, base: str) -> list[str]:
     if not root:
         return []
     out = []
-    for f in _changed(repo, base):
+    for f in branch_changes(repo, base):
         m = _SOURCE.match(f)
         if m and m.group(1).startswith(root + "/"):
             module = root + "/" + m.group(1)[len(root) + 1:].split("/")[0]

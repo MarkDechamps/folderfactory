@@ -8,7 +8,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
-from .. import plainwords
+from .. import plainwords, remarks
 from ..engine import answer_gate, answer_input, replay
 from ..runcontext import decisions
 from ..runrecord import RunRecord, list_runs
@@ -209,11 +209,10 @@ class AskAboutInboxItem:
 
     def _pull_request_now(self, rec: RunRecord, outputs: dict) -> dict:
         """The facts a merge decision turns on, short and complete, ahead of the long step results."""
-        from ..builtins import _seen_in_run
         follow = outputs.get("follow-up") or {}
         proof = proof_rows(outputs) or []
         return {"githubChecksAndRemarks": "all green, no open remarks" if follow.get("state") == "ready" else follow.get("state") or "unknown",
-                "remarksFromPeopleHandled": len(_seen_in_run(rec)), "remarksStillOpen": len(follow.get("reviewRemarks") or []),
+                "remarksFromPeopleHandled": len(remarks.seen_in_run(rec)), "remarksStillOpen": len(follow.get("reviewRemarks") or []),
                 "criteriaProven": f"{sum(r['verdict'] in ('pass', 'review') for r in proof)} of {len(proof)}",
                 "tests": (outputs.get("verify") or {}).get("verdict"), "codeReview": (outputs.get("review") or {}).get("verdict"),
                 "approvalByColleagues": self.check_approval.execute(outputs) if self.check_approval is not None else None}

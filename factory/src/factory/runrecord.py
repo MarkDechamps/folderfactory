@@ -25,6 +25,8 @@ RUN_STATES = {
     "queued", "running", "waiting_gate", "waiting_input", "paused_limit", "paused_manual",
     "retrying", "failed", "succeeded", "following_up", "proven", "reverted", "cancelled", "aborted",
 }
+# A Run in one of these states is over: the engine never runs it again (a person may resume a failed or stopped one, which queues it).
+FINISHED = frozenset({"succeeded", "failed", "cancelled", "reverted", "proven", "aborted"})
 ATTEMPT_STATES = {"pending", "running", "succeeded", "failed", "skipped", "interrupted"}
 
 
@@ -125,7 +127,6 @@ class RunRecord:
         self.dir = Path(dir)
         self.run = run
         self.fs = fs
-        self._next_seq: int | None = None
 
     # -- construction -------------------------------------------------------
 
@@ -200,15 +201,39 @@ class RunRecord:
 
     def _append_event(self, type_: str, data: dict | None = None) -> None:
         p = self._events_path
-        if p.exists():
-            events, good = self._scan_events()
-            if good != p.stat().st_size:
-                self.fs.truncate(p, good)  # repair a torn tail before appending
-            seq = (events[-1]["seq"] if events else 0) + 1
-        else:
-            seq = 1
+        seq = self._last_seq(p) + 1 if p.exists() else 1
         event = {"seq": seq, "ts": now(), "type": type_, "data": data or {}}
         self.fs.append(p, (json.dumps(event, sort_keys=True) + "\n").encode())
+
+    def _last_seq(self, p: Path) -> int:
+        """The seq of the last intact event, read from the end of the file (another RunRecord of the same Run may have appended since
+        this one last did). A torn trailing line is cut off first, so the next event starts on a line of its own."""
+        with open(p, "rb") as f:
+            size = f.seek(0, 2)
+            chunk, tail = 4096, b""
+            while True:
+                start = max(0, size - chunk)
+                f.seek(start)
+                tail = f.read(size - start)
+                cut = tail.rfind(b"\n")
+                if cut == -1 and start > 0:
+                    chunk *= 4
+                    continue
+                good = start + cut + 1 if cut != -1 else 0  # end of the intact prefix
+                prev = tail.rfind(b"\n", 0, cut) if cut != -1 else -1
+                if cut != -1 and prev == -1 and start > 0:
+                    chunk *= 4  # the last intact line does not fit in the chunk yet
+                    continue
+                break
+        if good != size:
+            self.fs.truncate(p, good)  # repair a torn tail before appending
+        if good == 0:
+            return 0
+        last = tail[prev + 1:cut]
+        try:
+            return int(json.loads(last)["seq"])
+        except (ValueError, KeyError, TypeError) as e:
+            raise ValueError(f"{p}: corrupt event at byte {start + prev + 1}: {e}") from e
 
     # -- run.json -----------------------------------------------------------
 
