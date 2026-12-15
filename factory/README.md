@@ -106,10 +106,15 @@ A tech-debt ticket is created when a person presses "Create ticket" in the Inbox
 up" also picks the new ticket up once it exists (as the Issues tab does). **On pick-up, assign the ticket to me and move it to its working
 status** (on by default) assigns a picked-up ticket to the account of the Jira credentials and moves it to `statuses.started`; a failure is a
 warning, never a refused pick-up. The **Ticket status** tab checks every ticket of the open sprint (`"ticketStatusJql"` replaces that search; the sprint's
-name comes from `"sprintField"`, default `customfield_10020`) against the pull request that names its key in its title or branch, or that
-the factory opened for it. It lists the mismatches (open, draft or approved: `prOpened`; merged: `statuses.merged`, else any done status,
-fixed with Jira's first move to a done status; a ticket in review or done without a pull request) and fixes one at a time. One refresh: one
-paged Jira search, one GitHub call per 100 pull requests updated in the last 60 days (`src/factory/usecases/ticketstatus.py`).
+name comes from `"sprintField"`, default `customfield_10020`), with its Jira subtasks, against the pull requests that name a key in their
+title or branch, or that the factory opened. A pull request closed without merging counts as not there. A ticket without subtasks follows its
+pull request (open, draft or approved: `prOpened`; merged: `statuses.merged`, one name or a list, else any done status; a ticket in
+`prOpened` without a pull request is listed to check by hand). A ticket with subtasks follows them: work left (a subtask without a pull
+request that is not finished) means `started`, only open pull requests left means `prOpened`, everything merged or closed means
+`statuses.merged`. Tickets in a status of `"ticketStatusIgnore"` (a list, for example `["Acceptance test", "Afgewezen", "Afgesloten"]`) are
+left out. A parent is listed with its subtasks under it; a fix moves one ticket, to the first name of `statuses.merged` or Jira's first move
+to a done status. One refresh: one paged Jira search, one for parents outside the sprint and one for the subtasks, one GitHub call per 100
+pull requests updated in the last 60 days (`src/factory/usecases/ticketstatus.py`).
 
 Private Maven repositories (needs `"runnerNetwork": "proxy"` and `"buildCaches": {"mvn": "/cache"}`):
 
