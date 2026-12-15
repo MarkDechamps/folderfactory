@@ -130,3 +130,15 @@ def test_merge_is_pinned_to_the_approved_head(gh):
     assert fake.prs[pr["number"]].get("merged") is not True
     assert client.merge_pr(pr["number"], pr["head"]["sha"]) is True
     assert fake.prs[pr["number"]]["merged"] is True
+
+
+def test_pr_approval_counts_each_reviewers_latest_decision(gh):
+    client, fake = gh
+    fake.reviews[3] = []
+    assert client.pr_approval(3) == {"state": "waiting", "approvedBy": [], "changesBy": []}
+    fake.reviews[3] = [{"id": 1, "state": "COMMENTED", "user": {"login": "bob"}},
+                       {"id": 2, "state": "CHANGES_REQUESTED", "user": {"login": "ann"}}]
+    assert client.pr_approval(3)["state"] == "changes_requested" and client.pr_approval(3)["changesBy"] == ["ann"]
+    fake.reviews[3].append({"id": 3, "state": "APPROVED", "user": {"login": "ann"}})  # ann changed her mind
+    fake.reviews[3].append({"id": 4, "state": "COMMENTED", "user": {"login": "ann"}})  # a later comment is no decision
+    assert client.pr_approval(3) == {"state": "approved", "approvedBy": ["ann"], "changesBy": []}

@@ -16,6 +16,7 @@ export type InboxItem = {
   summary: string | null;
   createdAt: string;
   merge: { ok: boolean; reason: string | null } | null;
+  approval?: Approval | null;
   blocked?: boolean;
   ticketBody?: string | null;
   overlaps?: { ticket: string; runId: string; status: string; files: string[]; total: number; fromChanges: boolean }[] | null;
@@ -24,7 +25,11 @@ export type InboxItem = {
 };
 
 export type HistoryItem = { at: string; endedAt: string | null; what: string; result: string; state: string };
+/** Did colleagues approve the pull request on GitHub? Shown, never a condition for merging here. */
+export type Approval = { state: "approved" | "waiting" | "changes_requested" | "unknown"; approvedBy: string[]; changesBy: string[]; reason?: string };
+
 export type RunSummary = {
+  approval?: Approval | null;
   history?: HistoryItem[];
   ticket: string;
   ticketTitle?: string | null;

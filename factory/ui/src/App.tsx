@@ -1,7 +1,14 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import logoTop from "./logo-top.svg";
 import logoBottom from "./logo-bottom.svg";
-import { answer, askAbout, explain, getGlossary, GlossaryEntry, getInbox, getIssues, getRuns, resumeRun, stopRun, getSettings, setMaxWorkers, setAutoMerge, setTestScope, setWaitOnOverlap, setTicketUpdates, HistoryItem, InboxItem, Size, Issue, pickIssue, RunSummary, scoutTechDebt } from "./api";
+import moodCheer from "./mascot/cheer.png";
+import moodIdle from "./mascot/idle.png";
+import moodKing from "./mascot/king.png";
+import moodSad from "./mascot/sad.png";
+import moodThink from "./mascot/think.png";
+import moodWave from "./mascot/wave.png";
+import waveVideo from "./mascot/wave.mp4";
+import { Approval, answer, askAbout, explain, getGlossary, GlossaryEntry, getInbox, getIssues, getRuns, resumeRun, stopRun, getSettings, setMaxWorkers, setAutoMerge, setTestScope, setWaitOnOverlap, setTicketUpdates, HistoryItem, InboxItem, Size, Issue, pickIssue, RunSummary, scoutTechDebt } from "./api";
 
 function usePoll<T>(load: () => Promise<T>, ms = 2000): [T | null, string | null, () => void] {
   const [data, setData] = useState<T | null>(null);
@@ -499,6 +506,7 @@ function GateCard({ item, done }: { item: InboxItem; done: () => void }) {
               placeholder="Needed when you ask for changes: say what should be different" />
           </>}
           {item.merge && !item.merge.ok && <p className="error" data-testid="cannot-merge">Cannot merge: {item.merge.reason}</p>}
+          {item.approval && <ApprovalNote a={item.approval} />}
           <div className="choices">
             {choice[1].enum!.filter((opt) => opt !== "merge" || !item.merge || item.merge.ok).map((opt) => {
               const c = CHOICE[opt] ?? { label: opt, tone: "secondary" as const };
@@ -639,6 +647,60 @@ function StatusPill({ status, testid }: { status: string; testid?: string }) {
       {status === "queued" && <span className="queuedot" title="Queued: waiting for a free worker" />}
       {label}
     </span>
+  );
+}
+
+const names = (who: string[]) => who.map((w) => "@" + w).join(", ");
+
+/** Whether colleagues approved the pull request: a warning while they have not, never a block. */
+function ApprovalNote({ a }: { a: Approval }) {
+  if (a.state === "approved") return <p className="approved" data-testid="approval">✓ <b>Approved on GitHub</b> by {names(a.approvedBy)}.</p>;
+  if (a.state === "unknown") return <p className="muted" data-testid="approval">Could not check the approval on GitHub. {a.reason}</p>;
+  return (
+    <div className="warnbox" data-testid="approval" role="alert">
+      {a.state === "changes_requested"
+        ? <><b>⚠ {names(a.changesBy)} asked for changes on GitHub.</b> Read their review before you merge.</>
+        : <><b>⚠ No colleague has approved the pull request yet.</b> It does not block the merge here, but the team usually approves on GitHub first.</>}
+    </div>
+  );
+}
+
+/** What a card at the merge step says: it waits for colleagues until the pull request is approved, then for you. */
+function MergeLine({ a }: { a: Approval | null | undefined }) {
+  if (a?.state === "approved") return <div className="needs" data-testid="merge-line">Approved by {names(a.approvedBy)}: ready to merge</div>;
+  if (a?.state === "changes_requested") return <div className="needs" data-testid="merge-line">{names(a.changesBy)} asked for changes on the PR</div>;
+  if (a?.state === "waiting") return <div className="awaiting" data-testid="merge-line">Waiting for a colleague to approve the PR</div>;
+  return <div className="needs">Waiting for you</div>;
+}
+
+/** The mascot's mood for a Run: what a glance at the board should tell. */
+function moodOf(r: RunSummary): [string, string] {
+  if (r.status === "succeeded") return [moodKing, "Done"];
+  if (["failed", "cancelled", "aborted"].includes(r.status)) return [moodSad, "Stopped"];
+  if (r.status === "waiting_gate" && r.progress?.at === "merge-approval") {
+    if (r.approval?.state === "waiting") return [moodIdle, "Waiting for a colleague to approve the pull request"];
+    if (r.approval?.state === "changes_requested") return [moodWave, "A colleague asked for changes on the pull request"];
+    return [moodCheer, r.approval?.state === "approved" ? "Approved: ready to merge" : "Ready to merge: waiting for you"];
+  }
+  if (r.status === "waiting_gate" || r.status === "waiting_input") return [moodWave, "Waiting for you"];
+  if (r.status === "running") return [moodThink, "Working on it"];
+  return [moodIdle, "Waiting for its turn"];
+}
+
+function Mascot({ r }: { r: RunSummary }) {
+  const [src, alt] = moodOf(r);
+  return <img className="mascot" src={src} alt={alt} title={alt} data-testid="mascot" />;
+}
+
+/** The board with nothing on it: the mascot waves (a still picture when the person asked for less motion). */
+function Welcome() {
+  const still = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+  return (
+    <div className="welcome" data-testid="welcome">
+      {still ? <img src={moodWave} alt="The factory mascot waves hello" />
+        : <video src={waveVideo} poster={moodWave} autoPlay loop muted playsInline aria-label="The factory mascot waves hello" />}
+      <p><b>Nothing on the board yet.</b> Pick a ticket on the Issues tab and the factory starts working on it. You will see it move from column to column here.</p>
+    </div>
   );
 }
 
@@ -873,8 +935,46 @@ function Issues() {
   );
 }
 
+/** Runs that reached Done while the board was open get fireworks for a few seconds; nothing fires on the first load. */
+function useJustDone(runs: RunSummary[] | null): Set<string> {
+  const seen = useRef<Map<string, string> | null>(null);
+  const [party, setParty] = useState<Set<string>>(new Set());
+  useEffect(() => {
+    if (!runs) return;
+    const before = seen.current;
+    seen.current = new Map(runs.map((r) => [r.ticket + r.runId, r.status]));
+    if (!before) return;
+    const fresh = runs.map((r) => r.ticket + r.runId).filter((k) => seen.current!.get(k) === "succeeded" && before.has(k) && before.get(k) !== "succeeded");
+    if (fresh.length === 0) return;
+    setParty((p) => new Set([...p, ...fresh]));
+    // not cleared when the next poll re-runs this effect (every 1.5 s): the party must end on its own
+    setTimeout(() => setParty((p) => new Set([...p].filter((k) => !fresh.includes(k)))), 2600);
+  }, [runs]);
+  return party;
+}
+
+const SPARK_COLORS = ["#facf17", "#3ecf8e", "#f97066", "#53b1fd"];
+
+/** Three small bursts around a card: top left, top right, bottom middle. */
+function Fireworks() {
+  const bursts: [string, string, number][] = [["8%", "10%", 0], ["92%", "6%", 0.35], ["50%", "96%", 0.7]];
+  return (
+    <span className="fireworks" aria-hidden="true" data-testid="fireworks">
+      {bursts.map(([left, top, delay], b) => (
+        <span key={b} className="burst" style={{ left, top }}>
+          {Array.from({ length: 10 }, (_, i) => (
+            <span key={i} className="spark" style={{ ["--a" as string]: `${i * 36 + b * 12}deg`, ["--d" as string]: `${delay}s`,
+              ["--c" as string]: SPARK_COLORS[(i + b) % SPARK_COLORS.length] }} />
+          ))}
+        </span>
+      ))}
+    </span>
+  );
+}
+
 function Board() {
   const [runs, error] = usePoll<RunSummary[]>(getRuns, 1500);
+  const party = useJustDone(runs ?? null);
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [retrying, setRetrying] = useState<Record<string, string>>({});
   const [confirmStop, setConfirmStop] = useState<string | null>(null);
@@ -905,6 +1005,7 @@ function Board() {
     if (finished(r)) return name === "Done";
     return name === columnOf(r.progress.steps, r.progress.at ?? r.progress.steps.find((s) => s.state !== "succeeded" && s.state !== "skipped")?.id ?? "")
   })]);
+  if (latest.length === 0) return <Welcome />;
   return (
     <div className="board" data-testid="board">
       {cols.map(([name, list]) => (
@@ -916,14 +1017,15 @@ function Board() {
             const key = r.ticket + r.runId;
             const isOpen = open.has(key);
             return (
-              <article key={key + name} className={`bcard ${r.status} ${isOpen ? "open" : ""}`} data-testid="board-card"
+              <article key={key + name} className={`bcard ${r.status} ${isOpen ? "open" : ""} ${party.has(key) ? "celebrate" : ""}`} data-testid="board-card"
                 role="button" tabIndex={0} title={isOpen ? "Click to hide the ticket's history" : "Click to see what the ticket did so far"}
                 onClick={() => toggle(key)}
                 onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(key); } }}>
-                <header><b onClick={(e) => e.stopPropagation()}><Ticket r={r} /></b><span>{p.fixing && <Wrench />} <StatusPill status={r.status} /></span></header>
+                {party.has(key) && <Fireworks />}
+                <header><Mascot r={r} /><b onClick={(e) => e.stopPropagation()}><Ticket r={r} /></b><span>{p.fixing && <Wrench />} <StatusPill status={r.status} /></span></header>
                 {(p.doing || node) && !finished(r) && !stopped(r) && <div className="bnode" data-testid="doing">{p.doing ?? (node!.title && node!.title !== node!.id ? node!.title : node!.id)}</div>}
                 {!finished(r) && !stopped(r) && <Timers p={p} />}
-                {r.status === "waiting_gate" && <div className="needs">Waiting for you</div>}
+                {r.status === "waiting_gate" && (p.at === "merge-approval" ? <MergeLine a={r.approval} /> : <div className="needs">Waiting for you</div>)}
                 {stopped(r) && (
                   <div className="stoppedline" onClick={(e) => e.stopPropagation()}>
                     <span>Nothing is running.</span>

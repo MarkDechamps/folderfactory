@@ -9,7 +9,7 @@ from factory.runrecord import Fs, RunRecord
 from factory.usecases import errors
 from factory.usecases.inbox import AnswerInboxItem, AskAboutInboxItem
 from factory.usecases.issues import ListIssues, PickIssue, ScoutTechDebt
-from factory.usecases.merge import CheckMerge
+from factory.usecases.merge import CheckApproval, CheckMerge
 from factory.usecases.runs import ResumeRun, StopRun, check_identifier, find_run
 from factory.usecases.settings import ChangeSettings, GetSettings
 
@@ -74,6 +74,29 @@ def test_merge_check_remembers_an_answer_only_until_it_expires():
     check.execute(outputs)
     assert asked == [7, 7]
     assert check.execute({}) is None and CheckMerge(lambda: None).execute(outputs) is None
+
+
+def test_approval_check_asks_github_once_a_minute_and_survives_github_being_down():
+    now, asked = [0.0], []
+
+    class Gh(_Gh):
+        def pr_approval(self, n):
+            asked.append(n)
+            return {"state": "approved", "approvedBy": ["ann"], "changesBy": []}
+
+    check = CheckApproval(lambda: _B(Gh()), ttl=60, clock=lambda: now[0])
+    outputs = {"open-pr": {"prNumber": 7, "headSha": "abc"}}
+    assert check.execute(outputs)["approvedBy"] == ["ann"]
+    now[0] = 59
+    check.execute(outputs)
+    assert asked == [7]
+    assert check.execute({}) is None and CheckApproval(lambda: None).execute(outputs) is None
+
+    class Down(_Gh):
+        def pr_approval(self, n):
+            raise OSError("no network")
+
+    assert CheckApproval(lambda: _B(Down())).execute(outputs)["state"] == "unknown"
 
 
 def test_settings_reject_a_worker_count_outside_the_limits(tmp_path):

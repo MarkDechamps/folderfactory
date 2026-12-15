@@ -22,7 +22,7 @@ from .runrecord import RunRecord, list_runs
 from .usecases import errors
 from .usecases.inbox import AnswerInboxItem, AskAboutInboxItem, ListInbox, proof_rows  # noqa: F401  (proof_rows is re-exported)
 from .usecases.issues import ListIssues, PickIssue, ScoutTechDebt
-from .usecases.merge import CheckMerge, SweepMergeGates
+from .usecases.merge import CheckApproval, CheckMerge, SweepMergeGates
 from .usecases.overview import ListRuns, ShowRun
 from .usecases.runs import ResumeRun, StopRun
 from .usecases.settings import ChangeSettings, GetSettings
@@ -302,14 +302,15 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None, intake: A
         return JSONResponse({"detail": str(e)}, status_code=STATUS[type(e)])
 
     check_merge = CheckMerge(lambda: getattr(worker, "builtins", None))
-    list_runs_ = ListRuns(root)
+    check_approval = CheckApproval(lambda: getattr(worker, "builtins", None))
+    list_runs_ = ListRuns(root, check_approval)
     show_run = ShowRun(root)
     get_settings = GetSettings(root, worker)
     change_settings = ChangeSettings(worker, get_settings)
     list_issues = ListIssues(root, intake)
     pick_issue = PickIssue(intake, list_issues, threading.Lock())
     scout = ScoutTechDebt(root, intake, pick_issue.lock)  # one lock: a pick and a scan never start at the same moment
-    list_inbox = ListInbox(root, check_merge)
+    list_inbox = ListInbox(root, check_merge, check_approval)
     stop_run = StopRun(root, worker)
     resume_run = ResumeRun(root, worker)
     answer_item = AnswerInboxItem(root, worker)

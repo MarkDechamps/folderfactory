@@ -6,6 +6,7 @@ import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from .. import testtimes
 from ..engine import replay, skipped_nodes
@@ -163,11 +164,19 @@ def summary(rec: RunRecord) -> dict:
 
 
 class ListRuns:
-    def __init__(self, root: Path):
-        self.root = Path(root)
+    """Every Run's summary. A Run waiting at its merge gate also says whether colleagues approved its pull request (``approval``)."""
+
+    def __init__(self, root: Path, check_approval: Any = None):
+        self.root, self.check_approval = Path(root), check_approval
 
     def execute(self) -> list[dict]:
-        out = [summary(RunRecord.load(d)) for d in list_runs(self.root)]
+        out = []
+        for d in list_runs(self.root):
+            rec = RunRecord.load(d)
+            s = summary(rec)
+            if self.check_approval is not None and s["status"] == "waiting_gate" and (s["progress"] or {}).get("at") == "merge-approval":
+                s["approval"] = self.check_approval.execute(replay(rec.flow(), rec).outputs)
+            out.append(s)
         return sorted(out, key=lambda r: r["updatedAt"] or "", reverse=True)
 
 

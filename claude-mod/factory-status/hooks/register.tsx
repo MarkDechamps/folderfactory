@@ -18,6 +18,7 @@ type Summary = {
   attempt: number
   cost: number
   updated: string
+  gate?: string
 }
 
 async function runsDirs($: any): Promise<string[]> {
@@ -83,6 +84,7 @@ async function summarise($: any, dir: string): Promise<Summary[]> {
         attempt,
         cost,
         updated: run.updatedAt ?? '',
+        gate: run.gate ?? undefined,
       })
     }
   }
@@ -104,6 +106,17 @@ const ICON: Record<string, string> = {
   failed: '✗',
   succeeded: '✓',
   aborted: '■',
+}
+
+// The mascot's mood, as on the web board: what a glance should tell.
+function mood(r: Summary | undefined): [string, string] {
+  if (!r) return ['idle', 'Nothing running']
+  if (r.status === 'succeeded') return ['king', 'Done']
+  if (['failed', 'aborted', 'cancelled'].includes(r.status)) return ['sad', 'Stopped']
+  if (r.status === 'waiting_gate' && (r.gate ?? '').startsWith('merge-approval')) return ['cheer', 'Ready to merge']
+  if (r.status === 'waiting_gate' || r.status === 'waiting_input') return ['wave', 'Waiting for you']
+  if (r.status === 'running') return ['think', 'Working']
+  return ['idle', 'Queued']
 }
 
 function ago(iso: string): string {
@@ -142,12 +155,19 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text } = $.ui.resolve(e)
+    const els = $.ui.resolve(e)
+    const { Box, Text } = els
     const rows = await read($, rowsAtom)
     const url = await read($, urlAtom)
     const link = <Text dimColor>Web: {url}</Text>
-    const active = rows.filter(r => !['succeeded', 'failed', 'aborted'].includes(r.status))
+    const active = rows.filter(r => !['succeeded', 'failed', 'aborted', 'cancelled'].includes(r.status))
     const a = active[0]
+    // Someone waiting on you comes first in the mascot's face; otherwise the newest active Run, else the newest Run.
+    const [face, feeling] = mood(active.find(r => r.status.startsWith('waiting')) ?? a ?? rows[0])
+    const Image = e.surface === 'terminal' ? (els as any).Image : undefined
+    const mascot = Image ? (
+      <Image key="mascot" source={{ file: `${$.plugin.root}/assets/${face}.png`, format: 'png' }} columns={8} rows={4} alt={feeling} />
+    ) : null
     const summary = a ? (
       <Text bold>
         {ICON[a.status] ?? ''} {a.ticket} {a.node}#{a.attempt} {a.status}
@@ -158,9 +178,15 @@ export const register: Register = on => {
     const room = Math.max(1, Math.floor(((e.viewport?.rows ?? 24) - 5) / 2))
     return (
       <Box flexDirection="column">
+        <Box flexDirection="row" gap={1}>
+          {mascot}
+          <Box flexDirection="column">
+            {summary}
+            <Text dimColor>{feeling}</Text>
+            {link}
+          </Box>
+        </Box>
         <Box flexDirection="column">
-        {summary}
-        {link}
         {rows.slice(0, room).map(r => (
           <Box flexDirection="column">
             <Text bold={r.status === 'running' || r.status === 'waiting_gate'}>

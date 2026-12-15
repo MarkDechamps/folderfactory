@@ -48,8 +48,8 @@ def _gate_file(rec: RunRecord, gate_id: str) -> Path:
 
 
 class ListInbox:
-    def __init__(self, root: Path, check_merge: CheckMerge):
-        self.root, self.check_merge = Path(root), check_merge
+    def __init__(self, root: Path, check_merge: CheckMerge, check_approval: Any = None):
+        self.root, self.check_merge, self.check_approval = Path(root), check_merge, check_approval
 
     def execute(self) -> list[dict]:
         items = []
@@ -86,7 +86,8 @@ class ListInbox:
                 "context": context, "proof": proof_rows(outputs) if merging else None,
                 "decisions": decisions(rec, rec.flow()) if merging else None,
                 "costUsd": progress(rec)["costUsd"] if merging else None,
-                "merge": self.check_merge.execute(outputs) if "merge" in json.dumps(g.get("outputs") or {}) else None}
+                "merge": self.check_merge.execute(outputs) if "merge" in json.dumps(g.get("outputs") or {}) else None,
+                "approval": self.check_approval.execute(outputs) if self.check_approval is not None and g["node"] == "merge-approval" else None}
 
     def _overlaps(self, rec: RunRecord, outputs: dict) -> list[dict] | None:
         """Other unfinished tickets that change the same files as this plan expects to: merge conflicts waiting to happen."""

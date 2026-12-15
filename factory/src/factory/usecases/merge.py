@@ -70,6 +70,31 @@ class CheckMerge:
         return {"ok": True, "reason": None}
 
 
+class CheckApproval:
+    """Did colleagues approve the pull request of a Run? Not a condition for merging here (GitHub's own rules decide that), but the person
+    deciding should see it. Asks GitHub at most once every ``ttl`` seconds per pull request."""
+
+    def __init__(self, builtins: Callable[[], Any], ttl: float = 60.0, clock: Callable[[], float] = time.monotonic):
+        self.builtins, self.ttl, self.clock = builtins, ttl, clock
+        self._cache: dict[int, tuple[float, dict]] = {}
+
+    def execute(self, outputs: dict) -> dict | None:
+        """None when the Run has no pull request or the factory has no GitHub access."""
+        pr = pull_request_of(outputs)
+        github = github_of(self.builtins())
+        if not pr or github is None:
+            return None
+        hit = self._cache.get(pr["prNumber"])
+        if hit and self.clock() - hit[0] < self.ttl:
+            return hit[1]
+        try:
+            found = github.pr_approval(pr["prNumber"])
+        except Exception as e:  # noqa: BLE001 - GitHub down must not break the board or the inbox
+            return {"state": "unknown", "approvedBy": [], "changesBy": [], "reason": f"Cannot ask GitHub: {e}"}
+        self._cache[pr["prNumber"]] = (self.clock(), found)
+        return found
+
+
 def _conflict_reason(base: str) -> str:
     return (f"The branch now has merge conflicts with `{base}` (another change was merged first). Run `git merge origin/{base}`, resolve every "
             "conflict so that the new behaviour on the base branch and this ticket's change both stay correct (never delete the other side's "

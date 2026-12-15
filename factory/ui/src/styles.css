@@ -298,3 +298,28 @@ button.secondary { background: #fff; color: #000; border: 1px solid #000; } butt
 .history .hresult { color: #667085; font-size: 11px; }
 .history li.running .hwhat, .history li.waiting .hwhat { font-weight: 600; }
 .history li.failed .hresult, .history li.interrupted .hresult { color: #b42318; }
+
+/* The mascot: its pictures have a light backdrop, which multiply blends into the white card */
+.mascot { width: 40px; height: 40px; flex: none; mix-blend-mode: multiply; }
+.bcard header b { flex: 1; }
+.welcome { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 32px 16px; text-align: center; }
+.welcome video, .welcome img { width: 280px; max-width: 70vw; height: auto; border-radius: 16px; }
+.welcome p { max-width: 460px; color: #344054; line-height: 1.45; }
+
+/* Fireworks around a card that just reached Done */
+.bcard { position: relative; }
+.bcard.celebrate { overflow: visible; z-index: 2; }
+.fireworks { position: absolute; inset: 0; pointer-events: none; }
+.burst { position: absolute; width: 0; height: 0; }
+.spark { position: absolute; left: -2px; top: -2px; width: 5px; height: 5px; border-radius: 50%; background: var(--c); opacity: 0;
+  animation: spark 1s ease-out var(--d) 2 both; }
+@keyframes spark {
+  0% { transform: rotate(var(--a)) translateY(0) scale(1); opacity: 1; }
+  70% { opacity: 1; }
+  100% { transform: rotate(var(--a)) translateY(-34px) scale(.4); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) { .fireworks { display: none; } }
+
+/* Approval of the pull request by colleagues */
+.approved { background: #d1fadf; color: #05603a; border-radius: 6px; padding: 8px 12px; }
+.awaiting { background: #eef2f6; color: #344054; font-weight: 600; font-size: 12px; padding: 2px 6px; border-radius: 4px; justify-self: start; }
