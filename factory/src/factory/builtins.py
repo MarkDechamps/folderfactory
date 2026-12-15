@@ -6,12 +6,14 @@ from JUnit results by script, never from an agent's opinion (ticket 04).
 
 from __future__ import annotations
 
+import contextlib
 import json
 from datetime import datetime, timedelta, timezone
 import re
 import shutil
 import os
 import subprocess
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -89,6 +91,7 @@ class RunnerResult:
     exit_code: int
     junit_files: list[Path]
     output: str = ""
+    reused_from: str = ""  # when these are the kept results of an earlier run: when that run was made
 
 
 def _clear_results(repo: Path, junit_glob: str) -> None:
@@ -111,6 +114,12 @@ class UnsafeLocalRunner:
         return _result(repo, junit_glob, subprocess.run(command, cwd=repo, capture_output=True, text=True, timeout=timeout, env=env))
 
 
+# One test run at a time through the project's shared test Docker daemon (``testDocker``): Runs work in parallel threads of one engine, and two
+# builds starting Kafka, Postgres and RabbitMQ containers in the same daemon at once made a container fail at startup. Agents that run tests
+# themselves are not held by this lock; a daemon per Run would cover them too.
+_TEST_DOCKER = threading.Lock()
+
+
 class ContainerRunner:
     """Runs the test command in an ephemeral, non-root, network-less container with only the Workspace mounted."""
 
@@ -129,7 +138,8 @@ class ContainerRunner:
                                mounts=[Mount(repo, "/work", False), *self.mounts], env={"PYTHONDONTWRITEBYTECODE": "1", **self.env},
                                command=command, docker=self.docker)
         try:
-            r = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+            with _TEST_DOCKER if self.profile.docker_host else contextlib.nullcontext():
+                r = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
         except subprocess.TimeoutExpired:
             subprocess.run([self.docker, "rm", "-f", name], capture_output=True)
             return RunnerResult(124, [], f"timed out after {timeout}s")
@@ -241,14 +251,71 @@ def _pinned_commit(ws: dict) -> str | None:
 
 
 def _rerun_asked_since(rec, t: float) -> bool:
-    """A senior check said the last results cannot be trusted (a flaky test, a broken environment) after they were made."""
+    """Someone said the last results cannot be trusted after they were made: a senior check (``rerunTests``: a flaky test, a broken
+    environment) or a person answering any gate (a Retry after an escalation means "try again for real", never "show me the same failure")."""
     for f in (rec.dir / "nodes").glob("*/*/outputs/rerunTests.json"):
         try:
             if f.stat().st_mtime > t and json.loads(f.read_text("utf-8")) is True:
                 return True
         except (OSError, ValueError):
             continue
+    for f in (rec.dir / "gates").glob("*.json"):
+        try:
+            gate = json.loads(f.read_text("utf-8"))
+            when = gate.get("answeredAt") if isinstance(gate, dict) and not gate.get("auto") else None
+            if when and datetime.fromisoformat(when.replace("Z", "+00:00")).timestamp() > t:
+                return True
+        except (OSError, ValueError, AttributeError):
+            continue
     return False
+
+
+# Signs that a failed run says something about the machine, not about the code: the same commit may well pass on the next try. Such a run is
+# never reused. A wrong guess costs one real build; missing one leaves the Run replaying a failure no code change can fix (a Kafka container
+# that did not start because another ticket's tests were starting theirs in the same test Docker daemon). Assertion failures and compile errors
+# are not in the list: the same code gives them again, so they are reused.
+ENVIRONMENT_TROUBLE = re.compile("|".join([
+    # Testcontainers and Docker
+    r"ContainerLaunchException", r"Container startup failed", r"Could not (?:create/)?start container", r"Could not find a valid Docker environment",
+    r"DockerClientException", r"Wait strategy failed", r"Timed out waiting for (?:container|log output|.*port)", r"Connection refused",
+    # the machine ran out of something, or a test JVM died
+    r"OutOfMemoryError", r"OOMKilled", r"Cannot allocate memory", r"No space left on device", r"forked VM terminated without",
+    r"error in the forked process",
+    # Maven and the network
+    r"Could not transfer artifact", r"Connection reset", r"Read timed out", r"Connect(?:ion)? timed out", r"UnknownHostException",
+]), re.I)
+COMPILE_ERROR = re.compile(r"COMPILATION ERROR|Compilation failure", re.I)
+CUT_OFF = (124, 137, 143)  # timed out, killed (also what an out-of-memory kill looks like), stopped
+
+
+def _errors_in(files: list[Path]) -> str:
+    """The text of the failed and errored tests in JUnit reports: type, message and stack trace."""
+    import xml.etree.ElementTree as ET
+    out = []
+    for f in files:
+        try:
+            root = ET.parse(f).getroot()
+        except (OSError, ET.ParseError):
+            continue
+        for el in root.iter():
+            if el.tag in ("failure", "error"):
+                out.append(f"{el.get('type', '')} {el.get('message', '')} {el.text or ''}")
+    return "\n".join(out)
+
+
+def _environmental(res: RunnerResult) -> str | None:
+    """Why this run's failure may be the environment's fault rather than the code's (None when it passed, or failed for a reason the same code
+    would give again). Such results are never kept or reused: the next test step builds for real."""
+    if res.exit_code == 0:
+        return None
+    if res.exit_code in CUT_OFF or "timed out after" in res.output:
+        return f"the run was cut off (exit code {res.exit_code})"
+    m = ENVIRONMENT_TROUBLE.search(_errors_in(res.junit_files)) or ENVIRONMENT_TROUBLE.search(res.output)
+    if m:
+        return f"signs of trouble in the test environment ({m.group(0)})"
+    if not res.junit_files and not COMPILE_ERROR.search(res.output):
+        return "the build failed without test results and without a compile error"
+    return None
 
 
 def _last_run(rec, step: str) -> Path:
@@ -256,32 +323,46 @@ def _last_run(rec, step: str) -> Path:
 
 
 def _reused(rec, step: str, key: dict) -> RunnerResult | None:
-    """The results of this step's last test run, when it ran on the same commits with the same command, runner and report files, and nobody
-    asked to run again. Same code and same tests give the same results, so a recheck after a changed rule, or a round that changed nothing,
-    does not wait for the build."""
+    """The results of this step's last test run, when it ran on the same commits with the same command, runner and report files, nobody
+    asked to run again since, and its failure was not the environment's. Same code and same tests give the same results, so a recheck after
+    a changed rule, or a round that changed nothing, does not wait for the build."""
     keep = _last_run(rec, step)
     try:
         meta = json.loads((keep / "meta.json").read_text("utf-8"))
+        made = (keep / "meta.json").stat().st_mtime
+        output = (keep / "output.log").read_text("utf-8", "replace")
     except (OSError, ValueError):
         return None
-    if not key.get("sha") or meta.get("key") != key or _rerun_asked_since(rec, (keep / "meta.json").stat().st_mtime):
+    if not key.get("sha") or meta.get("key") != key or _rerun_asked_since(rec, made):
         return None
-    files = sorted((keep / "junit").glob("*.xml"))
-    if not files:
-        return None
-    return RunnerResult(int(meta.get("exitCode", 0)), files, (keep / "output.log").read_text("utf-8", "replace"))
+    res = RunnerResult(int(meta.get("exitCode", 0)), sorted((keep / "junit").glob("*.xml")), output,
+                       reused_from=datetime.fromtimestamp(made, timezone.utc).strftime("%Y-%m-%d %H:%M UTC"))
+    return None if _environmental(res) else res  # kept by an older factory that did not tell the environment's failures apart
 
 
 def _keep_run(rec, step: str, key: dict, res: RunnerResult) -> None:
     keep = _last_run(rec, step)
     shutil.rmtree(keep, ignore_errors=True)
-    if not key.get("sha") or not res.junit_files:
+    if not key.get("sha") or _environmental(res):
         return
     (keep / "junit").mkdir(parents=True)
     for i, f in enumerate(res.junit_files):
         shutil.copyfile(f, keep / "junit" / f"{i:04d}-{Path(f).name}")
     (keep / "output.log").write_text(res.output[-20000:], "utf-8")
     (keep / "meta.json").write_text(json.dumps({"key": key, "exitCode": res.exit_code}), "utf-8")
+
+
+REUSE_NOTE = "(The tests were not run again: "
+
+
+def _without_reuse_note(reason: str | None) -> str:
+    """The complaint itself: a reused result says the same as the run it came from."""
+    return (reason or "").split(" " + REUSE_NOTE)[0]
+
+
+def _reuse_note(res: RunnerResult) -> str:
+    return (f"{REUSE_NOTE}these are the results of the run of {res.reused_from} on the same commit with the same command. "
+            "Answering any question of the Run, or a senior check asking for it, makes the next check run them for real.)") if res.reused_from else ""
 
 
 def _unlinked(rec, ws: dict, criteria: list[str], kinds: dict[str, str], given_map: object, step: str) -> list[str]:
@@ -435,7 +516,8 @@ class Builtins:
         outcome (the worker changed nothing). The loop then hands over at once (see ``Engine._pointless``)."""
         prev = [a for a in rec.attempts(node) if a["status"] == "succeeded"]
         last = (rec.read_outputs(node, prev[-1]["number"]) or {}) if prev else {}
-        return out["verdict"] == "fail" and last.get("checkedSha") == out["checkedSha"] and last.get("reason") == out["reason"]
+        return (out["verdict"] == "fail" and last.get("checkedSha") == out["checkedSha"]
+                and _without_reuse_note(last.get("reason")) == _without_reuse_note(out["reason"]))
 
     # -- workspace ---------------------------------------------------------------
 
@@ -474,7 +556,7 @@ class Builtins:
         key = {"sha": _pinned_commit(ws), "cmd": cmd, "glob": glob, "runner": str(getattr(self.s.runner, "image", type(self.s.runner).__name__))}
         res = _reused(rec, step, key)
         if res is not None:
-            what = f"{what} (not run again: same commit {key['sha'][:8]} and same command as the last run, its results are reused)"
+            what = f"{what} (not run again: reused from {res.reused_from}, the last run on the same commit {key['sha'][:8]} with the same command)"
         else:
             with Timed(rec.dir, kind_of(project["testCommand"], cmd), step):  # the board fills the step's bar from earlier runs of this kind
                 res = self.s.runner.run(repo, cmd, glob)
@@ -507,7 +589,8 @@ class Builtins:
         _write_red(rec, sha, matrix["rows"], problems, _failing(cases))
         if problems and accepted:
             return {"verdict": "pass", "reason": "Accepted as they are, with: " + "; ".join(problems), "redSha": sha, "checkedSha": sha}
-        return {"verdict": "fail" if problems else "pass", "reason": "; ".join(problems), "redSha": sha, "checkedSha": sha}
+        return {"verdict": "fail" if problems else "pass", "reason": " ".join(filter(None, ["; ".join(problems), problems and _reuse_note(res)])),
+                "redSha": sha, "checkedSha": sha}
 
     def run_tests(self, rec, inputs, params) -> dict:
         ws, criteria, ticket = inputs["workspace"], inputs["acceptanceCriteria"], inputs["ticket"]
@@ -538,7 +621,7 @@ class Builtins:
             problems.append(f"test command exited with {res.exit_code}")
         if not res.junit_files:
             problems.append("no test results were produced (build failure?): " + res.output[-200:])
-        return {"verdict": "fail" if problems else "pass", "reason": "; ".join(problems),
+        return {"verdict": "fail" if problems else "pass", "reason": " ".join(filter(None, ["; ".join(problems), problems and _reuse_note(res)])),
                 "report": _summary(cases), "evidence": str(bundle), "checkedSha": _git(repo, "rev-parse", "HEAD")}
 
     def test_guard(self, rec, inputs, params) -> dict:
