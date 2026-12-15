@@ -1,6 +1,20 @@
 import { useState } from "react";
-import { setAutoDeleteHandled, setAutoMerge, setCostCaps, setMaxWorkers, setTestScope, setTicketUpdates, setWaitOnOverlap } from "../api";
+import { setAutoDeleteHandled, setAutoMerge, setCostCaps, setMaxWorkers, setModels, setTestScope, setTicketUpdates, setWaitOnOverlap } from "../api";
 import { settingsPoller, usePolled } from "../poll";
+
+// One AI step per row: its setting key, its name and what it does. "" is the CLI's own default model.
+const MODEL_CHOICES = [["claude-haiku-5-5", "Haiku 5.5"], ["claude-sonnet-5-5", "Sonnet 5.5"], ["claude-opus-5-5", "Opus 5.5"], ["", "CLI default"]];
+const MODEL_STEPS = [
+  ["modelGrill", "Grill", "Asks you the questions that make the ticket clear."],
+  ["modelPlan", "Plan", "Writes the plan and the acceptance criteria."],
+  ["modelTestFirst", "Test first", "Writes the tests that must fail before the change."],
+  ["modelTestReview", "Test review", "Checks that those tests prove the criteria."],
+  ["modelImplement", "Implement", "Writes the code that makes the tests pass."],
+  ["modelJudge", "Judge", "Decides what to do when a check keeps failing."],
+  ["modelReview", "Review", "Reads the whole branch the first time."],
+  ["modelReReview", "Re-review", "Reads it again after a fix round."],
+  ["modelAnswers", "Answers", "Explains and answers your questions in the Inbox."],
+];
 
 export function SettingsPage() {
   const [s, error, refresh] = usePolled(settingsPoller, 3000);
@@ -49,6 +63,17 @@ export function SettingsPage() {
       <p className="muted">$5 per ticket and $20 per day by default; 0 switches a cap off. Before each AI step the factory adds up what the ticket
         (and every ticket today, UTC) has cost. At the cap it pauses the ticket, the board says so, and the Inbox asks you: go on (the cap counts
         again from there) or stop the ticket. A step that is already working is never cut off.</p>
+      <h3>Models</h3>
+      {MODEL_STEPS.map(([key, name, hint]) => (
+        <label className="field" key={key}>
+          <span>{name}: {hint}</span>
+          <select value={s.models?.[key] ?? ""} data-testid={`model-${key}`} onChange={(e) => save(() => setModels({ [key]: e.target.value }))}>
+            {MODEL_CHOICES.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+          </select>
+        </label>
+      ))}
+      <p className="muted">A cheaper model costs less; a stronger one catches more. The choice replaces the model the flow names for that step and counts
+        from the step's next start. "CLI default" lets Claude Code choose (the flow's own model, when it names one, is used instead).</p>
       <h3>Tests</h3>
       <label className="field check">
         <input type="checkbox" checked={s.runModuleTests} data-testid="run-module-tests"
