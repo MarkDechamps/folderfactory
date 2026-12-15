@@ -201,19 +201,29 @@ class GitHub:
                 pr = repo.get(f"p{n}")
                 if not pr:
                     continue
-                reviews = [r.get("state") for r in (pr.get("latestReviews") or {}).get("nodes") or []]
-                if pr.get("merged") or pr.get("state") == "MERGED":
-                    state = "merged"
-                elif pr.get("state") == "CLOSED":
-                    state = "closed"
-                elif pr.get("isDraft"):
-                    state = "draft"
-                elif "APPROVED" in reviews and "CHANGES_REQUESTED" not in reviews:
-                    state = "approved"
-                else:
-                    state = "open"
-                out[n] = {"state": state, "url": pr.get("url") or ""}
+                out[n] = {"state": pr_state(pr), "url": pr.get("url") or ""}
         return out
+
+    def recent_prs(self, days: int = 60, now: float | None = None) -> tuple[list[dict], int]:
+        """The repository's pull requests updated in the last ``days`` days, newest first, with title, head branch and state (see
+        ``pr_state``): one GraphQL call per 100 pull requests. Returns the pull requests and the number of calls it took."""
+        owner, name = self.repo.split("/", 1)
+        cutoff = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime((now if now is not None else time.time()) - days * 86400))
+        query = ("query($o:String!,$n:String!,$c:String){repository(owner:$o,name:$n){pullRequests(first:100,after:$c,"
+                 "orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{number url title headRefName state isDraft "
+                 "merged updatedAt latestReviews(first:50){nodes{state}}}}}}")
+        out, cursor, calls = [], None, 0
+        while True:
+            calls += 1
+            page = self._graphql(query, {"o": owner, "n": name, "c": cursor})["repository"]["pullRequests"]
+            for pr in page["nodes"]:
+                if (pr.get("updatedAt") or "") < cutoff:
+                    return out, calls
+                out.append({"number": pr["number"], "url": pr.get("url") or "", "title": pr.get("title") or "", "branch": pr.get("headRefName") or "",
+                            "state": pr_state(pr), "updatedAt": pr.get("updatedAt") or ""})
+            if not page["pageInfo"]["hasNextPage"]:
+                return out, calls
+            cursor = page["pageInfo"]["endCursor"]
 
     def pr_approval(self, number: int) -> dict:
         """Did colleagues approve the pull request? Each reviewer's latest decision counts; a plain comment is no decision.
@@ -272,6 +282,21 @@ class GitHub:
         except GitHubError:
             return {"read": False, "comment": None}
         return {"read": True, "comment": None}  # write access is only confirmed by the first write
+
+
+def pr_state(pr: dict) -> str:
+    """A GraphQL pull request in one word: ``merged``, ``closed`` (without merging), ``draft``, ``approved`` (open, a colleague's latest
+    review approves it and nobody's asks for changes) or ``open``."""
+    reviews = [r.get("state") for r in (pr.get("latestReviews") or {}).get("nodes") or []]
+    if pr.get("merged") or pr.get("state") == "MERGED":
+        return "merged"
+    if pr.get("state") == "CLOSED":
+        return "closed"
+    if pr.get("isDraft"):
+        return "draft"
+    if "APPROVED" in reviews and "CHANGES_REQUESTED" not in reviews:
+        return "approved"
+    return "open"
 
 
 def publish_evidence(gh: GitHub, issue: int, bundle_dir) -> int:

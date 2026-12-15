@@ -377,19 +377,28 @@ class JiraTracker:
             warnings.append(f"could not move {key} to {self.statuses['started']!r}: {e}")
         return warnings
 
+    def sprint_states(self) -> tuple[str | None, dict[str, dict]]:
+        """Every ticket of the project's open sprint (or of ``ticketStatusJql``), in one paged search: the sprint's name (from the sprint
+        field, ``sprintField``, default ``customfield_10020``; None when unknown) and per key the same facts as ``ticket_states``."""
+        jql = self.conf.get("ticketStatusJql") or f'project = "{self.project}" AND sprint in openSprints() ORDER BY Rank ASC'
+        field = self.conf.get("sprintField", "customfield_10020")
+        issues = self.jira.search(jql, ["summary", "status", "assignee", field], 1000)
+        names = [s.get("name") for i in issues for s in ((i.get("fields") or {}).get(field) or []) if isinstance(s, dict) and s.get("state") == "active"]
+        sprint = max(set(names), key=names.count) if names else None
+        return sprint, {i["key"]: self._state(i) for i in issues}
+
+    def _state(self, i: dict) -> dict:
+        f = i.get("fields") or {}
+        status = f.get("status") or {}
+        return {"title": f.get("summary") or "", "status": status.get("name") or "", "category": (status.get("statusCategory") or {}).get("key") or "",
+                "assignee": (f.get("assignee") or {}).get("displayName"), "url": self.url(i["key"])}
+
     def ticket_states(self, keys: list[str]) -> dict[str, dict]:
         """Title, status, status category and assignee of each ticket, in one search. A key Jira does not know is left out."""
         if not keys:
             return {}
         jql = "key in (" + ", ".join(f'"{k}"' for k in keys) + ")"
-        out = {}
-        for i in self.jira.search(jql, ["summary", "status", "assignee"], len(keys)):
-            f = i.get("fields") or {}
-            status = f.get("status") or {}
-            out[i["key"]] = {"title": f.get("summary") or "", "status": status.get("name") or "",
-                             "category": (status.get("statusCategory") or {}).get("key") or "",
-                             "assignee": (f.get("assignee") or {}).get("displayName"), "url": self.url(i["key"])}
-        return out
+        return {i["key"]: self._state(i) for i in self.jira.search(jql, ["summary", "status", "assignee"], len(keys))}
 
     def done_status(self, key: str) -> str | None:
         """Where a merged ticket goes when project.json names no ``statuses.merged``: the first transition whose target is a done status."""
