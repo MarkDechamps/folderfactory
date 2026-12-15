@@ -66,7 +66,7 @@ const { chromium } = require('playwright');
     await p.waitForFunction(() => document.querySelector('[data-testid=run-status]')?.textContent === 'succeeded', null, { timeout: 20000 });
     await p.screenshot({ path: out + '/3-runs.png' });
     log.push('run status: ' + (await p.textContent('[data-testid=run-status]')));
-    // The list of Runs may come without each Run's history: an open card asks the Run's own details for it.
+    // Clicking a card opens the details pane on the right; its history comes from the Run's details, even when the list of Runs has none.
     await p.route('**/api/runs', async (route) => {
       const res = await route.fetch(); const runs = await res.json();
       runs.forEach((r) => { delete r.history; });
@@ -74,11 +74,33 @@ const { chromium } = require('playwright');
     });
     const detail = p.waitForRequest((req) => /\/api\/runs\/gh-12\/r1$/.test(req.url()), { timeout: 10000 });
     await p.click('[data-testid=tab-board]');
-    await p.click('[data-testid=board-card]');
+    const card = p.locator('[data-testid=board-card]').first();
+    await card.click({ position: { x: 8, y: 8 } });
     await detail;
-    await p.waitForSelector('[data-testid=history] li', { timeout: 10000 });
+    await p.waitForSelector('[data-testid=run-pane] [data-testid=history] li', { timeout: 10000 });
     await p.unroute('**/api/runs');
-    log.push('history loaded from the run details');
+    if ((await card.getAttribute('aria-pressed')) !== 'true') throw new Error('the selected card must be highlighted');
+    if (!(await p.textContent('[data-testid=pane-status]')).includes('succeeded')) throw new Error('pane must show the status');
+    if ((await p.locator('[data-testid=pane-step]').count()) < 1) throw new Error('pane must list the steps');
+    await p.waitForSelector('[data-testid=pane-cost]');
+    const pane = await p.locator('[data-testid=run-pane]').boundingBox();
+    if (pane.width < 380 || pane.x + pane.width < 1000) throw new Error('the pane must be wide and on the right: ' + JSON.stringify(pane));
+    if (!(await p.evaluate(() => location.hash)).endsWith('/board/gh-12/r1')) throw new Error('the selection must be in the address');
+    log.push('details pane shows the run, its steps and its history');
+    await p.waitForTimeout(2500); // the board polls: the selection stays
+    await p.reload();
+    await p.waitForSelector('[data-testid=run-pane] [data-testid=history] li', { timeout: 20000 });
+    log.push('the pane survives polling and a reload');
+    await p.keyboard.press('Escape');
+    await p.waitForSelector('[data-testid=run-pane]', { state: 'detached', timeout: 5000 });
+    await card.click({ position: { x: 8, y: 8 } });
+    await p.waitForSelector('[data-testid=run-pane]', { timeout: 5000 });
+    await p.click('[data-testid=pane-close]');
+    await p.waitForSelector('[data-testid=run-pane]', { state: 'detached', timeout: 5000 });
+    await card.click({ position: { x: 8, y: 8 } });
+    await card.click({ position: { x: 8, y: 8 } }); // the same card again closes it
+    await p.waitForSelector('[data-testid=run-pane]', { state: 'detached', timeout: 5000 });
+    log.push('Escape, the close button and the same card close the pane');
     console.log('E2E-OK ' + JSON.stringify(log));
   } catch (e) {
     await p.screenshot({ path: out + '/fail.png' }).catch(() => {});

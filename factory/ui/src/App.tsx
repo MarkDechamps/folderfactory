@@ -11,7 +11,7 @@ const glossaryFocus = () => location.hash.split("/")[2] ?? null;
 
 /** The tab and the focused glossary word; a "#/glossary/<slug>" link opens the Glossary tab on that word. */
 function useTabs() {
-  const [tab, setTab] = useState<Tab>(() => (location.hash.startsWith("#/glossary") ? "glossary" : "inbox"));
+  const [tab, setTab] = useState<Tab>(() => (location.hash.startsWith("#/glossary") ? "glossary" : location.hash.startsWith("#/board") ? "board" : "inbox"));
   const [focus, setFocus] = useState<string | null>(glossaryFocus);
   useEffect(() => {
     const on = () => { if (location.hash.startsWith("#/glossary")) { setTab("glossary"); setFocus(glossaryFocus()); } };

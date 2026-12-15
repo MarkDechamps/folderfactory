@@ -1,12 +1,12 @@
 import { useState } from "react";
 import { Step } from "./phases";
 
-const VERDICT: Record<string, [string, string]> = {
+export const VERDICT: Record<string, [string, string]> = {
   succeeded: ["Success", "ok"], running: ["Running now", "run"], failed: ["Failed", "bad"], interrupted: ["Interrupted", "bad"],
   pending: ["Not reached yet", "wait"], skipped: ["Not necessary here", "skip"],
 };
 
-type TestRun = { startedAt: string; kind: string; estimateSeconds: number | null };
+export type TestRun = { startedAt: string; kind: string; estimateSeconds: number | null };
 
 /** How far the running tests are, from earlier runs of the same kind: 0..1, or null without an estimate. Never quite full while running. */
 function testShare(t: TestRun): number | null {

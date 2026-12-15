@@ -1,0 +1,57 @@
+/* The Board with a ticket's details pane on the right: the columns keep their width and scroll sideways next to it. */
+.boardarea.withpane { display: flex; gap: 12px; align-items: flex-start; }
+.boardarea.withpane .board { flex: 1; min-width: 0; }
+.bcard.selected { outline: 3px solid #000; outline-offset: -1px; box-shadow: 0 0 0 5px var(--mustard); }
+body.resizing { user-select: none; cursor: col-resize; }
+
+.runpane { position: sticky; top: 8px; flex: none; box-sizing: border-box; max-height: calc(100vh - 16px); overflow-y: auto;
+  background: #fff; border: 1px solid #d0d0d0; border-top: 4px solid var(--mustard); border-radius: 4px; padding: 14px 18px 18px 22px;
+  box-shadow: 0 6px 24px rgba(0,0,0,.12); outline: none; }
+.paneresize { position: absolute; left: 0; top: 0; bottom: 0; width: 8px; cursor: col-resize; }
+.paneresize:hover, .paneresize:focus-visible { background: linear-gradient(90deg, var(--mustard) 0 3px, transparent 3px); }
+.panehead { display: flex; gap: 12px; align-items: flex-start; }
+.panehead .mascot { width: 48px; height: 48px; }
+.panetitle { flex: 1; min-width: 0; }
+.panetitle h3 { margin: 2px 0 0; font-size: 20px; line-height: 1.25; overflow-wrap: anywhere; }
+.paneid { font-size: 12px; overflow-wrap: anywhere; }
+.paneclose { flex: none; width: 32px; height: 32px; padding: 0; font-size: 16px; line-height: 1; }
+.panebody { display: grid; gap: 10px; margin-top: 12px; }
+.panestatus { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+.panecost { margin-left: auto; font-weight: 700; font-size: 15px; }
+.panedoing { font-size: 16px; font-weight: 600; }
+.panewhy { background: #fef3f2; border-left: 4px solid #b42318; padding: 8px 10px; font-size: 13px; }
+.runpane .needs { margin: 0; }
+.runpane .stoprow { display: flex; }
+.runpane .confirm { width: 100%; }
+.confirmbtns { display: flex; gap: 8px; }
+.phasebar.big { gap: 3px; }
+.phasebar.big .segwrap { padding: 4px 0; }
+.phasebar.big .seg { height: 16px; border-radius: 3px; }
+.panesec h4 { margin: 6px 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: #475467; border-bottom: 1px solid #e4e7ec; padding-bottom: 4px; }
+.panesec p { margin: 4px 0; }
+.panesec ul { margin: 4px 0; padding-left: 20px; }
+.runpane .history { max-height: none; font-size: 13px; }
+.runpane .history li { grid-template-columns: 4.5em 1fr; }
+
+.panesteps { display: grid; gap: 8px; }
+.panephasename { font-size: 12px; font-weight: 700; color: #475467; margin-bottom: 2px; }
+.panesteps ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.panestep { display: grid; grid-template-columns: 14px 1fr auto; gap: 10px; align-items: start; padding: 5px 6px; border-radius: 4px; font-size: 13px; }
+.panestep.now { background: var(--cream); box-shadow: inset 3px 0 0 var(--mustard); }
+.panestep.pending { color: #667085; }
+.panestep .dot { width: 12px; height: 12px; border-radius: 3px; margin-top: 3px; background: #ddd; }
+.panestep .dot.succeeded { background: #3a9d5d; }
+.panestep .dot.running { background: var(--mustard); }
+.panestep .dot.failed, .panestep .dot.interrupted { background: #d64545; }
+.panestep .dot.skipped { background: repeating-linear-gradient(45deg, #cfe8d8 0 2px, #fff 2px 4px); outline: 1px solid #9ccdb0; }
+.stepmain { min-width: 0; }
+.stepabout { font-size: 12px; overflow-wrap: anywhere; }
+.stepfacts { display: grid; justify-items: end; font-size: 12px; white-space: nowrap; }
+.nowtag { margin-left: 6px; background: var(--mustard); color: #000; font-size: 11px; font-weight: 700; padding: 0 5px; border-radius: 3px; }
+.panefoot { font-size: 12px; margin: 0; }
+.steplabel { font-weight: 700; padding: 0 6px; border-radius: 3px; }
+.steplabel.ok { color: #05603a; background: #d1fadf; } .steplabel.bad { color: #b42318; background: #fee4e2; }
+.steplabel.run { background: var(--mustard); color: #000; } .steplabel.wait { color: #475467; background: #eef2f6; }
+.steplabel.skip { color: #0f5c66; background: #dff4f6; }
+/* A card's title keeps room for a few words; the status moves under it rather than squeezing the title to one letter per line. */
+.board .bcard header b { flex: 1 1 9em; min-width: 9em; }
