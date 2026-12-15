@@ -658,7 +658,9 @@ class Builtins:
 
     def create_issue(self, rec, inputs, params) -> dict:
         made = _tracker(self.s).create(inputs["title"].strip(), inputs["body"], sorted({*params.get("labels", []), *inputs.get("labels", [])}))
-        return {"issueNumber": made.get("number", 0), "issueKey": made["key"], "issueUrl": made.get("url", "")}
+        # "create-and-pick": the server picks the new ticket up once this Run has ended (``PickCreatedTicket``)
+        return {"issueNumber": made.get("number", 0), "issueKey": made["key"], "issueUrl": made.get("url", ""),
+                "pickUp": inputs.get("decision") == "create-and-pick"}
 
     def retro_enqueue(self, rec, inputs, params) -> dict:
         q = rec.dir / "retro-queue.json"

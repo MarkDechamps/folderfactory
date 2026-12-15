@@ -65,6 +65,18 @@ class FakeGitHub:
     def _graphql(self, body):
         """Just enough of GitHub's GraphQL API for review threads: one thread per top-level inline comment."""
         v = body.get("variables") or {}
+        if "isDraft" in body["query"]:  # pull request states, several per query (aliases p<number>)
+            out = {}
+            for n in map(int, re.findall(r"p(\d+):pullRequest", body["query"])):
+                pr = self.prs.get(n)
+                if pr:
+                    out[f"p{n}"] = {"number": n, "url": pr["html_url"], "isDraft": bool(pr.get("draft")), "merged": bool(pr.get("merged")),
+                                    "state": "MERGED" if pr.get("merged") else "CLOSED" if pr["state"] == "closed" else "OPEN",
+                                    "latestReviews": {"nodes": [{"state": r["state"]} for r in self.reviews.get(n, [])]}}
+            missing = [n for n in map(int, re.findall(r"p(\d+):pullRequest", body["query"])) if n not in self.prs]
+            if missing:
+                return 200, {"data": {"repository": out}, "errors": [{"message": f"Could not resolve to a PullRequest with the number of {missing[0]}."}]}
+            return 200, {"data": {"repository": out}}
         if body["query"].startswith("mutation"):
             self.resolved.add(int(v["t"][1:]))
             return 200, {"data": {"resolveReviewThread": {"thread": {"isResolved": True}}}}
@@ -77,6 +89,8 @@ class FakeGitHub:
         q = dict(p.split("=", 1) for p in query.split("&") if "=" in p)
         if path == "/graphql":
             return self._graphql(body)
+        if path == "/user" and method == "GET":
+            return 200, {"login": "factory-user"}
         m = re.fullmatch(r"/repos/([^/]+)/([^/]+)/(.*)", path)
         if not m:
             return 404, {"message": "no"}
@@ -117,6 +131,11 @@ class FakeGitHub:
                         c["body"] = body["body"]
                         return 200, c
             return 404, {"message": "Not Found"}
+        m2 = re.fullmatch(r"issues/(\d+)/assignees", rest)
+        if m2 and method == "POST":
+            i = self.issues[int(m2.group(1))]
+            i.setdefault("assignees", []).extend({"login": a} for a in body["assignees"])
+            return 201, {k: v for k, v in i.items() if k != "comments"}
         m2 = re.fullmatch(r"issues/(\d+)/labels", rest)
         if m2 and method == "POST":
             i = self.issues[int(m2.group(1))]
