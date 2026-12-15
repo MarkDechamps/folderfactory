@@ -44,6 +44,12 @@ class TicketPolicy:
     @property
     def status(self) -> bool:
         return self._get("updateTicketStatus")
+
+    @property
+    def pickup(self) -> bool:
+        """"On pick-up, assign the ticket to me and move it to its working status": its own switch, on by default."""
+        return self._get("assignOnPickup")
+
 DEPENDS = re.compile(r"(?:blocked by|depends on|needs|requires|after|waits for)\s+(?:issue\s+)?#(\d+)", re.I)
 
 
@@ -74,8 +80,16 @@ class GitHubTracker:
     def get(self, ref: str | int) -> dict:
         return self._ticket(self.gh.get_issue(int(str(ref).removeprefix("gh-").lstrip("#"))))
 
-    def started(self, ticket: dict) -> None:
-        """GitHub has no status to move; the Run record is the claim."""
+    def started(self, ticket: dict) -> list[str]:
+        """GitHub has no status to move; the issue is assigned to the token's user (when that switch is on). Returns what went wrong."""
+        if not self.policy.pickup:
+            return []
+        try:
+            self._login = getattr(self, "_login", None) or self.gh.me()["login"]
+            self.gh.add_assignee(ticket["number"], self._login)
+        except Exception as e:  # noqa: BLE001 - the pick-up goes on; the person sees the warning
+            return [f"could not assign issue {ticket['key']} to you: {e}"]
+        return []
 
     def pr_reference(self, ticket: dict) -> str:
         return f"Closes #{ticket['number']}"
@@ -338,9 +352,51 @@ class JiraTracker:
             raise TrackerError(f"{key} cannot move from {current!r} to {status!r}; possible: " + ", ".join(o["to"]["name"] for o in options))
         self.jira.call("POST", f"issue/{key}/transitions", {"transition": {"id": t["id"]}})
 
-    def started(self, ticket: dict) -> None:
-        if self.policy.status:
-            self._move(ticket["key"], self.statuses["started"])
+    def move(self, key: str, status: str) -> None:
+        self._move(key, status)
+
+    def me(self) -> str:
+        """The account id of the person whose credentials the factory uses (asked once)."""
+        if not getattr(self, "_me", None):
+            self._me = self.jira.call("GET", "myself")["accountId"]
+        return self._me
+
+    def started(self, ticket: dict) -> list[str]:
+        """A person picked the ticket up: assign it to them and move it to ``statuses.started`` (the "On pick-up" switch). Never raises:
+        returns what could not be done, so the pick-up goes on and the person is told."""
+        if not self.policy.pickup:
+            return []
+        key, warnings = ticket["key"], []
+        try:
+            self.jira.call("PUT", f"issue/{key}/assignee", {"accountId": self.me()})
+        except Exception as e:  # noqa: BLE001
+            warnings.append(f"could not assign {key} to you: {e}")
+        try:
+            self._move(key, self.statuses["started"])
+        except Exception as e:  # noqa: BLE001
+            warnings.append(f"could not move {key} to {self.statuses['started']!r}: {e}")
+        return warnings
+
+    def ticket_states(self, keys: list[str]) -> dict[str, dict]:
+        """Title, status, status category and assignee of each ticket, in one search. A key Jira does not know is left out."""
+        if not keys:
+            return {}
+        jql = "key in (" + ", ".join(f'"{k}"' for k in keys) + ")"
+        out = {}
+        for i in self.jira.search(jql, ["summary", "status", "assignee"], len(keys)):
+            f = i.get("fields") or {}
+            status = f.get("status") or {}
+            out[i["key"]] = {"title": f.get("summary") or "", "status": status.get("name") or "",
+                             "category": (status.get("statusCategory") or {}).get("key") or "",
+                             "assignee": (f.get("assignee") or {}).get("displayName"), "url": self.url(i["key"])}
+        return out
+
+    def done_status(self, key: str) -> str | None:
+        """Where a merged ticket goes when project.json names no ``statuses.merged``: the first transition whose target is a done status."""
+        for t in self.jira.call("GET", f"issue/{key}/transitions")["transitions"]:
+            if ((t.get("to") or {}).get("statusCategory") or {}).get("key") == "done":
+                return t["to"]["name"]
+        return None
 
     def pr_reference(self, ticket: dict) -> str:
         return f"Jira: [{ticket['key']}]({ticket['url']})"

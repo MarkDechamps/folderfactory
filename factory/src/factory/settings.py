@@ -16,11 +16,15 @@ DEFAULTS: dict[str, Any] = {
     "autoMerge": False,             # the factory merges a safe pull request by itself
     "waitOnOverlap": False,         # a ticket waits for an earlier unfinished ticket that changes the same files
     "updateTicketComments": False,  # the factory starts as a quiet guest on the board
-    "updateTicketStatus": False,
+    "updateTicketStatus": False,    # the moves after pick-up (to the review status when the pull request opens)
+    "assignOnPickup": True,         # a ticket a person picks up is assigned to them and moves to its working status
     "runFullTestSuite": False,      # only the tests the branch added or changed run (the pull request's CI runs them all)
     "runModuleTests": False,
+    "autoDeleteHandled": False,     # the Inbox's handled items are deleted from its list (never from the Runs) once they are old
+    "autoDeleteHandledWeeks": 4,
 }
 FLAGS = [k for k, v in DEFAULTS.items() if isinstance(v, bool)]
+WEEKS = (1, 520)  # what "delete handled items older than X weeks" allows
 
 
 def saved(path: Path | None) -> dict:
@@ -39,8 +43,16 @@ def load(path: Path | None, **defaults: Any) -> dict:
     out = {**DEFAULTS, **defaults}
     for key, value in saved(path).items():
         if key in out:
-            out[key] = bool(value) if key in FLAGS else value
+            out[key] = bool(value) if key in FLAGS else weeks(value) if key == "autoDeleteHandledWeeks" else value
     return out
+
+
+def weeks(value: Any) -> int:
+    """A number of weeks within ``WEEKS``; anything unreadable means the default."""
+    try:
+        return max(WEEKS[0], min(WEEKS[1], int(value)))
+    except (ValueError, TypeError):
+        return DEFAULTS["autoDeleteHandledWeeks"]
 
 
 def value(path: Path | None, key: str) -> Any:

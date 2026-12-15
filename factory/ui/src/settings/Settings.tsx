@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { setAutoMerge, setMaxWorkers, setTestScope, setTicketUpdates, setWaitOnOverlap } from "../api";
+import { setAutoDeleteHandled, setAutoMerge, setMaxWorkers, setTestScope, setTicketUpdates, setWaitOnOverlap } from "../api";
 import { settingsPoller, usePolled } from "../poll";
 
 export function SettingsPage() {
@@ -59,12 +59,32 @@ export function SettingsPage() {
         acceptance criteria and the tests that prove them, and keeps it up to date. When off, nothing is posted: the comment it would have posted is
         kept with the Run's evidence, so you can show it to the team first.</p>
       <label className="field check">
+        <input type="checkbox" checked={s.assignOnPickup} data-testid="assign-on-pickup"
+          onChange={(e) => save(() => setTicketUpdates({ assignOnPickup: e.target.checked }))} />
+        <span>{s.tracker === "github" ? "On pick-up, assign the issue to me"
+          : `On pick-up, assign the ticket to me and move it to “${s.startedStatus ?? "In Progress"}”`}</span>
+      </label>
+      <p className="muted">On by default. "Me" is the account whose credentials the factory uses. If the ticket cannot be assigned or moved, the
+        ticket is still picked up and you see a warning.</p>
+      <label className="field check">
         <input type="checkbox" checked={s.updateTicketStatus} data-testid="update-ticket-status"
           onChange={(e) => save(() => setTicketUpdates({ updateTicketStatus: e.target.checked }))} />
         <span>Update ticket status</span>
       </label>
-      <p className="muted">Off by default. When on, a ticket you pick up moves to its working status, and to its review status when the pull request
-        opens. Pull requests are never merged by this switch.</p>
+      <p className="muted">Off by default. When on, a ticket moves to its review status when the pull request opens. The move at pick-up has
+        its own switch above. Pull requests are never merged by this switch.</p>
+      <h3>The Inbox</h3>
+      <label className="field check">
+        <input type="checkbox" checked={!!s.autoDeleteHandled} data-testid="auto-delete-handled"
+          onChange={(e) => save(() => setAutoDeleteHandled({ autoDeleteHandled: e.target.checked }))} />
+        <span>Automatically delete handled items older than</span>
+        <input type="number" min={1} max={520} value={s.autoDeleteHandledWeeks ?? 4} data-testid="auto-delete-handled-weeks"
+          aria-label="Number of weeks" className="weeks"
+          onChange={(e) => { const n = Number(e.target.value); if (Number.isInteger(n) && n >= 1 && n <= 520) void save(() => setAutoDeleteHandled({ autoDeleteHandledWeeks: n })); }} />
+        <span>weeks</span>
+      </label>
+      <p className="muted">Off by default. When on, answered questions and decisions older than this disappear from the Inbox's Handled list.
+        Only the list changes: the tickets, their runs and their history stay as they are.</p>
       {msg && <small className="muted" data-testid="settings-msg">{msg}</small>}
     </div>
   );

@@ -336,3 +336,9 @@ button.secondary { background: #fff; color: #000; border: 1px solid #000; } butt
 .ihead .chevron.open { transform: rotate(90deg); }
 .card.collapsed .ihead { margin-bottom: 0; }
 @media (prefers-reduced-motion: reduce) { .ihead .chevron { transition: none; } }
+/* Inbox views (Open / Handled) and handled cards */
+.inboxviews button.active { background: var(--mustard); color: #000; border-color: #000; }
+.iwhen { white-space: nowrap; }
+.card.handled .decision { border-left: 4px solid var(--mustard); padding: 4px 12px; margin-bottom: 12px; }
+.card.handled .decision .answer { margin: 2px 0 8px; }
+.field.check input.weeks { width: 5em; }

@@ -39,7 +39,11 @@ export function Issues() {
   const groups = ["", ...Array.from(new Set(issues.map((i) => i.group ?? "").filter(Boolean)))];
   const pick = async (i: Issue) => {
     setBusy(i.id); setMsg(null);
-    try { const r = await pickIssue(i.id); setMsg(`Picked up ${i.key}: Run ${r.runId} is queued. Watch it on the Board; questions arrive in the Inbox.`); }
+    try {
+      const r = await pickIssue(i.id);
+      const warn = r.warnings?.length ? ` But: ${r.warnings.join("; ")}.` : "";
+      setMsg(`Picked up ${i.key}: Run ${r.runId} is queued. Watch it on the Board; questions arrive in the Inbox.${warn}`);
+    }
     catch (e) { setMsg((e as Error).message); }
     setBusy(null); refresh();
   };

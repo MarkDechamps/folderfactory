@@ -91,7 +91,11 @@ Code, pull requests and merges always stay on GitHub; tickets may live in Jira i
 Credentials: `FACTORY_JIRA_EMAIL` and `FACTORY_JIRA_TOKEN` (an API token from id.atlassian.com; `start_server.sh` asks for them).
 What the factory may change on a ticket is chosen on the Settings page: **Update ticket comments** and **Update ticket status**,
 both off until switched on. With comments off, the comment it would have posted is kept as `evidence/<run>/jira-comment.json`.
-A tech-debt ticket is created when a person presses "Create the issue" in the Inbox, whatever the two switches say.
+A tech-debt ticket is created when a person presses "Create ticket" in the Inbox, whatever the two switches say; "Create ticket and pick it
+up" also picks the new ticket up once it exists (as the Issues tab does). **On pick-up, assign the ticket to me and move it to its working
+status** (on by default) assigns a picked-up ticket to the account of the Jira credentials and moves it to `statuses.started`; a failure is a
+warning, never a refused pick-up. The **Ticket status** tab lists tickets whose status does not match their pull request (open, draft or
+approved: `prOpened`; merged: `statuses.merged`, else any done status, fixed with Jira's first move to a done status) and fixes one at a time.
 
 Private Maven repositories (needs `"runnerNetwork": "proxy"` and `"buildCaches": {"mvn": "/cache"}`):
 

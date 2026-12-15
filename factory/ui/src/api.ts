@@ -9,6 +9,7 @@ export type InboxItem = {
   suggestions?: { answer: string; why: string; options?: string[] }[] | null;
   ticketTitle?: string | null;
   ticketUrl?: string | null;
+  runKind?: "ticket" | "tech-debt";
   proof?: { criterion: string; verdict: string; tests: number }[] | null;
   decisions?: string[] | null;
   costUsd?: number | null;
@@ -24,6 +25,24 @@ export type InboxItem = {
   context: { completed: string[]; lastOutputs: Record<string, Record<string, unknown>> } | null;
 };
 
+/** An answered question or decision, read back for the Inbox's Handled view. */
+export type HandledItem = InboxItem & {
+  answeredAt: string | null;
+  answer?: Record<string, unknown> | null; // a decision: the chosen option and the note given with it
+  answers?: string[] | null;               // answers to questions
+  remarks?: string | null;
+  byFactory?: boolean;                     // the factory decided this by itself
+  explanation?: string | null;             // the AI's plain-words explanation, when it was written while the item was open
+};
+
+export const getHandled = () => fetch("/api/inbox/handled").then((r) => json<HandledItem[]>(r));
+export const deleteHandled = (it: HandledItem) =>
+  fetch(`/api/inbox/handled/${encodeURIComponent(it.ticket)}/${encodeURIComponent(it.runId)}/${encodeURIComponent(it.gateId)}`, { method: "DELETE" })
+    .then((r) => json<{ deleted: number }>(r));
+export const deleteHandledOlderThan = (days: number) =>
+  fetch("/api/inbox/handled/clean", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ olderThanDays: days }) })
+    .then((r) => json<{ deleted: number }>(r));
+
 export type HistoryItem = { at: string; endedAt: string | null; what: string; result: string; state: string };
 /** Did colleagues approve the pull request on GitHub? Shown, never a condition for merging here. */
 export type Approval = { state: "approved" | "waiting" | "changes_requested" | "unknown"; approvedBy: string[]; approvedAt?: string | null; changesBy: string[]; reason?: string };
@@ -35,6 +54,7 @@ export type RunSummary = {
   ticketTitle?: string | null;
   ticketUrl?: string | null;
   ticketKey?: string | null; // the ticket a tech-debt Run created (e.g. a Jira key): shown instead of the Run's own id
+  runKind?: "ticket" | "tech-debt"; // a tech-debt Run writes a ticket; its ticketTitle says what it does ("Created PROJ-1: ...")
   runId: string;
   status: string;
   completed: string[];
@@ -96,7 +116,7 @@ export type Issue = {
 
 export const getIssues = (refresh = false) => fetch(refresh ? "/api/issues?refresh=true" : "/api/issues").then((r) => json<Issue[]>(r));
 export const pickIssue = (id: string | number) =>
-  fetch(`/api/issues/${encodeURIComponent(String(id))}/pick`, { method: "POST" }).then((r) => json<{ ticket: string; runId: string }>(r));
+  fetch(`/api/issues/${encodeURIComponent(String(id))}/pick`, { method: "POST" }).then((r) => json<{ ticket: string; runId: string; warnings?: string[] }>(r));
 export const scoutTechDebt = (idea?: string) =>
   fetch("/api/tech-debt", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(idea ? { idea } : {}) })
     .then((r) => json<{ ticket: string; runId: string }>(r));
@@ -105,7 +125,8 @@ export type GlossaryEntry = { slug: string; term: string; definition: string; av
 export const getGlossary = () => fetch("/api/glossary").then((r) => json<GlossaryEntry[]>(r));
 
 export type Settings = { maxWorkers: number; limit: number; working: number; queued: number; autoMerge: boolean; waitOnOverlap: boolean;
-  updateTicketComments: boolean; updateTicketStatus: boolean; runFullTestSuite: boolean; runModuleTests: boolean; tracker: "github" | "jira" | null };
+  updateTicketComments: boolean; updateTicketStatus: boolean; assignOnPickup: boolean; startedStatus: string | null; runFullTestSuite: boolean;
+  runModuleTests: boolean; tracker: "github" | "jira" | null; autoDeleteHandled?: boolean; autoDeleteHandledWeeks?: number };
 export const getSettings = () => fetch("/api/settings").then((r) => json<Settings>(r));
 export const setMaxWorkers = (maxWorkers: number) =>
   fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ maxWorkers }) }).then((r) => json<Settings>(r));
@@ -123,11 +144,25 @@ export const explain = (item: InboxItem) =>
     .then((r) => json<{ answer: string; task: string | null }>(r));
 export const setAutoMerge = (autoMerge: boolean) =>
   fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ autoMerge }) }).then((r) => json<Settings>(r));
-export const setTicketUpdates = (change: { updateTicketComments?: boolean; updateTicketStatus?: boolean }) =>
+export const setTicketUpdates = (change: { updateTicketComments?: boolean; updateTicketStatus?: boolean; assignOnPickup?: boolean }) =>
   fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change) }).then((r) => json<Settings>(r));
 export const setTestScope = (change: { runFullTestSuite?: boolean; runModuleTests?: boolean }) =>
   fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change) }).then((r) => json<Settings>(r));
 export const setWaitOnOverlap = (waitOnOverlap: boolean) =>
   fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ waitOnOverlap }) }).then((r) => json<Settings>(r));
 
+export const setAutoDeleteHandled = (change: { autoDeleteHandled?: boolean; autoDeleteHandledWeeks?: number }) =>
+  fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change) }).then((r) => json<Settings>(r));
+
 export type Size = { files: number; added: number; removed: number };
+
+/** A Jira ticket whose status does not match its pull request (Ticket status tab). */
+export type TicketStatusRow = {
+  key: string; title: string; url: string; assignee: string | null; status: string;
+  prState: "open" | "draft" | "approved" | "merged" | "closed"; prNumber: number; prUrl: string; runId: string;
+  matches: boolean; target: string | null; note: string | null;
+};
+export type TicketStatusList = { rows: TicketStatusRow[]; checked: number; mergedRule: string };
+export const getTicketStatus = () => fetch("/api/ticket-status").then((r) => json<TicketStatusList>(r));
+export const fixTicketStatus = (key: string) =>
+  fetch(`/api/ticket-status/${encodeURIComponent(key)}/fix`, { method: "POST" }).then((r) => json<TicketStatusRow>(r));

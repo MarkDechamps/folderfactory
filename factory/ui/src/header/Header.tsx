@@ -3,7 +3,7 @@ import logoBottom from "../logo-bottom.svg";
 import { inboxPoller, runsPoller, usePolled } from "../poll";
 import { isWorking, Spinner } from "../ui/status";
 
-export type Tab = "inbox" | "runs" | "board" | "issues" | "glossary" | "settings";
+export type Tab = "inbox" | "runs" | "board" | "issues" | "ticket-status" | "glossary" | "settings";
 
 type TabProps = { tab: Tab; setTab: (t: Tab) => void };
 
@@ -37,6 +37,7 @@ export function Nav({ tab, setTab, openGlossary }: TabProps & { openGlossary: ()
       <button className={tab === "runs" ? "active" : ""} onClick={() => setTab("runs")} data-testid="tab-runs">Runs{spinner}</button>
       <button className={tab === "board" ? "active" : ""} onClick={() => setTab("board")} data-testid="tab-board">Board{spinner}</button>
       <button className={tab === "issues" ? "active" : ""} onClick={() => setTab("issues")} data-testid="tab-issues">Pick up ticket</button>
+      <button className={tab === "ticket-status" ? "active" : ""} onClick={() => setTab("ticket-status")} data-testid="tab-ticket-status">Ticket status</button>
       <button className={tab === "glossary" ? "active" : ""} onClick={openGlossary} data-testid="tab-glossary">Glossary</button>
     </nav>
   );

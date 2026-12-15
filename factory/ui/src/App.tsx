@@ -6,6 +6,7 @@ import { Inbox } from "./inbox/Inbox";
 import { Issues } from "./issues/Issues";
 import { Runs } from "./runs/Runs";
 import { SettingsPage } from "./settings/Settings";
+import { TicketStatus } from "./ticketstatus/TicketStatus";
 
 const glossaryFocus = () => location.hash.split("/")[2] ?? null;
 
@@ -29,6 +30,7 @@ function Page({ tab, focus }: { tab: Tab; focus: string | null }) {
     case "inbox": return <Inbox />;
     case "board": return <Board />;
     case "issues": return <Issues />;
+    case "ticket-status": return <TicketStatus />;
     default: return <Runs />;
   }
 }
@@ -39,7 +41,7 @@ export function App() {
     <main className={tab === "board" ? "wide" : undefined}>
       <Brand tab={tab} setTab={setTab} />
       <Nav tab={tab} setTab={setTab} openGlossary={openGlossary} />
-      <div className={tab === "board" || tab === "issues" ? "" : "narrow"}>
+      <div className={tab === "board" || tab === "issues" || tab === "ticket-status" ? "" : "narrow"}>
         <Page tab={tab} focus={focus} />
       </div>
     </main>
