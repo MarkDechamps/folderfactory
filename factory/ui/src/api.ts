@@ -169,7 +169,9 @@ export type Size = { files: number; added: number; removed: number };
 export type TicketStatusRow = {
   key: string; title: string; url: string; assignee: string | null; status: string;
   prState: "open" | "draft" | "approved" | "merged" | null; prNumber: number | null; prUrl: string | null; runId: string | null;
-  matches: boolean; target: string | null; note: string | null; subtasks: TicketStatusRow[] | null;
+  matches: boolean; target: string | null; note: string | null;
+  /** Why the row does not match: the subtasks with work left, or the state of its pull request. */
+  reason: string | null; subtasks: TicketStatusRow[] | null;
 };
 export type TicketStatusList = { rows: TicketStatusRow[]; sprint: string | null; checked: number; mismatched: number; rule: string; githubCalls: number };
 export const getTicketStatus = () => fetch("/api/ticket-status").then((r) => json<TicketStatusList>(r));

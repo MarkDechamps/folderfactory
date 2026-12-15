@@ -98,7 +98,8 @@ def test_every_sprint_ticket_is_checked_against_the_pull_request_that_names_it(b
     assert set(rows) == {"PROJ-1", "PROJ-2", "PROJ-5", "PROJ-7", "PROJ-8"}
     assert (rows["PROJ-1"]["prState"], rows["PROJ-1"]["target"], rows["PROJ-1"]["assignee"], rows["PROJ-1"]["runId"]) == ("open", "In Review", "Mark", None)
     assert (rows["PROJ-2"]["prState"], rows["PROJ-2"]["target"]) == ("merged", "Done")  # found by its branch; Jira's first move to done
-    assert rows["PROJ-5"]["prState"] is None and rows["PROJ-5"]["target"] is None and "No open or merged pull request" in rows["PROJ-5"]["note"]
+    assert rows["PROJ-5"]["prState"] is None and rows["PROJ-5"]["target"] is None and "by hand" in rows["PROJ-5"]["note"]
+    assert "no open or merged pull request" in rows["PROJ-5"]["reason"]
     assert rows["PROJ-7"]["prState"] is None  # PROJ-70's pull request is not PROJ-7's
     assert (rows["PROJ-8"]["prState"], rows["PROJ-8"]["target"], rows["PROJ-8"]["runId"]) == ("open", "In Review", "r1")  # the factory's own
     # GitHub: 4 pages of the pull request list (2 per page in the fake) up to the first one older than 60 days, 1 for the factory's old one
@@ -198,6 +199,7 @@ def test_all_subtasks_merged_or_closed_means_the_parent_is_finished_and_the_fix_
     got = ts.execute()
     [row] = got["rows"]
     assert (row["key"], row["target"], row["prState"], got["checked"], got["mismatched"]) == ("PROJ-10", "Done", None, 3, 1)
+    assert row["reason"] == "All 2 subtasks are merged or closed."
     assert [(s["key"], s["prState"], s["matches"]) for s in row["subtasks"]] == [("PROJ-11", "merged", True), ("PROJ-12", None, True)]
     now = ts.fix("PROJ-10")
     assert now["status"] == "Done" and now["matches"] and len(now["subtasks"]) == 2
@@ -212,6 +214,7 @@ def test_one_subtask_still_in_review_means_the_parent_is_in_review(story):
     pr(2, "PROJ-12", **MERGED)
     [row] = check().execute()["rows"]
     assert (row["target"], [s["matches"] for s in row["subtasks"]]) == ("In Review", [True, True])
+    assert row["reason"] == "No work left, but pull requests still to review: PROJ-11 “Show leave on the calendar” (pull request #1 open)."
 
 
 def test_a_subtask_still_to_do_next_to_one_in_review_means_the_parent_is_in_progress(story):
@@ -220,6 +223,8 @@ def test_a_subtask_still_to_do_next_to_one_in_review_means_the_parent_is_in_prog
     pr(1, "PROJ-11")
     [row] = check().execute()["rows"]
     assert row["target"] == "In Progress"
+    assert row["reason"] == "Work left in 1 of 2 subtasks: PROJ-12 “Show leave on the calendar” (is “To Do”)."  # the one still to do is named
+    assert [s["reason"] for s in row["subtasks"]] == [None, None]  # both subtasks match
     jira.status["PROJ-10"] = "In Progress"
     assert check().execute()["rows"] == []
 
@@ -241,6 +246,7 @@ def test_a_subtask_that_does_not_match_its_pull_request_shows_under_its_parent(s
     [row] = got["rows"]
     assert (row["matches"], got["mismatched"]) == (True, 1)  # the parent is right: a pull request in review is all that is left
     assert [(s["key"], s["target"]) for s in row["subtasks"]] == [("PROJ-11", "In Review"), ("PROJ-12", None)]
+    assert (row["reason"], row["subtasks"][0]["reason"]) == (None, "Its pull request #1 is open.")
     now = ts.fix("PROJ-11")  # returns the parent's row, with the subtask moved
     assert now["key"] == "PROJ-10" and now["subtasks"][0]["status"] == "In Review" and now["subtasks"][0]["matches"]
 
