@@ -69,13 +69,19 @@ def case_file(rec: RunRecord, flow: dict) -> str:
 
 
 def decisions(rec: RunRecord, flow: dict) -> list[str]:
-    """What the senior check decided by itself (not the questions it passed to a person), oldest first, in its own plain words."""
-    out = []
+    """What the senior check decided by itself (not the questions it passed to a person), oldest first, in its own plain words. When the
+    same check decides again right after itself (the same problem came back, for example a flaky test), only its latest words are kept:
+    a reviewer reads one decision, not the same one twice."""
+    out: list[tuple[str, str]] = []
     for a in _attempts(rec, flow):
         res = (rec.read_outputs(a["node"], a["number"]) or {}) if a["status"] == "succeeded" else {}
         if res.get("judgment") and res.get("decision") != "ask":
-            out.append(str(res["judgment"]).strip())
-    return out
+            entry = (a["node"], str(res["judgment"]).strip())
+            if out and out[-1][0] == a["node"]:
+                out[-1] = entry
+            else:
+                out.append(entry)
+    return [text for _, text in out]
 
 
 PROVIDERS: dict[str, Callable[[RunRecord, dict], object]] = {"personNote": person_note, "caseFile": case_file}

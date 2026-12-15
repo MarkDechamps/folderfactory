@@ -219,7 +219,7 @@ def evidence_adf(run_id: str, ticket_key: str, matrix: dict, pr_url: str | None)
     happening = [strong("What is happening: "), _text(p["happening"])]
     if pr_url:
         happening += [_text(" Pull request: "), {"type": "text", "text": pr_url, "marks": [{"type": "link", "attrs": {"href": pr_url}}]}]
-    items = [[strong(c), _text(f": {w}")] for c, w in p["proven"]] + ([[_text(p["more"])]] if p["more"] else [])
+    items = [[strong(f"{c}, {w}:"), _text(f" {x}")] if x else [strong(c), _text(f": {w}")] for c, w, x in p["proven"]] + ([[_text(p["more"])]] if p["more"] else [])
     content: list[dict] = [_para(*happening), _para(strong("How it is proven:")),
                            {"type": "bulletList", "content": [{"type": "listItem", "content": [_para(*i)]} for i in items]},
                            _para(strong("What you can do: "), _text(p["can"])),

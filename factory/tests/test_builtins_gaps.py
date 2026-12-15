@@ -7,7 +7,7 @@ from pathlib import Path
 
 from factory.builtins import ContainerRunner, RunnerResult, UnsafeLocalRunner
 from factory.sandbox import Profile
-from factory.evidence import render_comment, render_pr_body
+from factory.evidence import Case, build_trace_matrix, render_comment, render_pr_body
 
 from test_builtins import TICKET, env, make_green, setup  # noqa: F401  (env is a fixture)
 from toy import commit_all
@@ -391,6 +391,12 @@ def test_verify_counts_a_review_criterion_as_done_and_says_so(env, tmp_path):
     assert "1 by the code review" in render_comment("r1", "LIAP-1", trace) and "code review confirmed it" in render_pr_body("r1", "t", "", trace)
 
 
+def test_the_pull_request_says_in_words_what_each_criterion_asks():
+    trace = build_trace_matrix(["AC-1: A user can add two numbers.", "AC-2"], [Case("T", "t", "passed", ["AC-1"])])
+    body = render_pr_body("r1", "Add numbers", "", trace)
+    assert "**AC-1, proven (1 test passes):** A user can add two numbers." in body and "**AC-2**: not proven" in body
+
+
 def test_a_check_that_repeats_itself_on_the_same_commit_is_marked_stalled(env):
     call, rec, remote, fake, sleeps, services = env
     ws = setup(call, rec)
@@ -575,3 +581,21 @@ def test_test_runs_through_the_shared_test_docker_daemon_take_turns(tmp_path):
     for t in threads:
         t.join()
     assert log.read_text().split() == ["start", "end", "start", "end"]
+
+
+def test_a_decision_the_senior_check_repeats_is_listed_once_with_its_latest_words():
+    from factory import runcontext
+
+    class Rec:
+        runs = [("judge", 1, "t1", "Flaky test, run again."), ("review", 1, "t2", None), ("judge", 2, "t3", "Flaky again, run again."),
+                ("judge", 3, "t4", "Still flaky, a person should look."), ("other-judge", 1, "t5", "AC-2 already works.")]
+
+        def attempts(self, node):
+            return [{"node": n, "number": k, "finishedAt": t, "status": "succeeded"} for n, k, t, _ in self.runs if n == node]
+
+        def read_outputs(self, node, number):
+            j = next(j for n, k, _, j in self.runs if (n, k) == (node, number))
+            return {"decision": "recheck", "judgment": j} if j else {"verdict": "pass"}
+
+    flow = {"nodes": [{"id": "judge"}, {"id": "review"}, {"id": "other-judge"}]}
+    assert runcontext.decisions(Rec(), flow) == ["Still flaky, a person should look.", "AC-2 already works."]
