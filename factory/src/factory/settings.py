@@ -26,8 +26,22 @@ DEFAULTS: dict[str, Any] = {
     # 14-15 December 2026: a ticket cost $0.5 to $3 (one stuck ticket $6.70 over two days), all tickets together $6 to $11 a day.
     "runCostCapUsd": 5.0,
     "dailyCostCapUsd": 20.0,
+    # The AI model of each step; "" is the CLI's own default. They override the flow's model, which stays the fallback (the review's
+    # ``review_model`` bundle parameter). Cheap models for the light steps cut the cost; the first review keeps the strongest one.
+    "modelGrill": "claude-haiku-5-5",
+    "modelPlan": "claude-sonnet-5-5",
+    "modelTestFirst": "claude-sonnet-5-5",
+    "modelTestReview": "claude-sonnet-5-5",
+    "modelImplement": "claude-sonnet-5-5",
+    "modelJudge": "claude-sonnet-5-5",
+    "modelReview": "claude-opus-5-5",
+    "modelReReview": "claude-sonnet-5-5",  # any review of a Run after its first attempt, that is after a fix round
+    "modelAnswers": "claude-haiku-5-5",    # the server's own answers (Inbox explanations and questions)
 }
 FLAGS = [k for k, v in DEFAULTS.items() if isinstance(v, bool)]
+MODELS = [k for k in DEFAULTS if k.startswith("model")]
+STEP_MODEL = {"grill": "modelGrill", "plan": "modelPlan", "test-first": "modelTestFirst", "test-review": "modelTestReview",
+              "implement": "modelImplement", "judge": "modelJudge", "review": "modelReview"}  # catalogue step -> its setting
 MONEY = ("runCostCapUsd", "dailyCostCapUsd")
 WEEKS = (1, 520)  # what "delete handled items older than X weeks" allows
 
@@ -49,7 +63,8 @@ def load(path: Path | None, **defaults: Any) -> dict:
     for key, value in saved(path).items():
         if key in out:
             out[key] = (bool(value) if key in FLAGS else weeks(value) if key == "autoDeleteHandledWeeks"
-                        else money(value, DEFAULTS[key]) if key in MONEY else value)
+                        else money(value, DEFAULTS[key]) if key in MONEY
+                        else model(value, DEFAULTS[key]) if key in MODELS else value)
     return out
 
 
@@ -68,6 +83,17 @@ def money(value: Any, default: float = 0.0) -> float:
     except (ValueError, TypeError):
         return default
     return max(0.0, round(n, 2)) if n == n else default
+
+
+def model(value: Any, default: str = "") -> str:
+    """A model name; "" is the CLI's default; anything that is not text means ``default``."""
+    return value.strip() if isinstance(value, str) else default
+
+
+def model_for(values: dict, step: str | None, *, rerun: bool = False) -> str | None:
+    """The model setting of a catalogue step (``review`` after its first attempt uses the re-review's); None when the step has none."""
+    key = "modelReReview" if step == "review" and rerun else STEP_MODEL.get(step or "")
+    return values[key] if key else None
 
 
 def value(path: Path | None, key: str) -> Any:

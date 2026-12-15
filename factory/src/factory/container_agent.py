@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .agent import AgentError, AgentResult, Blocked, NeedsInput, UsageLimited
-from . import plainwords
+from . import plainwords, settings
 from .testscope import agent_note
 from .advice import Answer
 from .workspace import sanitize_git
@@ -114,9 +114,10 @@ class ContainerAgent:
                  extra_mounts: list[Mount] | None = None, extra_env: dict[str, str] | None = None,
                  skills_dir: Path | None = None, docker: str = "docker", timeout: float = 1800.0,
                  config_mount: str | None = None, lessons_path: Path | None = None, test_scope: Any = None,
-                 advice_model: str | None = None):
+                 advice_model: str | None = None, settings_path: Path | None = None):
         self.lessons_path = lessons_path
         self.advice_model = advice_model  # the model for ``ask`` (project.json ``adviceModel``); None: the CLI's default
+        self.settings_path = settings_path  # the Settings page's file: its model per step overrides the flow's (see ``model_for``)
         self.test_scope = test_scope  # None: the agent is told nothing about which tests to run
         self.image = image
         self.profile = profile or Profile(name="agent", uid=os.getuid())
@@ -263,6 +264,13 @@ class ContainerAgent:
             return AgentResult(outputs=outputs, cost_usd=0.0, summary=f"Nothing changed since attempt {p.name} passed this check: its verdict stands.")
         return None
 
+    def model_for(self, node, impl, attempt) -> str | None:
+        """The model of this attempt: the step's setting (a review after its first attempt: the re-review's), else the flow's own model,
+        else None (the CLI's default). Read now, so a change on the Settings page counts from the next attempt."""
+        step = str(node.get("origin", "")).removeprefix("catalogue/")
+        chosen = settings.model_for(settings.load(self.settings_path), step, rerun=attempt.number > 1) if self.settings_path else None
+        return chosen or impl.get("model") or None
+
     def _once(self, node, impl, run, work: Path, cfg: Path, attempt, *, prompt: str, resume: str | None) -> TurnResult:
         mounts = [Mount(work, "/work", False), Mount(cfg, self.config_mount, False), *self.extra_mounts]
         if self.skills_dir:
@@ -275,8 +283,8 @@ class ContainerAgent:
                # listings it never uses, and for prompt sections that change per run (which defeats the prompt cache).
                "--disable-slash-commands", "--strict-mcp-config", "--exclude-dynamic-system-prompt-sections",
                "--disallowedTools", NO_BACKGROUND_TOOLS]
-        if impl.get("model"):
-            cmd += ["--model", impl["model"]]
+        if model := self.model_for(node, impl, attempt):
+            cmd += ["--model", model]
         if impl.get("maxBudgetUsd"):
             cmd += ["--max-budget-usd", str(impl["maxBudgetUsd"])]
         if resume:
@@ -304,8 +312,8 @@ class ContainerAgent:
             timeout = timeout or (420.0 if code else 180.0)
             cmd = [self.claude_bin, "-p", prompt, "--output-format", "json", "--tools", tools, "--max-turns", str(turns),
                    "--append-system-prompt", rules, "--disable-slash-commands", "--strict-mcp-config"]
-            if self.advice_model:
-                cmd += ["--model", self.advice_model]
+            if model := (settings.load(self.settings_path)["modelAnswers"] if self.settings_path else "") or self.advice_model:
+                cmd += ["--model", model]
             args = docker_run_args(name=name, run_id=run_id, image=self.image, profile=self.profile,
                                    mounts=[Mount(code, "/work", True) if code else Mount(scratch, "/work", False), Mount(cfg, self.config_mount, False)],
                                    env={"CLAUDE_CONFIG_DIR": self.config_mount, **self.extra_env}, command=cmd,

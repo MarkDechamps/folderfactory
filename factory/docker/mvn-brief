@@ -1,0 +1,23 @@
+#!/bin/sh
+# Runs Maven with the given arguments and prints only what an agent needs: the build result, the test summary, failed tests with their first
+# exception lines, every [ERROR] line, and every [WARNING] line that names a .java file. The full log goes to $MVN_BRIEF_LOG
+# (default /tmp/mvn-last.log). The exit code is Maven's. Use MVN_BRIEF_CMD to run another command than "mvn" (for example ./mvnw).
+LOG=${MVN_BRIEF_LOG:-/tmp/mvn-last.log}
+MAX=${MVN_BRIEF_MAX_LINES:-150}
+${MVN_BRIEF_CMD:-mvn} "$@" >"$LOG" 2>&1
+rc=$?
+awk '
+  /^\[/ { keep = 0 }
+  /BUILD (SUCCESS|FAILURE)/ { print; next }
+  /Tests run:/ { if (!/Time elapsed/ || /(FAILURE|ERROR)!/) print; next }
+  /<<< (FAILURE|ERROR)!/ { print; keep = 2; next }
+  /^\[ERROR\]/ { print; next }
+  /^\[WARNING\].*\.java/ { print; next }
+  keep > 0 && !/^[ \t]+at / { print; keep-- }
+' "$LOG" >"$LOG.brief"
+total=$(wc -l <"$LOG.brief")
+head -n "$MAX" "$LOG.brief"
+[ "$total" -gt "$MAX" ] && echo "... $((total - MAX)) more lines left out"
+rm -f "$LOG.brief"
+echo "mvn exit code $rc. Full log ($(wc -l <"$LOG") lines): $LOG (grep it only when this is not enough)"
+exit "$rc"

@@ -24,6 +24,7 @@ class GetSettings:
                 "runFullTestSuite": w.run_full_test_suite, "runModuleTests": w.run_module_tests,
                 "autoDeleteHandled": w.auto_delete_handled, "autoDeleteHandledWeeks": w.auto_delete_handled_weeks,
                 "runCostCapUsd": getattr(w, "run_cost_cap_usd", 0.0), "dailyCostCapUsd": getattr(w, "daily_cost_cap_usd", 0.0),
+                "models": {k: w.settings[k] for k in settings.MODELS} if hasattr(w, "settings") else {},
                 "tracker": getattr(w, "tracker_kind", None)}
 
 
@@ -37,7 +38,7 @@ class ChangeSettings:
                 update_ticket_comments: bool | None = None, update_ticket_status: bool | None = None, assign_on_pickup: bool | None = None,
                 run_full_test_suite: bool | None = None, run_module_tests: bool | None = None,
                 auto_delete_handled: bool | None = None, auto_delete_handled_weeks: int | None = None,
-                run_cost_cap_usd: float | None = None, daily_cost_cap_usd: float | None = None) -> dict:
+                run_cost_cap_usd: float | None = None, daily_cost_cap_usd: float | None = None, models: dict[str, str] | None = None) -> dict:
         if max_workers is not None and not 1 <= max_workers <= self.worker.MAX_LIMIT:
             raise Invalid(f"maxWorkers must be between 1 and {self.worker.MAX_LIMIT}")
         low, high = settings.WEEKS
@@ -46,7 +47,10 @@ class ChangeSettings:
         for cap in (run_cost_cap_usd, daily_cost_cap_usd):
             if cap is not None and not 0 <= cap <= 10000:
                 raise Invalid("a cost cap must be between 0 (off) and 10000 dollars")
-        self.worker.change_settings(maxWorkers=max_workers, autoMerge=auto_merge, waitOnOverlap=wait_on_overlap, updateTicketComments=update_ticket_comments,
+        for key in models or {}:
+            if key not in settings.MODELS:
+                raise Invalid(f"unknown model setting {key}")
+        self.worker.change_settings(**(models or {}), maxWorkers=max_workers, autoMerge=auto_merge, waitOnOverlap=wait_on_overlap, updateTicketComments=update_ticket_comments,
                                     updateTicketStatus=update_ticket_status, assignOnPickup=assign_on_pickup, runFullTestSuite=run_full_test_suite,
                                     runModuleTests=run_module_tests, autoDeleteHandled=auto_delete_handled, autoDeleteHandledWeeks=auto_delete_handled_weeks,
                                     runCostCapUsd=run_cost_cap_usd, dailyCostCapUsd=daily_cost_cap_usd)

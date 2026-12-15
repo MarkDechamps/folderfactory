@@ -128,7 +128,7 @@ export const getGlossary = () => fetch("/api/glossary").then((r) => json<Glossar
 export type Settings = { maxWorkers: number; limit: number; working: number; queued: number; autoMerge: boolean; waitOnOverlap: boolean;
   updateTicketComments: boolean; updateTicketStatus: boolean; assignOnPickup: boolean; startedStatus: string | null; runFullTestSuite: boolean;
   runModuleTests: boolean; tracker: "github" | "jira" | null; autoDeleteHandled?: boolean; autoDeleteHandledWeeks?: number;
-  runCostCapUsd?: number; dailyCostCapUsd?: number };
+  runCostCapUsd?: number; dailyCostCapUsd?: number; models?: Record<string, string> };
 export const getSettings = () => fetch("/api/settings").then((r) => json<Settings>(r));
 export const setMaxWorkers = (maxWorkers: number) =>
   fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ maxWorkers }) }).then((r) => json<Settings>(r));
@@ -158,6 +158,9 @@ export const setAutoDeleteHandled = (change: { autoDeleteHandled?: boolean; auto
 
 export const setCostCaps = (change: { runCostCapUsd?: number; dailyCostCapUsd?: number }) =>
   fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change) }).then((r) => json<Settings>(r));
+
+export const setModels = (models: Record<string, string>) =>
+  fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ models }) }).then((r) => json<Settings>(r));
 
 export type Size = { files: number; added: number; removed: number };
 

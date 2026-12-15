@@ -90,7 +90,8 @@ class Worker:
                 if key not in settings.DEFAULTS:
                     raise KeyError(key)
                 self.settings[key] = (self._clamp(value) if key == "maxWorkers" else settings.weeks(value) if key == "autoDeleteHandledWeeks"
-                                      else settings.money(value) if key in settings.MONEY else bool(value))
+                                      else settings.money(value) if key in settings.MONEY
+                                      else settings.model(value) if key in settings.MODELS else bool(value))
         if self.settings_path:
             settings.save(self.settings_path, self.settings)
         self.wake()
@@ -249,6 +250,7 @@ class SettingsBody(BaseModel):
     autoDeleteHandledWeeks: int | None = None
     runCostCapUsd: float | None = None
     dailyCostCapUsd: float | None = None
+    models: dict[str, str] | None = None  # settings.MODELS keys
 
 
 def _due(iso: str | None) -> bool:
@@ -349,7 +351,7 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None, intake: A
                                        assign_on_pickup=body.assignOnPickup,
                                        run_full_test_suite=body.runFullTestSuite, run_module_tests=body.runModuleTests,
                                        auto_delete_handled=body.autoDeleteHandled, auto_delete_handled_weeks=body.autoDeleteHandledWeeks,
-                                       run_cost_cap_usd=body.runCostCapUsd, daily_cost_cap_usd=body.dailyCostCapUsd)
+                                       run_cost_cap_usd=body.runCostCapUsd, daily_cost_cap_usd=body.dailyCostCapUsd, models=body.models)
 
     @app.get("/api/glossary")
     def read_glossary() -> list[dict]:
