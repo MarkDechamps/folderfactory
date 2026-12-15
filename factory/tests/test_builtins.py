@@ -349,7 +349,7 @@ def test_unmarked_drops_only_criterion_marks():
     assert _unmarked(['@Tag("slow")', 'assertThat(x).isEqualTo(5);']) != _unmarked(['assertThat(x).isEqualTo(5);'])
 
 
-def test_guard_does_not_lock_a_helper_the_ticket_must_build_but_locks_one_that_checks_something(env):
+def test_guard_does_not_lock_a_declared_helper_the_ticket_must_build_but_locks_anything_that_checks_something(env):
     call, rec, *_ = env
     ws = setup(call, rec)
     repo = Path(ws["repo"])
@@ -361,10 +361,12 @@ def test_guard_does_not_lock_a_helper_the_ticket_must_build_but_locks_one_that_c
     red = commit_all(repo, "tests, with a stub the implementation fills in")
     (d / "WithClockProcessor.java").write_text("package io.x;\nclass WithClockProcessor {\n    Object handler() { return new Object(); }\n}\n")
     commit_all(repo, "implement the processor")
-    assert call("test-guard", {"workspace": ws, "redSha": red})["verdict"] == "pass"
+    assert call("test-guard", {"workspace": ws, "redSha": red})["verdict"] == "fail"  # not declared: locked like any test file
+    support = ["src/test/java/io/x/WithClockProcessor.java", "src/test/java/io/x/ShiftAssertions.java", "src/test/java/io/x/expected.json"]
+    assert call("test-guard", {"workspace": ws, "redSha": red, "supportFiles": support})["verdict"] == "pass"
     (d / "ShiftAssertions.java").write_text("package io.x;\nclass ShiftAssertions {\n    static void same(Object a, Object b) { }\n}\n")
     (d / "expected.json").write_text('{"hours": 9}\n')
     commit_all(repo, "weaken the checks")
-    out = call("test-guard", {"workspace": ws, "redSha": red})
+    out = call("test-guard", {"workspace": ws, "redSha": red, "supportFiles": support})  # declared, but a check and test data stay locked
     assert out["verdict"] == "fail" and "ShiftAssertions.java" in out["reason"] and "expected.json" in out["reason"]
     assert "WithClockProcessor" not in out["reason"]

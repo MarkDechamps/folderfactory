@@ -352,3 +352,22 @@ def test_a_changed_locked_test_goes_straight_to_the_senior_check_not_another_rou
     after = seq[seq.index("guard"):]
     assert after[:3] == ["guard", "judge-code-budget", "judge-code"]  # no implement round in between
     assert "Restore test_calc.py" in agent.calls["implement"][1]["reason"]
+
+
+def test_tests_the_senior_check_accepts_still_pass_through_the_red_check_before_the_implementation(world):
+    rec, services, fake, remote = world
+
+    class PassingTestsWithoutTheMark(Characterizing):
+        def run(self, node, impl, inputs, attempt):
+            if node["id"] == "plan":
+                self.calls.setdefault("plan", []).append(inputs)
+                return AgentResult({"plan": "1. tests. 2. implement."})
+            return super().run(node, impl, inputs, attempt)
+
+    agent = PassingTestsWithoutTheMark(judgments=[{"decision": "accept", "reason": "", "judgment": "The tests are right; the rule does not fit."}])
+    rec = drive(rec, agent, services)
+    assert rec.run["status"] == "succeeded", (rec.run.get("reason"), names(rec))
+    seq = names(rec)
+    after = seq[seq.index("judge-tests"):]
+    assert after[:3] == ["judge-tests", "red-check", "implement"]  # the red check lets the accepted tests through and locks them
+    assert RunRecord.load(rec.dir).read_outputs("red-check", seq.count("red-check"))["reason"].startswith("Accepted as they are")

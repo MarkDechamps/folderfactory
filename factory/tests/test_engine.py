@@ -525,3 +525,20 @@ def test_a_dispute_of_one_check_survives_another_check_passing(tmp_path):
     assert Engine(FakeAgent({"work": [{}, {"dispute": "this file is the implementation, not a test"}]})).run(rec) == "waiting_gate"
     assert len(rec.attempts("guard")) == 2  # the second round's dispute ended the loop: no third round
     assert rec.read_outputs("loop", 2)["route"] == "exhausted"
+
+
+def test_a_dispute_never_cuts_a_senior_checks_budget_short(tmp_path):
+    """work -> guard (fail) -> budget -> senior check: the worker's dispute is what the senior check is there to judge."""
+    judge = node("judge", "agent", impls=[agent_impl()], outputs={"decision": S})
+    judge["origin"] = "catalogue/judge"
+    f = flow(
+        [node("start", impls=[emit()]), node("work", "agent", impls=[agent_impl()], outputs={"dispute": DISPUTE}),
+         node("guard", impls=[emit(verdict="fail")], outputs={"verdict": S}), node("budget", "loop", maxAttempts=2), judge,
+         node("stop", "gate", outputs={"decision": {"enum": ["abort"]}})],
+        [{"from": "start", "to": "work"}, {"from": "work", "to": "guard"}, {"from": "guard", "to": "budget"},
+         {"from": "budget", "to": "judge", "when": {"route": "retry"}}, {"from": "budget", "to": "stop", "when": {"route": "exhausted"}},
+         {"from": "judge", "to": "stop"}],
+    )
+    rec = make(tmp_path, f)
+    assert Engine(FakeAgent({"work": [{"dispute": "this file is the implementation"}], "judge": [{"decision": "ask"}]})).run(rec) == "waiting_gate"
+    assert rec.read_outputs("budget", 1)["route"] == "retry" and len(rec.attempts("judge")) == 1

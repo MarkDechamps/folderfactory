@@ -448,7 +448,10 @@ def test_the_same_commit_is_not_built_twice_unless_a_senior_check_asks_for_it(en
 def test_a_criterion_the_test_map_links_to_no_test_fails_without_a_build(env, tmp_path):
     call, rec, remote, fake, sleeps, services = env
     ws = setup(call, rec)
-    _commit_java_test(ws)
+    repo = Path(ws["repo"])
+    (repo / "src/test/java/io/x").mkdir(parents=True)
+    (repo / "src/test/java/io/x/RoundsTest.java").write_text(JAVA_TEST.replace('    @org.junit.jupiter.api.Tag("AC-1")\n', ""))
+    commit_all(repo, "tests without criterion marks, as the test map wants them")
     runs = []
 
     class Never:

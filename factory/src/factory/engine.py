@@ -519,9 +519,14 @@ class Engine:
         as before (``stalled``), or the worker says a rule is wrong for this ticket (``dispute``). Then the loop gives up at once, so whoever
         judges that (a senior check, or a person) sees it now. Only for a loop that can give up, and that a check entered (not another loop, and not a person's answer)."""
         can_stop = any(e["from"] == nid and (e.get("when") or {}).get("route") == "exhausted" for e in flow["edges"])
+        nodes = {n["id"]: n for n in flow["nodes"]}
+        retry_to = [e["to"] for e in flow["edges"] if e["from"] == nid and (e.get("when") or {}).get("route") == "retry"]
+        if any(str(nodes.get(t, {}).get("origin") or "").endswith("/judge") for t in retry_to):
+            return False  # this loop is a senior check's budget: a dispute or a stall is exactly what the senior check is there to judge
         trigger = st.came_from.get(nid, "")
-        by_check = next((n for n in flow["nodes"] if n["id"] == trigger), {}).get("kind") not in (None, "loop", "gate")
-        return can_stop and by_check and (st.outputs.get(trigger, {}).get("stalled") is True or bool(st.dispute))
+        by_check = nodes.get(trigger, {}).get("kind") not in (None, "loop", "gate")
+        disputed = bool(st.dispute) and st.disputed in (None, trigger)  # a dispute of another check's rule says nothing about this one
+        return can_stop and by_check and (st.outputs.get(trigger, {}).get("stalled") is True or disputed)
 
     @staticmethod
     def _input_problem(node: dict, inputs: dict) -> str | None:

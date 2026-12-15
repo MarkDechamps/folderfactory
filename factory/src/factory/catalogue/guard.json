@@ -17,6 +17,14 @@
       "type": "array",
       "x-optional": true,
       "description": "[{\"rule\": \"guard\", \"path\": ..., \"why\": ...}]: locked test files a senior check allowed to change"
+    },
+    "supportFiles": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "x-optional": true,
+      "description": "helper files under the test folders that hold no test and that the implementation must fill in (for example a test annotation's processor left as an empty stub); not locked like the tests"
     }
   },
   "outputs": {

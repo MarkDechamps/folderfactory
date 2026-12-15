@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 from pathlib import Path
 from typing import Any, Callable
 
@@ -142,8 +143,10 @@ class AskAboutInboxItem:
 
     def __init__(self, root: Path, make_agent: Callable[[], Any], check_approval: Any = None):
         self.root, self.make_agent, self.check_approval = Path(root), make_agent, check_approval
+        self._locks: dict[str, threading.Lock] = {}
+        self._locks_guard = threading.Lock()
 
-    def execute(self, ticket: str, run_id: str, gate_id: str, question: str) -> dict:
+    def execute(self, ticket: str, run_id: str, gate_id: str, question: str, read_code: bool = True) -> dict:
         rec = find_run(self.root, ticket, run_id)
         path = _gate_file(rec, gate_id)
         question = question.strip()
@@ -154,7 +157,7 @@ class AskAboutInboxItem:
             raise Unavailable("no AI is available to answer questions here")
         prompt = self._prompt(rec, json.loads(path.read_text("utf-8")), question)
         try:
-            text = advisor(run_id, prompt, workspace=rec.run.get("workspace"))
+            text = advisor(run_id, prompt, workspace=rec.run.get("workspace") if read_code else None)
         except Exception as e:  # noqa: BLE001 - shown to the person as is
             raise Upstream(str(e)) from None
         answer_text, _, task = text.rpartition("\nTASK:")
@@ -174,13 +177,19 @@ class AskAboutInboxItem:
         stamp = ""
         if json.loads(gate_path.read_text("utf-8")).get("node") == "merge-approval" and self.check_approval is not None:
             stamp = f"<!-- approval={(self.check_approval.execute(replay(rec.flow(), rec).outputs) or {}).get('state', 'none')} -->\n"
-        if cache.exists():
-            text = cache.read_text("utf-8")
-            if not stamp or text.startswith(stamp):
-                return {"answer": text.removeprefix(stamp), "task": None}
-        result = self.execute(ticket, run_id, gate_id, self.WAIT_WHAT)
-        cache.write_text(stamp + result["answer"], "utf-8")
-        return {"answer": result["answer"], "task": None}
+        with self._lock_for(str(gate_path)):  # a second tab, or the Inbox opened again, waits for the answer already on its way
+            if cache.exists():
+                text = cache.read_text("utf-8")
+                if not stamp or text.startswith(stamp):
+                    return {"answer": text.removeprefix(stamp), "task": None}
+            # asked by itself for every item, so it explains from the item's facts alone; a person's own question reads the code
+            result = self.execute(ticket, run_id, gate_id, self.WAIT_WHAT, read_code=False)
+            cache.write_text(stamp + result["answer"], "utf-8")
+            return {"answer": result["answer"], "task": None}
+
+    def _lock_for(self, key: str) -> threading.Lock:
+        with self._locks_guard:
+            return self._locks.setdefault(key, threading.Lock())
 
     def _prompt(self, rec: RunRecord, gate: dict, question: str) -> str:
         inputs = rec.run.get("inputs", {})
