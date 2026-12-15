@@ -62,7 +62,7 @@ def test_question_answer_gate_round_trip_in_a_real_browser(tmp_path):
     out.chmod(0o777)
     try:
         r = subprocess.run(
-            ["docker", "run", "--rm", "-e", f"BASE=http://host.docker.internal:{port}", "-e", "OUT=/out",
+            ["docker", "run", "--rm", "--add-host=host.docker.internal:host-gateway", "-e", f"BASE=http://host.docker.internal:{port}", "-e", "OUT=/out",
              "-v", f"{UI / 'e2e' / 'inbox.js'}:/e2e/inbox.js:ro", "-v", f"{out}:/out", "fx-runner:spike", "node", "/e2e/inbox.js"],
             capture_output=True, text=True, timeout=180)
         line = [l for l in r.stdout.splitlines() if l.startswith("E2E-")]
