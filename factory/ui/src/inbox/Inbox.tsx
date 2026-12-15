@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { InboxItem } from "../api";
 import { inboxPoller, usePolled } from "../poll";
+import { ApprovalBadge } from "../ui/approval";
 import { Welcome } from "../ui/Welcome";
 import { AskBox } from "./AskBox";
 import { GATE_TITLE } from "./choices";
@@ -24,6 +25,7 @@ function CardHead({ it, open, bodyId, onToggle }: { it: InboxItem; open: boolean
         title={open ? "Fold this card shut" : "Open this card"}>
         <span className={`chevron ${open ? "open" : ""}`} aria-hidden="true">▸</span>
         <h3>{titleOf(it)}</h3>
+        {!open && it.node === "merge-approval" && it.approval && <ApprovalBadge a={it.approval} />}
       </button>
       <div className="muted">
         {it.ticketUrl

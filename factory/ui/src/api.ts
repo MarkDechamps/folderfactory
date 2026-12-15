@@ -26,7 +26,7 @@ export type InboxItem = {
 
 export type HistoryItem = { at: string; endedAt: string | null; what: string; result: string; state: string };
 /** Did colleagues approve the pull request on GitHub? Shown, never a condition for merging here. */
-export type Approval = { state: "approved" | "waiting" | "changes_requested" | "unknown"; approvedBy: string[]; changesBy: string[]; reason?: string };
+export type Approval = { state: "approved" | "waiting" | "changes_requested" | "unknown"; approvedBy: string[]; approvedAt?: string | null; changesBy: string[]; reason?: string };
 
 export type RunSummary = {
   approval?: Approval | null;

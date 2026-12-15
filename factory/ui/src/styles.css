@@ -322,6 +322,9 @@ button.secondary { background: #fff; color: #000; border: 1px solid #000; } butt
 
 /* Approval of the pull request by colleagues */
 .approved { background: #d1fadf; color: #05603a; border-radius: 6px; padding: 8px 12px; }
+.abadge { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 4px; white-space: nowrap; }
+.abadge.wait { background: #fef0c7; color: #93370d; }
+.abadge.ok { background: #d1fadf; color: #05603a; }
 .awaiting { background: #eef2f6; color: #344054; font-weight: 600; font-size: 12px; padding: 2px 6px; border-radius: 4px; justify-self: start; }
 
 /* Inbox cards fold open and shut from their header. */

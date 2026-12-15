@@ -90,7 +90,7 @@ class CheckApproval:
         try:
             found = github.pr_approval(pr["prNumber"])
         except Exception as e:  # noqa: BLE001 - GitHub down must not break the board or the inbox
-            return {"state": "unknown", "approvedBy": [], "changesBy": [], "reason": f"Cannot ask GitHub: {e}"}
+            return {"state": "unknown", "approvedBy": [], "approvedAt": None, "changesBy": [], "reason": f"Cannot ask GitHub: {e}"}
         self._cache[pr["prNumber"]] = (self.clock(), found)
         return found
 

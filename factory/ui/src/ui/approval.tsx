@@ -22,3 +22,18 @@ export function MergeLine({ a }: { a: Approval | null | undefined }) {
   if (a?.state === "waiting") return <div className="awaiting" data-testid="merge-line">Waiting for a colleague to approve the PR</div>;
   return <div className="needs">Waiting for you</div>;
 }
+
+/** When an approval was given, as "15 Dec 14:02" in the viewer's time zone. */
+export const approvedOn = (iso?: string | null) =>
+  iso ? new Date(iso).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
+
+/** Next to a folded merge card's title: is it waiting for a colleague (yellow) or approved, by whom and when (green)? */
+export function ApprovalBadge({ a }: { a: Approval }) {
+  if (a.state === "approved") {
+    const when = approvedOn(a.approvedAt);
+    return <span className="abadge ok" data-testid="approval-badge">✓ Approved by {names(a.approvedBy)}{when && ` on ${when}`}</span>;
+  }
+  if (a.state === "changes_requested") return <span className="abadge wait" data-testid="approval-badge">{names(a.changesBy)} asked for changes</span>;
+  if (a.state === "waiting") return <span className="abadge wait" data-testid="approval-badge">Waiting for approval</span>;
+  return null;
+}

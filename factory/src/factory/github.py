@@ -168,15 +168,18 @@ class GitHub:
 
     def pr_approval(self, number: int) -> dict:
         """Did colleagues approve the pull request? Each reviewer's latest decision counts; a plain comment is no decision.
-        ``state``: ``changes_requested`` when anyone's latest decision asks for changes, else ``approved`` when anyone approved, else ``waiting``."""
-        latest: dict[str, str] = {}
+        ``state``: ``changes_requested`` when anyone's latest decision asks for changes, else ``approved`` when anyone approved, else ``waiting``.
+        ``approvedAt``: when the most recent of the approvals that still count was given; None without one."""
+        latest: dict[str, tuple[str, str]] = {}
         for r in self._paged(f"pulls/{number}/reviews"):
             state, who = r.get("state"), (r.get("user") or {}).get("login")
             if who and state in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
-                latest[who] = state
-        approved = sorted(w for w, s in latest.items() if s == "APPROVED")
-        changes = sorted(w for w, s in latest.items() if s == "CHANGES_REQUESTED")
-        return {"state": "changes_requested" if changes else "approved" if approved else "waiting", "approvedBy": approved, "changesBy": changes}
+                latest[who] = (state, r.get("submitted_at") or "")
+        approved = sorted(w for w, (s, _) in latest.items() if s == "APPROVED")
+        changes = sorted(w for w, (s, _) in latest.items() if s == "CHANGES_REQUESTED")
+        approved_at = max((at for s, at in latest.values() if s == "APPROVED" and at), default=None)
+        return {"state": "changes_requested" if changes else "approved" if approved else "waiting",
+                "approvedBy": approved, "approvedAt": approved_at, "changesBy": changes}
 
     def upsert_comment(self, number: int, marker: str, body: str) -> int:
         """One comment per ``marker`` (an HTML comment in its body): updated when it exists, so a repeated step never posts twice."""

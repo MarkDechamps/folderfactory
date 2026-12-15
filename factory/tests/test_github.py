@@ -135,10 +135,18 @@ def test_merge_is_pinned_to_the_approved_head(gh):
 def test_pr_approval_counts_each_reviewers_latest_decision(gh):
     client, fake = gh
     fake.reviews[3] = []
-    assert client.pr_approval(3) == {"state": "waiting", "approvedBy": [], "changesBy": []}
+    assert client.pr_approval(3) == {"state": "waiting", "approvedBy": [], "approvedAt": None, "changesBy": []}
     fake.reviews[3] = [{"id": 1, "state": "COMMENTED", "user": {"login": "bob"}},
                        {"id": 2, "state": "CHANGES_REQUESTED", "user": {"login": "ann"}}]
     assert client.pr_approval(3)["state"] == "changes_requested" and client.pr_approval(3)["changesBy"] == ["ann"]
-    fake.reviews[3].append({"id": 3, "state": "APPROVED", "user": {"login": "ann"}})  # ann changed her mind
-    fake.reviews[3].append({"id": 4, "state": "COMMENTED", "user": {"login": "ann"}})  # a later comment is no decision
-    assert client.pr_approval(3) == {"state": "approved", "approvedBy": ["ann"], "changesBy": []}
+    fake.reviews[3].append({"id": 3, "state": "APPROVED", "user": {"login": "ann"}, "submitted_at": "2026-12-15T09:00:00Z"})  # ann changed her mind
+    fake.reviews[3].append({"id": 4, "state": "COMMENTED", "user": {"login": "ann"}, "submitted_at": "2026-12-15T10:00:00Z"})  # a later comment is no decision
+    assert client.pr_approval(3) == {"state": "approved", "approvedBy": ["ann"], "approvedAt": "2026-12-15T09:00:00Z", "changesBy": []}
+
+
+def test_pr_approval_says_when_the_latest_standing_approval_was_given(gh):
+    client, fake = gh
+    fake.reviews[3] = [{"id": 1, "state": "APPROVED", "user": {"login": "ann"}, "submitted_at": "2026-12-15T09:00:00Z"},
+                       {"id": 2, "state": "APPROVED", "user": {"login": "bob"}, "submitted_at": "2026-12-15T11:00:00Z"},
+                       {"id": 3, "state": "DISMISSED", "user": {"login": "bob"}, "submitted_at": "2026-12-15T12:00:00Z"}]
+    assert client.pr_approval(3)["approvedAt"] == "2026-12-15T09:00:00Z"  # bob's approval was dismissed: ann's is the one that counts
