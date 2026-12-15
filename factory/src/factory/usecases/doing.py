@@ -6,6 +6,8 @@ failing tests), the reason it was sent back says more than the step's name, so t
 
 from __future__ import annotations
 
+import json
+
 from ..runrecord import FINISHED, RunRecord
 
 # by built-in name for script steps, by node id for agent steps
@@ -107,6 +109,18 @@ def sent_back(node: dict, out: dict, base: str) -> str | None:
     return f"Fixing what '{node.get('title') or node['id']}' found"
 
 
+def budget_line(rec: RunRecord) -> str:
+    """The board's line for a Run the cost cap paused (see ``costcap``)."""
+    try:
+        g = json.loads((rec.dir / "gates" / f"{rec.run['gate']}.json").read_text("utf-8"))
+    except (OSError, ValueError):
+        return "Paused: it reached a cost cap. Your decision is needed (see the Inbox)"
+    if g.get("cap") == "day":
+        return f"Paused: today's AI cost reached the daily cap of ${float(g.get('capUsd') or 0):.2f}. Your decision is needed (see the Inbox)"
+    return (f"Paused: this ticket's AI cost (${float(g.get('runSpentUsd') or 0):.2f}) reached its cap of ${float(g.get('capUsd') or 0):.2f}. "
+            "Your decision is needed (see the Inbox)")
+
+
 def doing(rec: RunRecord, flow: dict, now: str | None, base: str = "main") -> str | None:
     """One line for the board. ``now`` is the step that works or is next; None when the Run is finished."""
     status = rec.run.get("status")
@@ -114,6 +128,8 @@ def doing(rec: RunRecord, flow: dict, now: str | None, base: str = "main") -> st
         return None
     if status in WAITING:
         return WAITING[status]
+    if status == "waiting_gate" and "-budget" in str(rec.run.get("gate") or ""):
+        return budget_line(rec)
     nodes = {n["id"]: n for n in flow["nodes"]}
     node = nodes.get(now)
     if node is None:

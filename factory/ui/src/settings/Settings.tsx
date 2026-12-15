@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { setAutoDeleteHandled, setAutoMerge, setMaxWorkers, setTestScope, setTicketUpdates, setWaitOnOverlap } from "../api";
+import { setAutoDeleteHandled, setAutoMerge, setCostCaps, setMaxWorkers, setTestScope, setTicketUpdates, setWaitOnOverlap } from "../api";
 import { settingsPoller, usePolled } from "../poll";
 
 export function SettingsPage() {
@@ -35,6 +35,20 @@ export function SettingsPage() {
       </label>
       <p className="muted">Off by default. When on, after you approve a plan the ticket pauses (it shows why) until the earlier ticket that touches the same files is
         finished, then carries on from the fresh main branch. This avoids most merge conflicts. Waiting tickets use no AI budget.</p>
+      <h3>AI cost</h3>
+      <label className="field">
+        <span>Pause a ticket and ask me when its AI work has cost ($)</span>
+        <input type="number" min={0} step={1} key={`run-${s.runCostCapUsd}`} defaultValue={s.runCostCapUsd ?? 5} data-testid="run-cost-cap"
+          onBlur={(e) => { const n = Number(e.target.value); if (n >= 0 && n !== s.runCostCapUsd) void save(() => setCostCaps({ runCostCapUsd: n })); }} />
+      </label>
+      <label className="field">
+        <span>Pause tickets and ask me when today's AI work has cost ($)</span>
+        <input type="number" min={0} step={1} key={`day-${s.dailyCostCapUsd}`} defaultValue={s.dailyCostCapUsd ?? 20} data-testid="daily-cost-cap"
+          onBlur={(e) => { const n = Number(e.target.value); if (n >= 0 && n !== s.dailyCostCapUsd) void save(() => setCostCaps({ dailyCostCapUsd: n })); }} />
+      </label>
+      <p className="muted">$5 per ticket and $20 per day by default; 0 switches a cap off. Before each AI step the factory adds up what the ticket
+        (and every ticket today, UTC) has cost. At the cap it pauses the ticket, the board says so, and the Inbox asks you: go on (the cap counts
+        again from there) or stop the ticket. A step that is already working is never cut off.</p>
       <h3>Tests</h3>
       <label className="field check">
         <input type="checkbox" checked={s.runModuleTests} data-testid="run-module-tests"

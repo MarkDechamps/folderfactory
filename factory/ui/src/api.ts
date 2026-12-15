@@ -19,6 +19,7 @@ export type InboxItem = {
   merge: { ok: boolean; reason: string | null } | null;
   approval?: Approval | null;
   blocked?: boolean;
+  budget?: boolean;
   ticketBody?: string | null;
   overlaps?: { ticket: string; runId: string; status: string; files: string[]; total: number; fromChanges: boolean }[] | null;
   changes?: { total: number; flagged: number; production?: Size; tests?: Size; files: { file: string; added: number | null; removed: number | null; flags: string[]; url?: string }[] } | null;
@@ -126,7 +127,8 @@ export const getGlossary = () => fetch("/api/glossary").then((r) => json<Glossar
 
 export type Settings = { maxWorkers: number; limit: number; working: number; queued: number; autoMerge: boolean; waitOnOverlap: boolean;
   updateTicketComments: boolean; updateTicketStatus: boolean; assignOnPickup: boolean; startedStatus: string | null; runFullTestSuite: boolean;
-  runModuleTests: boolean; tracker: "github" | "jira" | null; autoDeleteHandled?: boolean; autoDeleteHandledWeeks?: number };
+  runModuleTests: boolean; tracker: "github" | "jira" | null; autoDeleteHandled?: boolean; autoDeleteHandledWeeks?: number;
+  runCostCapUsd?: number; dailyCostCapUsd?: number };
 export const getSettings = () => fetch("/api/settings").then((r) => json<Settings>(r));
 export const setMaxWorkers = (maxWorkers: number) =>
   fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ maxWorkers }) }).then((r) => json<Settings>(r));
@@ -152,6 +154,9 @@ export const setWaitOnOverlap = (waitOnOverlap: boolean) =>
   fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ waitOnOverlap }) }).then((r) => json<Settings>(r));
 
 export const setAutoDeleteHandled = (change: { autoDeleteHandled?: boolean; autoDeleteHandledWeeks?: number }) =>
+  fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change) }).then((r) => json<Settings>(r));
+
+export const setCostCaps = (change: { runCostCapUsd?: number; dailyCostCapUsd?: number }) =>
   fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change) }).then((r) => json<Settings>(r));
 
 export type Size = { files: number; added: number; removed: number };

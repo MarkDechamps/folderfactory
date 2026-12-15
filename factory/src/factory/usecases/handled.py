@@ -127,7 +127,7 @@ class ListHandled:
             pass
         return {"ticketTitle": title, "ticketUrl": url, "ticket": rec.run["ticket"], "runId": rec.run["runId"], "gateId": g["id"],
                 "kind": g.get("kind", "gate"), "node": g["node"], "question": g.get("question"), "questions": g.get("questions"),
-                "suggestions": g.get("suggestions"), "blocked": bool(g.get("blocked")), "outputs": g.get("outputs"), "summary": g.get("summary"),
+                "suggestions": g.get("suggestions"), "blocked": bool(g.get("blocked")), "budget": bool(g.get("budget")), "outputs": g.get("outputs"), "summary": g.get("summary"),
                 "ticketBody": (rec.run.get("inputs", {}).get("ticket") or {}).get("body") if g["node"] == "plan-approval" else None,
                 "createdAt": g.get("createdAt"), "answeredAt": g.get("answeredAt"), "answer": g.get("answer"), "answers": g.get("answers"),
                 "remarks": g.get("remarks"), "byFactory": bool(g.get("auto")), "explanation": explanation,

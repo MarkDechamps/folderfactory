@@ -370,3 +370,64 @@ def test_guard_does_not_lock_a_declared_helper_the_ticket_must_build_but_locks_a
     out = call("test-guard", {"workspace": ws, "redSha": red, "supportFiles": support})  # declared, but a check and test data stay locked
     assert out["verdict"] == "fail" and "ShiftAssertions.java" in out["reason"] and "expected.json" in out["reason"]
     assert "WithClockProcessor" not in out["reason"]
+
+
+def _failing_ci(env, log):
+    call, rec, remote, fake, sleeps, services = env
+    ws, repo, red = make_green(call, rec)
+    ver = call("run-tests", {"workspace": ws, "acceptanceCriteria": ["AC-1", "AC-2"], "ticket": TICKET})
+    call("open-pr", {"workspace": ws, "ticket": TICKET, "evidence": ver["evidence"]}, {"base": "main"})
+    sha = fake.prs[1]["head"]["sha"]
+    fake.checks[sha] = [{"name": "build", "status": "completed", "conclusion": "failure", "id": 91,
+                         "details_url": "https://github.com/o/r/actions/runs/4/job/91"}]
+    fake.job_logs[91] = log
+    return sha
+
+
+def test_follow_up_runs_a_job_again_once_when_the_infrastructure_broke_it(env):
+    from test_cilog import CONTAINER_LOG
+
+    call, rec, remote, fake, sleeps, services = env
+    sha = _failing_ci(env, CONTAINER_LOG)
+    fake.on_rerun = lambda job: fake.checks[sha][0].update(status="completed", conclusion="success")
+    out = call("follow-up", {"prNumber": 1})
+    assert out["state"] == "ready" and fake.reruns == [91]  # no worker sent for a test container that did not start
+    reruns = json.loads((rec.dir / "artifacts" / "ci-reruns.json").read_text())
+    assert reruns[0]["sha"] == sha and reruns[0]["why"] == "a test container did not start"
+    # it fails the same way again on the same commit: now it goes to the worker, with the real error lines
+    fake.on_rerun = None
+    fake.checks[sha][0].update(conclusion="failure")
+    out = call("follow-up", {"prNumber": 1})
+    assert out["state"] == "needs-fix" and fake.reruns == [91] and "Container startup failed" in out["reason"]
+
+
+def test_follow_up_sends_a_code_failure_to_the_worker_without_a_rerun(env):
+    from test_cilog import ASSERTION_LOG
+
+    call, rec, remote, fake, sleeps, services = env
+    _failing_ci(env, ASSERTION_LOG)
+    out = call("follow-up", {"prNumber": 1})
+    assert out["state"] == "needs-fix" and fake.reruns == [] and "expected: <400> but was: <500>" in out["reason"]
+
+
+def test_follow_up_says_stalled_when_the_checks_fail_the_same_way_on_the_same_commit(env):
+    from test_cilog import ASSERTION_LOG
+
+    call, rec, remote, fake, sleeps, services = env
+    sha = _failing_ci(env, ASSERTION_LOG)
+    first = call("follow-up", {"prNumber": 1})
+    assert first["ciSha"] == sha and first["stalled"] is False
+    again = call("follow-up", {"prNumber": 1})  # the worker's round made no commit
+    assert again["stalled"] is True
+    fake.job_logs[91] = ASSERTION_LOG.replace("<500>", "<501>")  # a different report on the same commit: still progress to look at
+    assert call("follow-up", {"prNumber": 1})["stalled"] is False
+
+
+def test_follow_up_never_reruns_when_github_refuses(env):
+    from test_cilog import CONTAINER_LOG
+
+    call, rec, remote, fake, sleeps, services = env
+    _failing_ci(env, CONTAINER_LOG)
+    services.github.rerun_job = lambda job: (_ for _ in ()).throw(__import__("factory.github").github.GitHubError(403, "Resource not accessible"))
+    out = call("follow-up", {"prNumber": 1})
+    assert out["state"] == "needs-fix" and "Container startup failed" in out["reason"]

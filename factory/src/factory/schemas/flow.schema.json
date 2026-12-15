@@ -84,7 +84,8 @@
             "skills": {"type": "array", "items": {"type": "string"}},
             "maxTurns": {"type": "integer", "minimum": 1},
             "maxBudgetUsd": {"type": "number", "exclusiveMinimum": 0},
-            "writesForPeople": {"type": "boolean", "description": "Its output is posted where people read it (a ticket, a comment): the agent gets the plain-words rules."}
+            "writesForPeople": {"type": "boolean", "description": "Its output is posted where people read it (a ticket, a comment): the agent gets the plain-words rules."},
+            "reuseWhenUnchanged": {"type": "boolean", "description": "A read-only check (a review): when the branch's files, its base and the inputs are the same as at an earlier attempt of this node in the Run that passed, that verdict stands and no agent runs."}
           }
         }
       ]

@@ -50,6 +50,16 @@
     },
     "seenRemarks": {
       "type": "array"
+    },
+    "ciSha": {
+      "type": "string",
+      "x-optional": true,
+      "description": "the commit whose checks failed (only when they did)"
+    },
+    "stalled": {
+      "type": "boolean",
+      "x-optional": true,
+      "description": "the checks failed on the same commit with the same report as the last look: the fix round changed nothing"
     }
   },
   "implementations": [

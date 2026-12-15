@@ -47,6 +47,17 @@ Docker-dependent tests need these local images (built once):
 
 The server has no authentication and binds to localhost: do not expose it.
 
+Cost caps (`src/factory/costcap.py`, Settings page): before each AI step the engine adds up what the Run cost (its attempts and the
+server's answers about it) and what all Runs cost today (UTC). At **$5 per ticket** or **$20 per day** (defaults; 0 is off) it pauses the Run,
+the board says why, and the Inbox asks a person: Retry gives a fresh allowance, abort ends the Run.
+
+A failed check on the pull request (`src/factory/cilog.py`): the follow-up step reads the GitHub Actions job's log and hands the worker its
+`[ERROR]` lines, the failing tests and their causes. When only the infrastructure failed (a test container that did not start, a network
+error, a runner that stopped) and no test failed on an assertion, it runs the job again once per commit instead of sending a worker; a
+second failure goes to the worker. This needs **Actions: read and write** on the GitHub token; without it the worker gets the check's
+annotations, as before. When the checks fail on the same commit with the same report as last time, the repair loop hands over at once.
+A review keeps its earlier passed verdict when the branch's files, its base and its inputs did not change (`reuseWhenUnchanged`).
+
 Remarks on the pull request (conversation comments, inline review comments, review texts; not bots, not the factory's own) go back to
 the implementing agent as soon as they are seen: while the follow-up step watches the checks, and once a minute while the Run waits at
 the merge gate (a new remark also stops an auto-merge). The agent applies the correct remarks, may then change acceptance tests too (the

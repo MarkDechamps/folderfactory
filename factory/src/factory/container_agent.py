@@ -191,6 +191,13 @@ class ContainerAgent:
         cfg = run_dir / "claude-home"
         cfg.mkdir(exist_ok=True)
 
+        key = self._unchanged_key(work, inputs) if impl.get("reuseWhenUnchanged") else None
+        if key:
+            reused = self._reusable(run_dir, attempt, key)
+            (attempt.dir / "reuse-key.json").write_text(json.dumps({"key": key}), "utf-8")
+            if reused:
+                return reused
+
         project = run.get("inputs", {}).get("project") or {}
         tests = agent_note(project["testCommand"], self.test_scope) if self.test_scope and project.get("testCommand") else ""
         prev = self._previous(run_dir, attempt)
@@ -216,6 +223,45 @@ class ContainerAgent:
         if (work / ".git").exists():
             sanitize_git(work)  # the agent can write anywhere in .git; undo hooks and dangerous config before the engine runs any git
         return self._to_result(res, attempt)
+
+    @staticmethod
+    def _unchanged_key(work: Path, inputs: dict) -> str | None:
+        """What a read-only check (a review) sees: the branch's files, its base, and its inputs. None when that cannot be told (no repository)."""
+        import hashlib
+
+        def rev(ref: str) -> str:
+            out = subprocess.run(["git", "-C", str(work), "rev-parse", "--verify", "-q", ref], capture_output=True, text=True)
+            return out.stdout.strip()
+
+        base = str((inputs.get("workspace") or {}).get("base") or "main") if isinstance(inputs.get("workspace"), dict) else "main"
+        tree, base_sha = rev("HEAD^{tree}"), rev(f"origin/{base}") or rev(base)
+        if not tree or not base_sha:
+            return None
+        return hashlib.sha256(json.dumps([tree, base_sha, inputs], sort_keys=True, default=str).encode()).hexdigest()
+
+    @staticmethod
+    def _reusable(run_dir: Path, attempt, key: str) -> AgentResult | None:
+        """The result of an earlier attempt of this node in the Run that passed on exactly the same branch, base and inputs. Reviewing the
+        same thing again costs a strong model's full read and cannot find anything new: in a fix loop whose rounds change nothing it ran
+        every round."""
+        for p in sorted((run_dir / "nodes" / attempt.node).iterdir(), key=lambda q: -int(q.name) if q.name.isdigit() else 0):
+            if not p.name.isdigit() or int(p.name) >= attempt.number:
+                continue
+            try:
+                doc = json.loads((p / "attempt.json").read_text("utf-8"))
+                prev_key = json.loads((p / "reuse-key.json").read_text("utf-8")).get("key")
+            except (OSError, ValueError):
+                continue
+            if doc.get("status") != "succeeded" or prev_key != key:
+                continue
+            try:
+                outputs = {port: json.loads((p / "outputs" / f"{port}.json").read_text("utf-8")) for port in doc.get("outputPorts") or []}
+            except (OSError, ValueError):
+                continue
+            if outputs.get("verdict") != "pass":
+                continue
+            return AgentResult(outputs=outputs, cost_usd=0.0, summary=f"Nothing changed since attempt {p.name} passed this check: its verdict stands.")
+        return None
 
     def _once(self, node, impl, run, work: Path, cfg: Path, attempt, *, prompt: str, resume: str | None) -> TurnResult:
         mounts = [Mount(work, "/work", False), Mount(cfg, self.config_mount, False), *self.extra_mounts]
