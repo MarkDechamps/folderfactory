@@ -99,3 +99,13 @@ def test_a_persons_own_description_reaches_the_scout_which_writes_for_people(wor
     assert agent.seen[0]["ticket"]["idea"] == "The date checks are copied in three places."
     impl = next(n for n in rec.flow()["nodes"] if n["id"] == "scout")["implementations"][0]
     assert impl["writesForPeople"] is True and "ticket.idea" in impl["prompt"] and "## For the engineer" in impl["prompt"]
+
+
+def test_the_scout_writes_criteria_that_do_not_invite_extra_guard_checks():
+    """A drafted criterion "no test in the project uses a label" made the plan add a new guard test that the plan reviewer then
+    rejected as more than the ticket asks for. The scout learns how its criteria are used and checks its draft once against that."""
+    flow = instantiate_bundle(BUNDLE)
+    prompt = next(n for n in flow["nodes"] if n["id"] == "scout")["implementations"][0]["prompt"]
+    assert "How the criteria are used" in prompt and "the code review confirms this" in prompt
+    assert "Check before you hand over" in prompt and "Do this once" in prompt
+    assert "no new checks, guards or tests beyond the criteria" in prompt
