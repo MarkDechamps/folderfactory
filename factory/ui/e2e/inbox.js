@@ -13,6 +13,12 @@ const { chromium } = require('playwright');
     }
     await p.waitForSelector('[data-testid=inbox-item]', { timeout: 20000 });
     log.push('question card shown: ' + (await p.textContent('[data-testid=inbox-item]')).slice(0, 60));
+    // A new card starts folded shut; its header still says how long it waits. Open it before reading or answering it.
+    const toggle = p.locator('[data-testid=inbox-toggle]').first();
+    if ((await toggle.getAttribute('aria-expanded')) !== 'false') throw new Error('a new card must start folded shut');
+    if (!(await p.textContent('[data-testid=inbox-when]')).includes('waiting')) throw new Error('a folded card must say how long it waits');
+    await toggle.click();
+    await p.waitForSelector('[data-testid=answer-0]', { state: 'visible', timeout: 5000 });
     const term = p.locator('[data-testid=inbox-item] a.term').first();
     if ((await term.getAttribute('data-tip')) !== 'One execution of a flow.') throw new Error('glossary tooltip missing');
     if (!(await p.textContent('.briefing')).includes('cannot start until')) throw new Error('briefing missing');
@@ -37,9 +43,8 @@ const { chromium } = require('playwright');
     await p.unroute('**/api/runs');
     await p.click('[data-testid=tab-inbox]');
     log.push('spinner shown for a working run');
-    // Cards fold shut from their header; the choice survives polling and a reload; "Expand all" opens them again.
-    const toggle = p.locator('[data-testid=inbox-toggle]').first();
-    if ((await toggle.getAttribute('aria-expanded')) !== 'true') throw new Error('a new card must start open');
+    // Cards fold shut from their header; the choice survives polling and a reload; "Expand all" opens them again, also after a reload.
+    await p.waitForSelector('[data-testid=inbox-toggle][aria-expanded=true]', { timeout: 20000 });
     await toggle.click();
     await p.waitForSelector('[data-testid=answer-0]', { state: 'hidden', timeout: 5000 });
     await p.reload();
@@ -48,6 +53,8 @@ const { chromium } = require('playwright');
     if (await p.isVisible('[data-testid=answer-0]')) throw new Error('a folded card must stay folded');
     await p.click('[data-testid=inbox-expand-all]');
     await p.waitForSelector('[data-testid=answer-0]', { state: 'visible', timeout: 5000 });
+    await p.reload();
+    await p.waitForSelector('[data-testid=answer-0]', { state: 'visible', timeout: 20000 });
     log.push('cards fold and unfold');
     const send = p.locator('[data-testid=send-answers]');
     if (!(await send.isDisabled())) throw new Error('send must be disabled until every question has an answer');
@@ -56,12 +63,22 @@ const { chromium } = require('playwright');
     await p.fill('[data-testid=remarks]', 'Keep it simple.');
     await p.screenshot({ path: out + '/1-question.png' });
     await send.click();
-    await p.waitForSelector('[data-testid=choice-approve]', { timeout: 20000 });
+    await p.waitForSelector('[data-testid=choice-approve]', { state: 'attached', timeout: 20000 });
+    await p.locator('[data-testid=inbox-item]', { has: p.locator('[data-testid=choice-approve]') }).locator('[data-testid=inbox-toggle]').click();
+    await p.waitForSelector('[data-testid=choice-approve]', { state: 'visible', timeout: 5000 });
     log.push('gate shown after resume: ' + (await p.textContent('.gate-question')));
     await p.click('summary');
     await p.screenshot({ path: out + '/2-gate.png' });
     await p.click('[data-testid=choice-approve]');
     await p.waitForSelector('[data-testid=inbox-empty]', { timeout: 20000 });
+    // The answered question and the approval stay readable under "Handled", folded shut, newest first.
+    await p.click('[data-testid=inbox-view-handled]');
+    await p.waitForFunction(() => document.querySelectorAll('[data-testid=handled-item]').length === 2, null, { timeout: 10000 });
+    await p.locator('[data-testid=handled-item] [data-testid=inbox-toggle]').first().click();
+    if (!(await p.textContent('[data-testid=handled-decision]')).includes('Approve the plan')) throw new Error('the handled card must show the decision');
+    await p.screenshot({ path: out + '/2b-handled.png' });
+    await p.click('[data-testid=inbox-view-open]');
+    log.push('handled items listed');
     await p.click('[data-testid=tab-runs]');
     await p.waitForFunction(() => document.querySelector('[data-testid=run-status]')?.textContent === 'succeeded', null, { timeout: 20000 });
     await p.screenshot({ path: out + '/3-runs.png' });
