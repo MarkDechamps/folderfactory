@@ -535,8 +535,10 @@ class Builtins:
         project, ticket = _project(rec), inputs.get("ticket") or rec.run["inputs"]["ticket"]
         changes = {n: r["url"] for n, r in project["repos"].items() if r.get("role", "change") == "change"}
         refs = {n: r["url"] for n, r in project["repos"].items() if r.get("role") == "reference"}
+        known = {settings.same_repo(r["url"]) for r in project["repos"].values() if r.get("url")}
         for extra in settings.load(self.s.settings_path)["extraRepos"] if self.s.settings_path else []:
-            if extra["name"] not in project["repos"]:  # a project repository of the same name would share its cache folder
+            # a project repository of the same name would share its cache folder; one of the same URL would be read twice
+            if extra["name"] not in project["repos"] and settings.same_repo(extra["url"]) not in known:
                 refs.setdefault(extra["name"], extra["url"])
         ws = self.s.workspaces.create(ticket["id"], ticket["title"], change_repos=changes, reference_repos=refs)
         repo = next(iter(ws.change.values()))

@@ -358,7 +358,8 @@ def build_worker(project: Project):
                            settings_path=project.data_dir / "settings.json")
     worker = Worker(project.runs_dir, lambda: agent, builtins=Builtins(services), settings_path=project.data_dir / "settings.json")
     worker.tracker_kind = services.tracker.kind
-    worker.project_repos = set(project.doc.get("repos", {}))  # an extra repository may not take one of these names
+    # name -> URL: an extra repository may not take one of these names, nor be one of these repositories
+    worker.project_repos = {n: r.get("url", "") for n, r in project.doc.get("repos", {}).items()}
     worker.started_status = (getattr(services.tracker, "statuses", None) or {}).get("started")
     # The cache clones carry the repositories' glossaries: refresh them now, in the background, so the Glossary tab shows the project's
     # words before the first ticket is picked up.

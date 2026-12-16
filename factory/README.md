@@ -97,7 +97,9 @@ Reference repositories (`src/factory/workspace.py`, Settings page **Other reposi
 remove them on the Settings page (`extraRepos` in `settings.json`; https URLs, fetched with the factory's GitHub token), or list them in
 `project.json` with `"role": "reference"`. At pick-up each ticket gets a shallow copy of their default branch under its Workspace
 (`.context/<name>`), mounted read-only in every agent container at `/repos/<name>`; the agent's prompt names them. One that cannot be
-fetched is skipped and the prompt says so. A ticket deletes its copies when it is cleaned up.
+fetched is skipped and the prompt says so. A ticket deletes its copies when it is cleaned up. Each repository is read once: the
+Settings page refuses a name or a URL that is already in the list or is one of the project's own repositories (URLs compare without
+case and without a trailing `/` or `.git`).
 
 ### Tickets in Jira, private Maven repositories
 

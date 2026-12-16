@@ -114,7 +114,7 @@ def test_settings_add_and_remove_extra_repositories(tmp_path):
     from factory.fakes import FakeAgent
     from factory.server import Worker
     worker = Worker(tmp_path / "runs", lambda: FakeAgent(), settings_path=tmp_path / "settings.json")
-    worker.project_repos = {"app"}
+    worker.project_repos = {"app": "https://github.com/o/app.git"}
     change = ChangeSettings(worker, GetSettings(tmp_path / "runs", worker))
     lib = {"name": "lib", "url": "https://github.com/o/lib.git"}
     ui = {"name": "ui", "url": "https://github.com/o/ui.git"}
@@ -122,6 +122,8 @@ def test_settings_add_and_remove_extra_repositories(tmp_path):
     assert change.execute(extra_repos=[ui])["extraRepos"] == [ui]  # removed
     assert Worker(tmp_path / "runs", lambda: FakeAgent(), settings_path=tmp_path / "settings.json").settings["extraRepos"] == [ui]  # remembered
     for bad, why in (([ui, ui], "used twice"), ([{"name": "app", "url": "https://github.com/o/a.git"}], "project's own"),
+                     ([ui, {"name": "ui2", "url": "https://github.com/O/UI/"}], "same repository as ui"),
+                     ([{"name": "app2", "url": "https://github.com/o/app"}], "same repository as app, one of the project's own"),
                      ([{"name": "x", "url": "http://github.com/o/x.git"}], "https://"), ([{"name": "a/b", "url": "https://h/x"}], "folder name")):
         with pytest.raises(errors.Invalid, match=why):
             change.execute(extra_repos=bad)
