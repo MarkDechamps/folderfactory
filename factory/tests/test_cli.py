@@ -48,3 +48,26 @@ def test_doctor_and_enqueue_commands(tmp_path, capsys, monkeypatch):
         assert "404" in capsys.readouterr().out
     finally:
         fake.stop()
+
+
+def test_listen_takes_a_free_port_when_the_asked_one_is_in_use(capsys):
+    import socket
+
+    from factory.cli import _listen
+
+    taken = socket.socket()
+    taken.bind(("127.0.0.1", 0))
+    taken.listen()
+    port = taken.getsockname()[1]
+    try:
+        sock = _listen("127.0.0.1", port)
+        try:
+            assert sock.getsockname()[1] not in (0, port)
+            assert f"port {port} is already in use" in capsys.readouterr().out
+        finally:
+            sock.close()
+    finally:
+        taken.close()
+    sock = _listen("127.0.0.1", port)  # free again: the asked port
+    assert sock.getsockname()[1] == port
+    sock.close()

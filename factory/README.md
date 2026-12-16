@@ -48,6 +48,8 @@ web UI, and installs or builds what is missing after asking (`--yes` to skip the
 3. `factory doctor --project project.json --issue 1` until every line says `ok`.
 4. `factory enqueue --project project.json --issue 1`, then `factory start --project project.json`
    and open http://127.0.0.1:8765. The inbox shows the questions and the two Gates (plan, merge).
+   When port 8765 (or `--port`) is already in use, the server takes a free port instead and prints its URL; with `--project` it
+   also writes that URL to `server_url` next to `project.json`, where `start_server.sh` and the Claude Code mod read it.
 
 The server has no authentication and binds to localhost: do not expose it.
 

@@ -168,16 +168,20 @@ if [ -n "$pids" ]; then
   fi
 fi
 
+# The server writes server_url once it holds a port: the one asked for, or a free one when that is in use.
+url_file="$(dirname "$project")/server_url"
+rm -f "$url_file"
 "$here/factory/.venv/bin/factory" start --project "$project" --port "$port" &
 srv=$!
 trap 'kill "$srv" 2>/dev/null' INT TERM
 for _ in $(seq 1 100); do
   kill -0 "$srv" 2>/dev/null || break
-  if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
+  url="$(cat "$url_file" 2>/dev/null || true)"
+  bound="${url##*:}"
+  if [ -n "$url" ] && (exec 3<>"/dev/tcp/127.0.0.1/$bound") 2>/dev/null; then
     started=1
-    echo "Server started on http://localhost:$port (pid $srv). Ctrl-C to stop." >&2
-    # Let the Claude Code mod show the real URL.
-    echo "http://localhost:$port" > "$(dirname "$project")/server_url" 2>/dev/null || true
+    [ "$bound" = "$port" ] || echo "Port $port is in use; the server took port $bound instead." >&2
+    echo "Server started on $url (pid $srv). Ctrl-C to stop." >&2
     break
   fi
   sleep 0.2

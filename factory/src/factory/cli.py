@@ -3,9 +3,38 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import json
+import socket
 import sys
 from pathlib import Path
+
+
+def _listen(host: str, port: int) -> socket.socket:
+    """A socket bound to ``host:port``; when that port is already in use, bound to a free port the system picks instead."""
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    for attempt in (port, 0):
+        sock = socket.socket(family, socket.SOCK_STREAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind((host, attempt))
+            return sock
+        except OSError as e:
+            sock.close()
+            if e.errno != errno.EADDRINUSE or attempt == 0:
+                raise
+            print(f"factory: port {port} is already in use; using a free port instead", flush=True)
+    raise AssertionError("unreachable")
+
+
+def _url(host: str, sock: socket.socket) -> str:
+    return f"http://{f'[{host}]' if ':' in host else host}:{sock.getsockname()[1]}"
+
+
+def _serve(app, sock: socket.socket) -> None:
+    import uvicorn
+
+    uvicorn.Server(uvicorn.Config(app, log_level="warning")).run(sockets=[sock])
 
 
 def _validate(path: Path) -> int:
@@ -45,8 +74,6 @@ def _enqueue(args: argparse.Namespace) -> int:
 
 
 def _start_project(args: argparse.Namespace) -> int:
-    import uvicorn
-
     from .runtime import TrackerIntake, build_worker, load_project
     from .server import create_app
 
@@ -54,9 +81,15 @@ def _start_project(args: argparse.Namespace) -> int:
     worker, teardown = build_worker(project)
     worker.start()
     ui = Path(__file__).resolve().parents[2] / "ui" / "dist"
-    print(f"factory: project {project.name}, runs in {project.runs_dir}, http://{args.host}:{args.port}", flush=True)
     try:
-        uvicorn.run(create_app(project.runs_dir, worker, ui_dir=ui, intake=TrackerIntake(project), glossary=project.glossary_entries), host=args.host, port=args.port, log_level="warning")
+        sock = _listen(args.host, args.port)
+        url = _url(args.host, sock)
+        print(f"factory: project {project.name}, runs in {project.runs_dir}, {url}", flush=True)
+        try:  # where start_server.sh and the Claude Code mod find the server, the port may not be the one asked for
+            (Path(args.project).resolve().parent / "server_url").write_text(url.replace("127.0.0.1", "localhost") + "\n")
+        except OSError:
+            pass
+        _serve(create_app(project.runs_dir, worker, ui_dir=ui, intake=TrackerIntake(project), glossary=project.glossary_entries), sock)
     finally:
         worker.stop()  # from here on, an agent that dies is "interrupted by shutdown", not "failed"
         teardown()  # removes the agent containers
@@ -69,8 +102,6 @@ def _start(args: argparse.Namespace) -> int:
         return _start_project(args)
     if args.check:
         return 0
-    import uvicorn
-
     from .container_agent import ContainerAgent, remove_leftovers
     from .fakes import FakeAgent
     from .server import Worker, create_app
@@ -85,8 +116,9 @@ def _start(args: argparse.Namespace) -> int:
     worker = Worker(root, make_agent)
     worker.start()
     ui = Path(__file__).resolve().parents[2] / "ui" / "dist"
-    print(f"factory: runs in {root}, http://{args.host}:{args.port}", flush=True)
-    uvicorn.run(create_app(root, worker, ui_dir=ui, glossary=Path(__file__).resolve().parents[3] / "GLOSSARY.md"), host=args.host, port=args.port, log_level="warning")
+    sock = _listen(args.host, args.port)
+    print(f"factory: runs in {root}, {_url(args.host, sock)}", flush=True)
+    _serve(create_app(root, worker, ui_dir=ui, glossary=Path(__file__).resolve().parents[3] / "GLOSSARY.md"), sock)
     return 0
 
 
