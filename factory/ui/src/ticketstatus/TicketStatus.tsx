@@ -10,7 +10,7 @@ const bad = (r: TicketStatusRow) => (r.matches ? 0 : 1) + (r.subtasks ?? []).fil
 /** The last list read, kept while the page is open: leaving the tab and coming back shows it again without asking Jira and GitHub. */
 let lastList: TicketStatusList | null = null;
 
-/** The sprint's Jira tickets whose status does not match their pull request, or the work left in their subtasks; a parent is shown with
+/** The sprint's Jira tickets (and those the factory worked on lately) whose status does not match their pull request, or the work left in their subtasks; a parent is shown with
  *  its subtasks under it. Read on Refresh only: opening the tab does not read Jira or GitHub, and nothing is polled. */
 export function TicketStatus() {
   const [list, setListState] = useState<TicketStatusList | null>(lastList);
@@ -47,7 +47,7 @@ export function TicketStatus() {
       </div>
       {list && <p data-testid="ticket-status-summary"><b>{list.sprint ?? "The open sprint"}: {list.checked} {list.checked === 1 ? "ticket" : "tickets"} checked,
         {" "}{list.mismatched} {list.mismatched === 1 ? "doesn't" : "don't"} match.</b></p>}
-      <p className="muted">Every ticket of the sprint, with its subtasks and the pull requests that name their key in their title or branch. Listed
+      <p className="muted">Every ticket of the sprint, and every ticket the factory worked on in the last 60 days, with its subtasks and the pull requests that name their key in their title or branch. Listed
         when the status in Jira does not match the work left.{list ? ` ${list.rule}` : ""}</p>
       {error && <p className="error" role="alert">Cannot check the ticket status: {error}</p>}
       {msg && <p className="notice" data-testid="ticket-status-msg">{msg}</p>}

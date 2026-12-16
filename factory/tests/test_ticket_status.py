@@ -1,6 +1,7 @@
 """The Ticket status tab: every ticket of the open sprint whose Jira status does not match the state of its pull request, found on GitHub by
 the ticket key in the pull request's title or branch, and the one move that fixes each."""
 
+import json
 import time
 
 import pytest
@@ -105,6 +106,23 @@ def test_every_sprint_ticket_is_checked_against_the_pull_request_that_names_it(b
     # GitHub: 4 pages of the pull request list (2 per page in the fake) up to the first one older than 60 days, 1 for the factory's old one
     assert got["githubCalls"] == 5 == len([r for r in fake.requests if r[1] == "/graphql"])
     assert jira.searches == ['project = "PROJ" AND sprint in openSprints() ORDER BY Rank ASC']  # no subtasks: no search for them
+
+
+def test_a_ticket_the_factory_worked_on_outside_the_sprint_is_checked_too(board, tmp_path):
+    root, jira, gh, _ = board
+    jira.sprint = {f"PROJ-{i}" for i in range(1, 10)}
+    for key in ("PROJ-20", "PROJ-21"):
+        jira.issues[key] = issue(key)
+        jira.status[key] = "To Do"  # picked up from outside the sprint, never moved
+    _run_with_pr(root, "PROJ-20", 2)  # merged
+    _run_with_pr(root, "PROJ-21", 2)
+    old = root / "PROJ-21" / "r1" / "run.json"
+    old.write_text(old.read_text().replace(json.loads(old.read_text())["createdAt"], ago(90)))  # older than 60 days: left out
+    got = TicketStatus(root, Intake(JiraTracker(jira, {"project": "PROJ"}, settings(tmp_path)), gh)).execute()
+    rows = {r["key"]: r for r in got["rows"]}
+    assert (rows["PROJ-20"]["prState"], rows["PROJ-20"]["target"], rows["PROJ-20"]["runId"]) == ("merged", "Done", "r1")
+    assert "PROJ-21" not in rows and got["checked"] == 10
+    assert jira.searches[:2] == ['project = "PROJ" AND sprint in openSprints() ORDER BY Rank ASC', 'key in ("PROJ-20")']
 
 
 def test_an_open_pull_request_counts_before_a_closed_one_for_the_same_ticket(board, tmp_path):
