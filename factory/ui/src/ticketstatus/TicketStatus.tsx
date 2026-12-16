@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { fixTicketStatus, getTicketStatus, TicketStatusList, TicketStatusRow } from "../api";
 
 const PR_STATE: Record<NonNullable<TicketStatusRow["prState"]>, string> = {
@@ -7,10 +7,15 @@ const PR_STATE: Record<NonNullable<TicketStatusRow["prState"]>, string> = {
 
 const bad = (r: TicketStatusRow) => (r.matches ? 0 : 1) + (r.subtasks ?? []).filter((s) => !s.matches).length;
 
+/** The last list read, kept while the page is open: leaving the tab and coming back shows it again without asking Jira and GitHub. */
+let lastList: TicketStatusList | null = null;
+
 /** The sprint's Jira tickets whose status does not match their pull request, or the work left in their subtasks; a parent is shown with
- *  its subtasks under it. Read when the tab opens and on Refresh only: Jira is not polled. */
+ *  its subtasks under it. Read on Refresh only: opening the tab does not read Jira or GitHub, and nothing is polled. */
 export function TicketStatus() {
-  const [list, setList] = useState<TicketStatusList | null>(null);
+  const [list, setListState] = useState<TicketStatusList | null>(lastList);
+  const setList = useCallback((next: TicketStatusList | null | ((l: TicketStatusList | null) => TicketStatusList | null)) =>
+    setListState((l) => (lastList = typeof next === "function" ? next(l) : next)), []);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -20,8 +25,7 @@ export function TicketStatus() {
     try { setList(await getTicketStatus()); setError(null); }
     catch (e) { setError((e as Error).message); }
     setLoading(false);
-  }, []);
-  useEffect(() => { refresh(); }, [refresh]);
+  }, [setList]);
   const fix = async (r: TicketStatusRow) => {
     setBusy(r.key); setMsg(null);
     try {
@@ -47,10 +51,11 @@ export function TicketStatus() {
         when the status in Jira does not match the work left.{list ? ` ${list.rule}` : ""}</p>
       {error && <p className="error" role="alert">Cannot check the ticket status: {error}</p>}
       {msg && <p className="notice" data-testid="ticket-status-msg">{msg}</p>}
-      {!list && !error && <p className="muted">Loading…</p>}
+      {!list && !error && <p className="muted" data-testid="ticket-status-empty">
+        {loading ? "Reading Jira and GitHub…" : "Press “Refresh board status” to read the sprint from Jira and the pull requests from GitHub."}</p>}
       {list && (
         <table data-testid="ticket-status-table">
-          <thead><tr><th>Ticket</th><th>Key</th><th>Assignee</th><th>Ticket status</th><th>Pull request</th><th></th></tr></thead>
+          <thead><tr><th>Ticket</th><th>Key</th><th>Assignee</th><th>Ticket status</th><th>Pull request</th><th>Why it is listed</th><th></th></tr></thead>
           <tbody>
             {list.rows.flatMap((g) => [g, ...(g.subtasks ?? [])].map((r) => (
               <tr key={r.key} data-testid="ticket-status-row" className={r === g ? undefined : "subtask"}>
@@ -63,13 +68,14 @@ export function TicketStatus() {
                   : r.prState && r.prUrl
                   ? <a href={r.prUrl} target="_blank" rel="noopener noreferrer">#{r.prNumber} {PR_STATE[r.prState]} ↗</a>
                   : <span className="muted">no pull request</span>}</td>
+                <td data-testid={`reason-${r.key}`}>{r.reason ?? (r.matches ? "" : <span className="muted">—</span>)}</td>
                 <td>{r.target
                   ? <button disabled={busy === r.key} onClick={() => fix(r)} data-testid={`fix-${r.key}`}>
                       {busy === r.key ? "Moving…" : `Fix: ${r.status} → ${r.target}`}</button>
                   : <span className="muted">{r.note ?? (r.matches ? "✓ matches" : "")}</span>}</td>
               </tr>
             )))}
-            {list.rows.length === 0 && <tr><td colSpan={6} className="muted">
+            {list.rows.length === 0 && <tr><td colSpan={7} className="muted">
               {list.checked === 0 ? "The sprint has no tickets." : `All ${list.checked} tickets match.`}</td></tr>}
           </tbody>
         </table>

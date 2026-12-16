@@ -34,7 +34,11 @@ export type HandledItem = InboxItem & {
   remarks?: string | null;
   byFactory?: boolean;                     // the factory decided this by itself
   explanation?: string | null;             // the AI's plain-words explanation, when it was written while the item was open
+  thread?: AskTurn[] | null;               // the person's questions to the AI about the item, and its answers
 };
+
+/** One question the person asked the AI about an Inbox item, and its answer; kept beside the gate file. */
+export type AskTurn = { question: string; answer: string; task?: string | null; at?: string | null };
 
 export const getHandled = () => fetch("/api/inbox/handled").then((r) => json<HandledItem[]>(r));
 export const deleteHandled = (it: HandledItem) =>
@@ -141,6 +145,8 @@ export const askAbout = (item: InboxItem, question: string) =>
   fetch(`/api/inbox/${item.ticket}/${item.runId}/${item.gateId}/ask`, {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question }),
   }).then((r) => json<{ answer: string; task: string | null }>(r));
+export const getThread = (item: InboxItem) =>
+  fetch(`/api/inbox/${item.ticket}/${item.runId}/${item.gateId}/thread`).then((r) => json<{ turns: AskTurn[] }>(r));
 export const explain = (item: InboxItem) =>
   fetch(`/api/inbox/${item.ticket}/${item.runId}/${item.gateId}/explain`, { method: "POST" })
     .then((r) => json<{ answer: string; task: string | null }>(r));
@@ -169,7 +175,9 @@ export type Size = { files: number; added: number; removed: number };
 export type TicketStatusRow = {
   key: string; title: string; url: string; assignee: string | null; status: string;
   prState: "open" | "draft" | "approved" | "merged" | null; prNumber: number | null; prUrl: string | null; runId: string | null;
-  matches: boolean; target: string | null; note: string | null; subtasks: TicketStatusRow[] | null;
+  matches: boolean; target: string | null; note: string | null;
+  /** Why the row does not match: the subtasks with work left, or the state of its pull request. */
+  reason: string | null; subtasks: TicketStatusRow[] | null;
 };
 export type TicketStatusList = { rows: TicketStatusRow[]; sprint: string | null; checked: number; mismatched: number; rule: string; githubCalls: number };
 export const getTicketStatus = () => fetch("/api/ticket-status").then((r) => json<TicketStatusList>(r));

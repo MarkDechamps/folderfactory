@@ -19,7 +19,8 @@ moves to; without one, any done status, and the fix takes the first transition J
   else any under review means ``prOpened``; else (all finished) a ``merged`` or done status. Only planned subtasks: any status is fine.
 - each subtask is also checked on its own, like a ticket without subtasks.
 
-A parent is listed with all its subtasks when it or one of them does not match; a ticket without subtasks when it does not match.
+A parent is listed with all its subtasks when it or one of them does not match; a ticket without subtasks when it does not match. Each row
+that does not match carries a ``reason``: what made the check expect another status (the subtasks with work left, the pull request's state).
 
 Calls per refresh: Jira, one search (one call per 100 tickets of the sprint), one for the parents outside the sprint (if any), one for the
 subtasks (one call per 100), plus one per finished ticket that needs a fix while no ``merged`` status is configured; GitHub, one GraphQL call
@@ -160,6 +161,23 @@ class TicketStatus:
         return "planned" if t.get("category") == "new" else "working"
 
     @staticmethod
+    def _subtask_reason(want: str | None, subs: list[dict], works: list[str]) -> str | None:
+        """Why the subtasks make the parent ``want``: the subtasks that decide it, with their status or pull request."""
+        def names(rows: list[dict], what) -> str:
+            shown = [f"{r['key']} “{r['title']}” ({what(r)})" for r in rows[:3]]
+            return ", ".join(shown) + (f" and {len(rows) - 3} more" if len(rows) > 3 else "")
+        if want == "started":
+            left = [s for s, w in zip(subs, works) if w in ("working", "planned")]
+            return f"Work left in {len(left)} of {len(subs)} subtasks: " + names(left, lambda r: f"is “{r['status']}”") + "."
+        if want == "review":
+            review = [s for s, w in zip(subs, works) if w == "review"]
+            return ("No work left, but pull requests still to review: "
+                    + names(review, lambda r: f"pull request #{r['prNumber']} {r['prState']}" if r["prNumber"] else f"is “{r['status']}”") + ".")
+        if want == "finished":
+            return f"All {len(subs)} subtasks are merged or closed."
+        return None
+
+    @staticmethod
     def _want_from_subtasks(works: list[str]) -> str | None:
         if all(w == "planned" for w in works):
             return None
@@ -167,18 +185,19 @@ class TicketStatus:
             return "started"
         return "review" if "review" in works else "finished"
 
-    def _judge(self, tracker: Any, key: str, row: dict, t: dict, want: str | None) -> None:
-        """Set ``matches``, ``target`` and ``note`` of the row for the status the ticket should have (``want``)."""
+    def _judge(self, tracker: Any, key: str, row: dict, t: dict, want: str | None, reason: str | None) -> None:
+        """Set ``matches``, ``target``, ``note`` and ``reason`` of the row for the status the ticket should have (``want``, because of
+        ``reason``)."""
         status = t["status"].strip().lower()
         if status in ignored_statuses(tracker) or want is None:
             return
         if want in ("started", "review"):
             name = tracker.statuses["started" if want == "started" else "prOpened"]
             if status != name.lower():
-                row.update(matches=False, target=name)
+                row.update(matches=False, target=name, reason=reason)
         elif not self._finished_status(tracker, t):
             merged = merged_statuses(tracker)
-            row["matches"] = False
+            row.update(matches=False, reason=reason)
             if merged:
                 row["target"] = merged[0]
             else:
@@ -193,12 +212,13 @@ class TicketStatus:
         """The row of a ticket judged by its own pull request (a ticket without subtasks, or a subtask)."""
         row = {"key": key, "title": t["title"], "url": t["url"], "assignee": t.get("assignee"), "status": t["status"],
                "prState": pr["state"] if pr else None, "prNumber": pr["number"] if pr else None, "prUrl": pr["url"] if pr else None,
-               "runId": run_id, "matches": True, "target": None, "note": None, "subtasks": None}
+               "runId": run_id, "matches": True, "target": None, "note": None, "reason": None, "subtasks": None}
         if pr is None:
             if t["status"].strip().lower() == tracker.statuses["prOpened"].lower() and t["status"].strip().lower() not in ignored_statuses(tracker):
-                row.update(matches=False, note="No open or merged pull request names this ticket: check it by hand.")
+                row.update(matches=False, note="Nothing to move it to: check it by hand.",
+                           reason=f"It is “{t['status']}”, but no open or merged pull request names it.")
             return row
-        self._judge(tracker, key, row, t, "review" if pr["state"] in OPEN else "finished")
+        self._judge(tracker, key, row, t, "review" if pr["state"] in OPEN else "finished", f"Its pull request #{pr['number']} is {pr['state']}.")
         return row
 
     def _group(self, tracker: Any, key: str, tickets: dict[str, dict], children: list[str], prs: dict[str, list[dict]],
@@ -211,8 +231,10 @@ class TicketStatus:
         subs = [self._row(tracker, c, tickets[c], self._best(prs.get(c, [])), run_id(c)) for c in children]
         works = [self._work(tracker, tickets[c], self._best(prs.get(c, []))) for c in children]
         row = {"key": key, "title": t["title"], "url": t["url"], "assignee": t.get("assignee"), "status": t["status"], "prState": None,
-               "prNumber": None, "prUrl": None, "runId": run_id(key), "matches": True, "target": None, "note": None, "subtasks": subs}
-        self._judge(tracker, key, row, t, self._want_from_subtasks(works))
+               "prNumber": None, "prUrl": None, "runId": run_id(key), "matches": True, "target": None, "note": None, "reason": None,
+               "subtasks": subs}
+        want = self._want_from_subtasks(works)
+        self._judge(tracker, key, row, t, want, self._subtask_reason(want, subs, works))
         return row
 
     @staticmethod

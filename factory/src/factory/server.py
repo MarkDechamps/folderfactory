@@ -407,6 +407,10 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None, intake: A
     def ask(ticket: str, run_id: str, gate_id: str, body: Ask) -> dict:
         return ask_item.execute(ticket, run_id, gate_id, body.question)
 
+    @app.get("/api/inbox/{ticket}/{run_id}/{gate_id}/thread")
+    def thread(ticket: str, run_id: str, gate_id: str) -> dict:
+        return ask_item.thread(ticket, run_id, gate_id)
+
     @app.post("/api/inbox/{ticket}/{run_id}/{gate_id}/explain")
     def explain(ticket: str, run_id: str, gate_id: str) -> dict:
         return ask_item.explain(ticket, run_id, gate_id)
