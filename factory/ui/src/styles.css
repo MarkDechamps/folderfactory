@@ -378,3 +378,4 @@ button.secondary { background: #fff; color: #000; border: 1px solid #000; } butt
 }
 .subtask-title { padding-left: 1.2em; display: inline-block; }
 tr.subtask td { font-size: 0.95em; }
+button.link.fold { color: inherit; font-size: inherit; text-align: left; }
