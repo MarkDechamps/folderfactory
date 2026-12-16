@@ -124,9 +124,10 @@ function StopControls({ r, actions }: { r: RunSummary; actions: RunActions }) {
   );
 }
 
-/** The pull request and the decisions the factory took, as far as the Inbox knows them (only while the Run waits there). */
+/** The pull request (whenever the Run opened one) and the decisions the factory took, as far as the Inbox knows them (only while the Run waits there). */
 function PullRequest({ r, item }: { r: RunSummary; item?: InboxItem }) {
-  const pr = item?.context?.lastOutputs?.["open-pr"] as { prUrl?: string; prNumber?: number } | undefined;
+  const fromInbox = item?.context?.lastOutputs?.["open-pr"] as { prUrl?: string; prNumber?: number } | undefined;
+  const pr = r.pr ? { prUrl: r.pr.url, prNumber: r.pr.number } : fromInbox;
   const plan = item?.context?.lastOutputs?.["plan-approval"] as { decision?: string } | undefined;
   if (!pr?.prUrl && !r.approval && !item?.decisions?.length && !plan?.decision && !item?.merge) return null;
   return (
@@ -192,7 +193,7 @@ export function RunPane({ sel, listed, actions, width, setWidth, onClose, closin
           {doingText(r) && <div className="panedoing" data-testid="pane-doing">{doingText(r)}</div>}
           {p && active(r) && <Timers p={p} />}
           {item && <p className="needs">Waiting for you in the Inbox</p>}
-          {r.status === "failed" && <div className="panewhy" data-testid="board-details">The factory gave up: {r.reason || "unknown reason"}. Nothing is expected from you. Retry starts a fresh Run for the same issue; if it fails the same way again, the issue or the setup needs a look.</div>}
+          {r.status === "failed" && <div className="panewhy" data-testid="board-details">The factory gave up: {r.reason || "unknown reason"}. Retry failed step carries on from the step that failed; the work before it is kept. If it fails the same way again, the ticket or the setup needs a look.</div>}
           {r.status === "cancelled" && <div className="panewhy" data-testid="board-details">This Run was cancelled on purpose{r.reason ? `: ${r.reason}` : ""}. Nothing is expected from you. Use Retry if you still want this issue built.</div>}
           <StopControls r={r} actions={actions} />
           {p && <div className="phasebar big" data-testid="pane-bar">{p.steps.map((st) => <StepBox key={st.id} st={st} tests={st.state === "running" ? p.current?.tests : undefined} />)}</div>}

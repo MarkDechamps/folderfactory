@@ -22,6 +22,8 @@ class GitHubError(Exception):
     def __init__(self, status: int, message: str, method: str = "", path: str = ""):
         super().__init__(f"GitHub {status} on {method} {path}: {message}")
         self.status = status
+        # GitHub is down or busy, or the network is (status 0): asking again later can work. Anything else will fail the same way again.
+        self.transient = status in (0, 429, 500, 502, 503, 504) or (status == 403 and "rate limit" in message.lower())
 
 
 class GitHub:
@@ -51,8 +53,7 @@ class GitHub:
                 except ValueError:
                     pass
                 last = GitHubError(e.code, msg, method, path)
-                transient = e.code in (429, 500, 502, 503, 504) or (e.code == 403 and "rate limit" in msg.lower())
-                if not transient:
+                if not last.transient:
                     raise last from None
             except (urllib.error.URLError, TimeoutError) as e:
                 last = GitHubError(0, f"network error: {e}", method, path)
