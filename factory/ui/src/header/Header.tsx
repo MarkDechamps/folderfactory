@@ -1,13 +1,30 @@
 import logoTop from "../logo-top.svg";
 import logoBottom from "../logo-bottom.svg";
-import { useEffect, useState } from "react";
+import { type AnchorHTMLAttributes, type ReactNode, useEffect, useState } from "react";
 import { getProject } from "../api";
 import { inboxPoller, runsPoller, usePolled } from "../poll";
 import { isWorking, Spinner } from "../ui/status";
 
-export type Tab = "inbox" | "runs" | "board" | "issues" | "maintenance" | "glossary" | "settings" | "manual";
+export const TABS = ["inbox", "runs", "board", "issues", "maintenance", "glossary", "settings", "manual"] as const;
+export type Tab = (typeof TABS)[number];
 
-type TabProps = { tab: Tab; setTab: (t: Tab) => void };
+/** The tab the address names ("#/runs", "#/board/<ticket>/<runId>", ...); the Inbox when it names none. */
+export function tabFromHash(): Tab {
+  const name = location.hash.split("/")[1] ?? "";
+  return (TABS as readonly string[]).includes(name) ? (name as Tab) : "inbox";
+}
+
+/** The address of a tab: a real link, so ctrl-click, middle-click and "open in new tab" work. */
+export const tabHref = (t: Tab) => `#/${t}`;
+
+type TabProps = { tab: Tab };
+
+/** A tab's link; ``aria-current`` marks the one shown. */
+function TabLink({ to, tab, className = "", children, ...rest }: { to: Tab; tab: Tab; className?: string; children: ReactNode } & AnchorHTMLAttributes<HTMLAnchorElement>) {
+  return (
+    <a href={tabHref(to)} className={`${className} ${tab === to ? "active" : ""}`.trim()} aria-current={tab === to ? "page" : undefined} {...rest}>{children}</a>
+  );
+}
 
 function GearIcon() {
   return (
@@ -34,36 +51,37 @@ function useProjectName(): string | null {
 }
 
 /** The logo, the name, the project, the manual ("?") and the Settings gear. */
-export function Brand({ tab, setTab }: TabProps) {
+export function Brand({ tab }: TabProps) {
   const project = useProjectName();
   return (
     <h1 className="brand"><span className="logostack" role="img" aria-label="Sweet Mustard"><img src={logoTop} alt="" className="logo-top" /><img src={logoBottom} alt="" className="logo-bottom" /></span><span>Factory</span>
       {project && <span className="project" title="The project this server runs (name in project.json)" data-testid="project-name">{project}</span>}
-      <button className={`gear help ${tab === "manual" ? "active" : ""}`} onClick={() => setTab(tab === "manual" ? "inbox" : "manual")} title="Manual" aria-label="Manual" data-testid="open-manual">
+      {/* Pressed again, the manual and the gear go back to the Inbox */}
+      <a href={tabHref(tab === "manual" ? "inbox" : "manual")} className={`gear help ${tab === "manual" ? "active" : ""}`} title="Manual" aria-label="Manual" data-testid="open-manual">
         <HelpIcon />
-      </button>
-      <button className={`gear ${tab === "settings" ? "active" : ""}`} onClick={() => setTab(tab === "settings" ? "inbox" : "settings")} title="Settings" aria-label="Settings" data-testid="open-settings">
+      </a>
+      <a href={tabHref(tab === "settings" ? "inbox" : "settings")} className={`gear ${tab === "settings" ? "active" : ""}`} title="Settings" aria-label="Settings" data-testid="open-settings">
         <GearIcon />
-      </button></h1>
+      </a></h1>
   );
 }
 
 /** The tabs, with the Inbox count and a spinner while the factory works. Shares the pollers of the Inbox and the Board. */
-export function Nav({ tab, setTab, openGlossary }: TabProps & { openGlossary: () => void }) {
+export function Nav({ tab }: TabProps) {
   const [inbox] = usePolled(inboxPoller, 3000);
   const [allRuns] = usePolled(runsPoller, 4000);
   const working = (allRuns ?? []).filter((r) => isWorking(r.status)).length;
   const spinner = <span className="navslot">{working > 0 && <Spinner title={`${working} running`} />}</span>;
   return (
     <nav>
-      <button className={tab === "inbox" ? "active" : ""} onClick={() => setTab("inbox")} data-testid="tab-inbox">
+      <TabLink to="inbox" tab={tab} data-testid="tab-inbox">
         Inbox<span className="navslot badgeslot">{inbox && inbox.length > 0 ? <span className="badge" data-testid="inbox-count">{inbox.length}</span> : null}</span>
-      </button>
-      <button className={tab === "runs" ? "active" : ""} onClick={() => setTab("runs")} data-testid="tab-runs">Runs{spinner}</button>
-      <button className={tab === "board" ? "active" : ""} onClick={() => setTab("board")} data-testid="tab-board">Board{spinner}</button>
-      <button className={tab === "issues" ? "active" : ""} onClick={() => setTab("issues")} data-testid="tab-issues">Pick up ticket</button>
-      <button className={tab === "maintenance" ? "active" : ""} onClick={() => setTab("maintenance")} data-testid="tab-maintenance">Maintenance</button>
-      <button className={tab === "glossary" ? "active" : ""} onClick={openGlossary} data-testid="tab-glossary">Glossary</button>
+      </TabLink>
+      <TabLink to="runs" tab={tab} data-testid="tab-runs">Runs{spinner}</TabLink>
+      <TabLink to="board" tab={tab} data-testid="tab-board">Board{spinner}</TabLink>
+      <TabLink to="issues" tab={tab} data-testid="tab-issues">Pick up ticket</TabLink>
+      <TabLink to="maintenance" tab={tab} data-testid="tab-maintenance">Maintenance</TabLink>
+      <TabLink to="glossary" tab={tab} data-testid="tab-glossary">Glossary</TabLink>
     </nav>
   );
 }

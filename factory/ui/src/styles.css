@@ -3,8 +3,8 @@ body { margin: 0; }
 main { max-width: 1280px; margin: 0 auto; padding: 24px 16px; }
 h1 { font-size: 22px; margin: 0 0 12px; }
 nav { display: flex; gap: 8px; margin-bottom: 16px; }
-nav button { background: #fff; border: 1px solid #d5d9e0; color: #111; padding: 8px 14px; border-radius: 8px; cursor: pointer; }
-nav button.active { background: #111; color: #fff; border-color: #111; }
+nav button, nav a { text-decoration: none; display: inline-flex; align-items: center; background: #fff; border: 1px solid #d5d9e0; color: #111; padding: 8px 14px; border-radius: 8px; cursor: pointer; }
+nav button.active, nav a.active { background: #111; color: #fff; border-color: #111; }
 .badge { background: #d6336c; color: #fff; border-radius: 10px; padding: 1px 7px; margin-left: 8px; font-size: 12px; }
 .cards { display: grid; gap: 12px; }
 .card { background: #fff; border: 1px solid #d5d9e0; border-radius: 10px; padding: 16px; }
@@ -160,7 +160,7 @@ a.term:hover::after, a.term:focus::after { content: attr(data-tip); position: ab
 .spinner { display: inline-block; width: 12px; height: 12px; margin-right: 6px; vertical-align: -2px; box-sizing: border-box;
   border: 2px solid rgba(47,111,237,.25); border-top-color: #facf17; border-radius: 50%; animation: spin .8s linear infinite; }
 nav .spinner { margin: 0 0 0 7px; }
-nav button.active .spinner { border-color: rgba(255,255,255,.35); border-top-color: #fff; }
+nav button.active .spinner, nav a.active .spinner { border-color: rgba(255,255,255,.35); border-top-color: #fff; }
 .needsdot, .queuedot { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; vertical-align: 0; }
 .needsdot { background: #e08a00; } .queuedot { border: 2px solid #8a93a3; box-sizing: border-box; }
 @keyframes spin { to { transform: rotate(360deg); } }
@@ -177,9 +177,9 @@ nav button.active .spinner { border-color: rgba(255,255,255,.35); border-top-col
 :root { font-family: Barlow, system-ui, sans-serif; --mustard: #facf17; --cream: #fefce8; }
 button { font-family: inherit; font-weight: 600; border-radius: 4px; }
 button:hover:not(:disabled) { background: var(--mustard); color: #000; }
-nav button { border-radius: 4px; border-color: #000; font-weight: 600; }
-nav button:hover:not(:disabled) { background: var(--cream); color: #000; }
-nav button.active { background: var(--mustard); color: #000; border-color: #000; }
+nav button, nav a { border-radius: 4px; border-color: #000; font-weight: 600; }
+nav button:hover:not(:disabled), nav a:hover:not(.active) { background: var(--cream); color: #000; }
+nav button.active, nav a.active { background: var(--mustard); color: #000; border-color: #000; }
 .brand { display: flex; align-items: center; gap: 12px; margin: 0 0 16px; padding-bottom: 12px; border-bottom: 3px solid var(--mustard); font-size: 22px; font-weight: 600; }
 .brand .mark { height: 32px; } .brand .logo { height: 22px; } .brand span { margin-left: 4px; padding-left: 14px; border-left: 2px solid #000; }
 .card, table, .bcard { border-radius: 4px; border-color: #000; }
@@ -241,7 +241,7 @@ nav .navslot .spinner { margin: 0; vertical-align: middle; }
 nav .navslot.badgeslot { width: 28px; margin-left: 4px; }
 nav .navslot.badgeslot .badge { margin: 0; }
 
-.brand .gear { margin-left: auto; background: transparent; color: #000; border: 2px solid transparent; border-radius: 50%; width: 40px; height: 40px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
+.brand .gear { text-decoration: none; margin-left: auto; background: transparent; color: #000; border: 2px solid transparent; border-radius: 50%; width: 40px; height: 40px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
 .brand .gear:hover:not(:disabled) { background: var(--mustard); color: #000; }
 .brand .gear.active { background: var(--mustard); border-color: #000; }
 .brand .gear.help { margin-left: auto; } .brand .gear.help + .gear { margin-left: 4px; } .brand .gear.help:hover svg { transform: none; }
