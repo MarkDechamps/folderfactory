@@ -230,6 +230,10 @@ _Avoid_: PR babysitting
 The step that keeps checking a change offered for merging and tells the Run when something happens to it, such as a remark or an approval.
 _Avoid_: PR poller
 
+**Request changes**:
+The review decision with which a colleague says that the change must be changed before it can merge. Only this makes the factory change code after the change is offered for merging: it reads the whole discussion on the change, makes what was asked, and asks a person when the discussion is not clear. A comment or a question without it gets an answer, but no change, so colleagues can discuss freely.
+_Avoid_: changes requested status, CR
+
 **Failure ladder**:
 The same steps for every failure, before and after merging: try again, fix it, and if that does not work, stop or undo the change.
 _Avoid_: Retry policy

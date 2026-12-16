@@ -356,6 +356,7 @@ def build_worker(project: Project):
                            lessons_path=project.data_dir / "lessons.md", test_scope=TestScope(project.data_dir / "settings.json"),
                            advice_model=project.doc.get("adviceModel"),
                            settings_path=project.data_dir / "settings.json")
+    services.ask = agent.ask
     worker = Worker(project.runs_dir, lambda: agent, builtins=Builtins(services), settings_path=project.data_dir / "settings.json")
     worker.tracker_kind = services.tracker.kind
     # name -> URL: an extra repository may not take one of these names, nor be one of these repositories

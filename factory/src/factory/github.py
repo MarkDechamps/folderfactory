@@ -128,18 +128,28 @@ class GitHub:
         return True
 
     def pr_remarks(self, number: int) -> list[dict]:
-        """What people wrote on the pull request: conversation comments, inline review comments and review texts, oldest first.
-        Bots and the factory's own comments (they carry a ``<!-- factory:`` marker) are left out. Ids are prefixed by kind, so they never clash."""
-        def remark(kind: str, c: dict, **extra) -> dict | None:
+        """The conversation on the pull request: conversation comments, inline review comments and review texts, oldest first. Bots are left
+        out. The factory's own comments (they carry a ``<!-- factory:`` marker) are kept with ``byFactory`` set, so an agent that reads the
+        conversation sees what the factory already answered. Ids are prefixed by kind, so they never clash.
+
+        ``state`` is the review decision a remark belongs to (``CHANGES_REQUESTED``, ``COMMENTED``, ``APPROVED``, ...; an inline comment
+        takes the state of its review), None for a conversation comment. A review that asks for changes is kept even without text, because
+        it is what starts a fix round. An inline reply carries ``thread``: the id of the comment that started its thread."""
+        reviews = [r for r in self._paged(f"pulls/{number}/reviews") if r.get("state") != "PENDING"]
+        state_of = {r["id"]: r.get("state") for r in reviews}
+
+        def remark(kind: str, c: dict, keep_empty: bool = False, **extra) -> dict | None:
             body, user = (c.get("body") or "").strip(), c.get("user") or {}
-            if not body or "<!-- factory:" in body or user.get("type") == "Bot":
+            if (not body and not keep_empty) or user.get("type") == "Bot":
                 return None
             return {"id": f"{kind}{c['id']}", "author": user.get("login", "?"), "url": c.get("html_url", ""), "body": body,
-                    "at": c.get("submitted_at") or c.get("created_at") or "", **extra}
+                    "at": c.get("submitted_at") or c.get("created_at") or "", "byFactory": "<!-- factory:" in body, **extra}
 
-        found = [remark("c", c) for c in self._paged(f"issues/{number}/comments")]
-        found += [remark("l", c, path=c.get("path"), line=c.get("line") or c.get("original_line")) for c in self._paged(f"pulls/{number}/comments")]
-        found += [remark("r", r) for r in self._paged(f"pulls/{number}/reviews") if r.get("state") != "PENDING"]
+        found = [remark("c", c, state=None) for c in self._paged(f"issues/{number}/comments")]
+        found += [remark("l", c, state=state_of.get(c.get("pull_request_review_id")), path=c.get("path"), line=c.get("line") or c.get("original_line"),
+                         commit=c.get("original_commit_id") or c.get("commit_id"), **({"thread": f"l{c['in_reply_to_id']}"} if c.get("in_reply_to_id") else {}))
+                  for c in self._paged(f"pulls/{number}/comments")]
+        found += [remark("r", r, keep_empty=r.get("state") == "CHANGES_REQUESTED", state=r.get("state")) for r in reviews]
         return sorted((r for r in found if r), key=lambda r: r["at"])
 
     def _graphql(self, query: str, variables: dict) -> dict:

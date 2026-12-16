@@ -62,11 +62,20 @@ second failure goes to the worker. This needs **Actions: read and write** on the
 annotations, as before. When the checks fail on the same commit with the same report as last time, the repair loop hands over at once.
 A review keeps its earlier passed verdict when the branch's files, its base and its inputs did not change (`reuseWhenUnchanged`).
 
-Remarks on the pull request (conversation comments, inline review comments, review texts; not bots, not the factory's own) go back to
-the implementing agent as soon as they are seen: while the follow-up step watches the checks, and once a minute while the Run waits at
-the merge gate (a new remark also stops an auto-merge). The agent applies the correct remarks, may then change acceptance tests too (the
-guard allows it for that round), writes in the commit message which test it changed, why and who asked, and the factory answers on the
-pull request with the agent's summary. Each round counts towards the repair or changes loop's limit.
+Remarks on the pull request (conversation comments, inline review comments, review texts; not bots) are handled by their review
+decision, because people also use a pull request to discuss (`src/factory/remarks.py`). The factory looks while the follow-up step watches
+the checks, and once a minute while the Run waits at the merge gate.
+
+- **A review with "Request changes"** starts a fix round (a round counts towards the repair or changes loop's limit, and it stops an
+  auto-merge). The implementing agent gets the whole conversation, the factory's own earlier answers included, and works out what must
+  change. When the conversation gives no clear answer, it asks a person in the inbox. It may change acceptance tests in that round (the
+  guard allows it), and writes in the commit message which test it changed, why and who asked. The factory answers on the pull request with
+  the agent's summary and in each inline remark's thread. It closes a thread only when the agent applied the remark and the new commits
+  changed that remark's file.
+- **Any other remark** (a review that only comments, its inline comments, a conversation comment, the text of an approval) gets an answer
+  and no code change. An AI reads the code read-only (`ContainerAgent.ask`), may disagree, and skips remarks that ask the factory nothing.
+  It never closes a thread. An auto-merge waits until the answer is posted. Answered remarks are kept in `artifacts/replied-remarks.json`;
+  an answer that fails three times is given up.
 
 Which test proves which acceptance criterion (`src/factory/testmap.py`): test code carries no criterion ids (no `@Tag`, no prefixes
 in method names). The test-writing agent hands over a `testMap` (`{"AC-1": ["ClassName.methodName"]}`), kept in the Run as

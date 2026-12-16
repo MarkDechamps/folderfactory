@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -109,6 +110,27 @@ class SweepMergeGates:
     def __init__(self, root: Path, builtins: Any, auto_merge: Callable[[], bool]):
         self.root, self.builtins, self.auto_merge = Path(root), builtins, auto_merge
 
+    _answering: set[str] = set()  # the Runs whose remarks are being answered now (shared: a new sweep must not start a second answer)
+    _lock = threading.Lock()
+
+    def _answer(self, github: Any, rec: RunRecord, number: int, talk: list[dict], new: list[dict], repo: str | None) -> None:
+        """Answer remarks that ask for no code change, in a thread of its own: the AI may take minutes, and the sweep must not wait for it."""
+        ask = getattr(self.builtins, "ask", None)
+        key = str(rec.dir)
+        with self._lock:
+            if key in self._answering:
+                return
+            self._answering.add(key)
+
+        def work() -> None:
+            try:
+                remarks.answer_without_change(github, ask, rec, number, talk, new, repo)
+            finally:
+                with self._lock:
+                    self._answering.discard(key)
+
+        threading.Thread(target=work, name=f"answer-remarks-{rec.run['runId']}", daemon=True).start()
+
     def execute(self) -> int:
         github = github_of(self.builtins)
         if github is None:
@@ -136,13 +158,18 @@ class SweepMergeGates:
         d_pr = github.get_pr(pr["prNumber"])
         if d_pr.get("state") != "open" or d_pr.get("draft") or d_pr.get("merged") or d_pr["head"]["sha"] != pr["headSha"]:
             return 0
-        seen = st.blackboard.get("seenRemarks") or []
-        new = remarks.unseen(github.pr_remarks(pr["prNumber"]), seen)
-        if new and "changes" in choices:  # a person wrote on the pull request while it waits here: handle it now, do not merge
-            answer_gate(rec, gate["id"], {"decision": "changes", "reason": remarks.reason(new), "reviewRemarks": new,
+        seen = remarks.with_replied(rec, st.blackboard.get("seenRemarks"))
+        talk = github.pr_remarks(pr["prNumber"])
+        new = remarks.unseen(talk, seen)
+        ws = (out.get("setup") or {}).get("workspace") or {}
+        if remarks.asks_for_changes(new) and "changes" in choices:  # a review asks for changes while it waits here: make them, do not merge
+            answer_gate(rec, gate["id"], {"decision": "changes", "reason": remarks.reason(talk, new), "reviewRemarks": new,
                                           "seenRemarks": remarks.seen_after(seen, new)})
             return 1
-        ws = (out.get("setup") or {}).get("workspace") or {}
+        if new and getattr(self.builtins, "ask", None) is not None:  # people wrote, but nobody asked for changes: answer in the background,
+            # and do not merge before the answer is posted
+            self._answer(github, rec, pr["prNumber"], talk, new, ws.get("repo"))
+            return 0
         if d_pr.get("mergeable") is False or d_pr.get("mergeable_state") == "dirty":
             return self._send_back(rec, gate, choices, ws)
         checks = github.checks(pr["prNumber"])
