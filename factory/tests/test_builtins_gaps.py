@@ -5,9 +5,12 @@ import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
+
 from factory.builtins import ContainerRunner, RunnerResult, UnsafeLocalRunner
 from factory.sandbox import Profile
 from factory.evidence import Case, build_trace_matrix, render_comment, render_pr_body
+from factory.github import GitHubError
 
 from test_builtins import TICKET, env, make_green, setup  # noqa: F401  (env is a fixture)
 from toy import commit_all
@@ -40,6 +43,31 @@ def test_follow_up_gives_up_waiting_for_mergeability_on_the_last_poll(env):
     _open_pr(call, rec, fake)
     fake.prs[1]["mergeable"] = None
     assert call("follow-up", {"prNumber": 1})["state"] == "ready" and len(sleeps) == 2  # max_polls is 3: the last answer is taken as it is
+
+
+def test_follow_up_keeps_watching_when_github_is_briefly_down(env):
+    call, rec, remote, fake, sleeps, services = env
+    _open_pr(call, rec, fake)
+    fake.fail_next = [503] * 4  # more than the client's own retries: the step itself sees the error
+    assert call("follow-up", {"prNumber": 1})["state"] == "ready" and sleeps == [1]
+
+
+def test_follow_up_gives_up_when_github_is_still_down_on_the_last_look(env):
+    call, rec, remote, fake, sleeps, services = env
+    _open_pr(call, rec, fake)
+    fake.fail_next = [503] * 12  # every look of the three
+    with pytest.raises(GitHubError) as e:
+        call("follow-up", {"prNumber": 1})
+    assert e.value.status == 503 and len(sleeps) == 2
+
+
+def test_follow_up_does_not_wait_out_an_error_that_will_not_go_away(env):
+    call, rec, remote, fake, sleeps, services = env
+    _open_pr(call, rec, fake)
+    fake.fail_next = [404]
+    with pytest.raises(GitHubError) as e:
+        call("follow-up", {"prNumber": 1})
+    assert e.value.status == 404 and sleeps == []
 
 
 def test_follow_up_conflict_without_a_workspace_uses_the_pr_base_and_adds_no_note(env):

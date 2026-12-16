@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import threading
 import time
@@ -392,6 +393,23 @@ def _open_input_gate(rec: RunRecord, nid: str, activation: int) -> str | None:
     return None
 
 
+GITHUB_DOWN = re.compile(r"^GitHub (0|429|5\d\d) on [A-Z]+ \S+: (.*)$", re.S)
+
+
+def failure_reason(node: dict, attempts: list[dict]) -> str:
+    """Why a step gave up, for the person who reads the board: the error of its last failed attempt, not only "it failed"."""
+    step = node.get("title") or node["id"]
+    errors = [str(a.get("error") or "").strip() for a in attempts if a.get("status") == "failed"]
+    error = errors[-1] if errors and errors[-1] else ""
+    if not error:
+        return f"the step '{step}' failed and has no other way to try"
+    if m := GITHUB_DOWN.match(error):
+        what = "network error" if m.group(1) == "0" else f"error {m.group(1)}"
+        return (f"GitHub could not be reached during the step '{step}' ({what}: {m.group(2).strip()[:160]}). This is usually brief: "
+                "Retry carries on from this step")
+    return f"the step '{step}' failed: {error if len(error) <= 400 else error[:397] + '...'}"
+
+
 # -- engine --------------------------------------------------------------------
 
 
@@ -497,7 +515,7 @@ class Engine:
         impls = node["implementations"]
         idx = st.failed_in_activation.get(nid, 0)
         if idx >= len(impls):
-            return self._fail(rec, f"node {nid!r}: all {len(impls)} implementations failed")
+            return self._fail(rec, failure_reason(node, rec.attempts(nid)))
         impl = impls[idx]
         if impl["type"] == "agent" and self.budget:
             waiting = self._wait_for_budget(rec, nid, activation)

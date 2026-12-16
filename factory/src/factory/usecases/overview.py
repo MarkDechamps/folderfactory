@@ -16,6 +16,7 @@ from ..engine import State, replay, skipped_nodes
 from ..runrecord import RunNotFound, RunRecord, RunView, list_runs
 from .doing import doing, history
 from .runs import find_run
+from .ticketstatus import pull_request
 
 
 def last_activity(log: Path) -> str | None:
@@ -205,7 +206,8 @@ def _summarize(rec: RunRecord) -> tuple[dict, State | None]:
         title = tech_debt_title(rec, made)
     base = ((r.get("inputs") or {}).get("project") or {}).get("baseBranch") or "main"
     frontier = frontier_of(rec)
-    return ({"progress": progress(rec, frontier), "history": history(rec, rec.flow(), base), "ticketTitle": title, "ticketUrl": url,
+    pr = pull_request(frontier.outputs) if frontier else None  # shown on the board whatever the Run is doing, not only at a gate
+    return ({"pr": {"number": pr[0], "url": pr[1]} if pr and pr[1] else None, "progress": progress(rec, frontier), "history": history(rec, rec.flow(), base), "ticketTitle": title, "ticketUrl": url,
              "ticketKey": made["key"] if made else None, "runKind": "tech-debt" if debt else "ticket",
              "ticket": r["ticket"], "runId": r["runId"], "status": r["status"], "flowRevision": r.get("flowRevision"),
              "completed": r.get("completed", []), "reason": r.get("reason"), "resumeAt": r.get("resumeAt"),

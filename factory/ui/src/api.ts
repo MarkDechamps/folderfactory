@@ -55,6 +55,7 @@ export type Approval = { state: "approved" | "waiting" | "changes_requested" | "
 export type RunSummary = {
   onBoard?: boolean; // false: taken off the board (Maintenance, Clean up); the Runs tab still lists it
   approval?: Approval | null;
+  pr?: { number: number; url: string } | null; // the pull request this Run opened, whatever it is doing now
   history?: HistoryItem[]; // older servers send it in the list; newer ones only in the Run's details (getRun)
   ticket: string;
   ticketTitle?: string | null;

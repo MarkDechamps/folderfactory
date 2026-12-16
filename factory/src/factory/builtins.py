@@ -718,33 +718,46 @@ class Builtins:
 
         for i in range(self.s.max_polls):
             last_poll = i == self.s.max_polls - 1
-            new = remarks.unseen(gh.pr_remarks(n), seen)
-            if new:
-                return result("needs-fix", remarks.reason(new), handed=new)
-            c = gh.checks(n)
-            if c["state"] == "failure":
-                if not last_poll and self._rerun_infrastructure(rec, c):
-                    self.s.sleep(self.s.poll_interval)  # the job runs again: no worker for a fault in the CI's own machinery
-                    continue
-                out = result("needs-fix", checks_reason(c) + self._warnings_note(n, c, False), c["failed"])
-                out["ciSha"] = c.get("sha") or ""
+            try:
+                out = self._look_at_pr(rec, inputs, n, seen, last_poll, result)
+            except GitHubError as e:
+                if not e.transient or last_poll:
+                    raise
+                # GitHub was briefly down or busy (it happens): watching goes on, a short outage must not end the Run
+                print(f"GitHub did not answer while watching PR #{n}, looking again later: {e}", flush=True)
+                out = None
+            if out is not None:
                 return out
-            if c["state"] == "success":
-                if warned := self._warnings_note(n, c, True):  # green, but the build warns about code this pull request changes
-                    out = result("needs-fix", "The checks passed, but they warn about deprecated code in files this pull request changes. "
-                                 "Change the code so it compiles without these warnings." + warned)
-                    out["ciSha"] = c.get("sha") or ""
-                    return out
-                pr = gh.get_pr(n)
-                if pr.get("mergeable") is False or pr.get("mergeable_state") == "dirty":
-                    return result("needs-fix", self._conflict_instructions(pr, inputs.get("workspace")))
-                if pr.get("mergeable") is None and not last_poll:
-                    self.s.sleep(self.s.poll_interval)  # GitHub is still working out mergeability
-                    continue
-                return result("ready")
             if not last_poll:
                 self.s.sleep(self.s.poll_interval)
         return result("needs-human", f"timed out waiting for checks after {self.s.max_polls} polls")
+
+    def _look_at_pr(self, rec, inputs, n: int, seen: list, last_poll: bool, result) -> dict | None:
+        """One look at the pull request: the step's answer, or None to look again after a while."""
+        gh = self.s.github
+        new = remarks.unseen(gh.pr_remarks(n), seen)
+        if new:
+            return result("needs-fix", remarks.reason(new), handed=new)
+        c = gh.checks(n)
+        if c["state"] == "failure":
+            if not last_poll and self._rerun_infrastructure(rec, c):
+                return None  # the job runs again: no worker for a fault in the CI's own machinery
+            out = result("needs-fix", checks_reason(c) + self._warnings_note(n, c, False), c["failed"])
+            out["ciSha"] = c.get("sha") or ""
+            return out
+        if c["state"] == "success":
+            if warned := self._warnings_note(n, c, True):  # green, but the build warns about code this pull request changes
+                out = result("needs-fix", "The checks passed, but they warn about deprecated code in files this pull request changes. "
+                             "Change the code so it compiles without these warnings." + warned)
+                out["ciSha"] = c.get("sha") or ""
+                return out
+            pr = gh.get_pr(n)
+            if pr.get("mergeable") is False or pr.get("mergeable_state") == "dirty":
+                return result("needs-fix", self._conflict_instructions(pr, inputs.get("workspace")))
+            if pr.get("mergeable") is None and not last_poll:
+                return None  # GitHub is still working out mergeability
+            return result("ready")
+        return None  # the checks are still running
 
     def _warnings_note(self, n: int, c: dict, deprecated_only: bool) -> str:
         """The warning annotations of the checks that are about files the pull request changes, as lines for the worker (empty when there

@@ -43,7 +43,7 @@ KEY_IN_TEXT = re.compile(r"(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9]*-\d+)(?!\d)")  #
 OPEN = ("open", "draft", "approved")
 
 
-def _pull_request(outputs: dict) -> tuple[int, str] | None:
+def pull_request(outputs: dict) -> tuple[int, str] | None:
     """The pull request a Run's outputs name, if any."""
     for o in outputs.values():
         if isinstance(o, dict) and isinstance(o.get("prNumber"), int):
@@ -64,7 +64,7 @@ def pull_requests(root: Path) -> dict[str, dict]:
             continue
         try:
             rec = RunRecord.load(d)
-            pr = _pull_request(replay(rec.flow(), rec).outputs)
+            pr = pull_request(replay(rec.flow(), rec).outputs)
         except Exception:  # noqa: BLE001 - one unreadable Run must not hide the others
             continue
         if pr is None:

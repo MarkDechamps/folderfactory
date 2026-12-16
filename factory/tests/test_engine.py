@@ -213,6 +213,23 @@ def test_all_implementations_failing_fails_the_run(tmp_path):
     assert [n for n, _ in order(rec)] == []
 
 
+def test_a_failed_run_says_what_went_wrong_not_only_which_step(tmp_path):
+    f = flow([node("a", impls=[agent_impl()], outputs={"x": S}, title="Build it")], [])
+    rec = make(tmp_path, f)
+    assert Engine(FakeAgent({"a": [Fail("the compiler crashed")]})).run(rec) == "failed"
+    assert rec.run["reason"] == "the step 'Build it' failed: the compiler crashed"
+
+
+def test_a_run_that_failed_because_github_was_down_says_so_and_that_retry_carries_on(tmp_path):
+    f = flow([node("watch", impls=[agent_impl()], outputs={"x": S})], [])
+    rec = make(tmp_path, f)
+    down = "GitHub 503 on GET issues/153/comments?per_page=100&page=1: No server is currently available to service your request."
+    assert Engine(FakeAgent({"watch": [Fail(down)]})).run(rec) == "failed"
+    reason = rec.run["reason"]
+    assert reason.startswith("GitHub could not be reached during the step 'watch' (error 503: No server is currently available")
+    assert "Retry carries on from this step" in reason and "issues/153" not in reason
+
+
 def gate_flow():
     return flow(
         [

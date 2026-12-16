@@ -5,6 +5,7 @@ import subprocess
 from fastapi.testclient import TestClient
 
 from factory.agent import NeedsInput
+from factory.engine import Engine
 from factory.fakes import FakeAgent
 from factory.runrecord import Fs, RunRecord, RunView
 from factory.server import Worker, create_app
@@ -13,6 +14,7 @@ from factory.usecases.inbox import ListInbox, _workspace_key
 from factory.usecases.merge import CheckMerge
 from factory.usecases.overview import ListRuns, RunSummaries, ShowRun
 
+from tests.helpers import emit, flow, node
 from tests.test_server import ask_flow
 
 
@@ -117,3 +119,16 @@ def test_the_workspace_key_moves_with_a_new_commit(tmp_path):
     g("pack-refs", "--all")  # packed refs read the same
     assert _workspace_key(outputs)[1] == head
     assert _workspace_key({}) is None
+
+
+def test_the_board_names_the_pull_request_of_a_run_that_stopped_after_opening_it(tmp_path):
+    # the Inbox only knows the pull request while the Run waits there: a failed Run must still link to it
+    url = "https://github.com/o/r/pull/7"
+    f = flow([node("open-pr", impls=[emit(prNumber=7, prUrl=url)], outputs={"prNumber": {"type": "integer"}, "prUrl": {"type": "string"}}),
+              node("follow-up", impls=[emit(wrong="1")], outputs={"state": {"type": "string"}})], [{"from": "open-pr", "to": "follow-up"}])
+    root = tmp_path / "runs"
+    rec = RunRecord.create(root, ticket="gh-1", run_id="r1", flow=f, fs=Fs(fsync=False))
+    assert Engine(FakeAgent()).run(rec) == "failed"
+    assert ListRuns(root).execute()[0]["pr"] == {"number": 7, "url": url}
+    _run(root, ticket="gh-2")
+    assert next(r for r in ListRuns(root).execute() if r["ticket"] == "gh-2")["pr"] is None
