@@ -272,20 +272,23 @@ class ListRuns:
     """Every Run's summary, without its history (the run page has that). A Run waiting at its merge gate also says whether colleagues
     approved its pull request (``approval``)."""
 
-    def __init__(self, root: Path, check_approval: Any = None, summaries: RunSummaries | None = None):
+    def __init__(self, root: Path, check_approval: Any = None, summaries: RunSummaries | None = None, hidden: Any = None):
         self.root, self.check_approval = Path(root), check_approval
         self.summaries = summaries or RunSummaries()
+        self.hidden = hidden  # () -> {"<ticket>/<run>"} of the Runs taken off the board (Maintenance, Clean up)
 
     def execute(self) -> list[dict]:
         out = []
         dirs = list_runs(self.root)
         self.summaries.keep_only(dirs)
+        hidden = self.hidden() if self.hidden else set()
         for d in dirs:
             try:
                 full, outputs = self.summaries.get(d)
             except RunNotFound:
                 continue
             s = {k: v for k, v in full.items() if k != "history"}
+            s["onBoard"] = f"{s['ticket']}/{s['runId']}" not in hidden
             if self.check_approval is not None and s["status"] == "waiting_gate" and (s["progress"] or {}).get("at") == "merge-approval":
                 s["approval"] = self.check_approval.execute(outputs)
             out.append(s)

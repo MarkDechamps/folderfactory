@@ -53,6 +53,7 @@ export type HistoryItem = { at: string; endedAt: string | null; what: string; re
 export type Approval = { state: "approved" | "waiting" | "changes_requested" | "unknown"; approvedBy: string[]; approvedAt?: string | null; changesBy: string[]; reason?: string };
 
 export type RunSummary = {
+  onBoard?: boolean; // false: taken off the board (Maintenance, Clean up); the Runs tab still lists it
   approval?: Approval | null;
   history?: HistoryItem[]; // older servers send it in the list; newer ones only in the Run's details (getRun)
   ticket: string;
@@ -132,6 +133,7 @@ export const getGlossary = () => fetch("/api/glossary").then((r) => json<Glossar
 export type Settings = { maxWorkers: number; limit: number; working: number; queued: number; autoMerge: boolean; waitOnOverlap: boolean;
   updateTicketComments: boolean; updateTicketStatus: boolean; assignOnPickup: boolean; startedStatus: string | null; runFullTestSuite: boolean;
   runModuleTests: boolean; tracker: "github" | "jira" | null; autoDeleteHandled?: boolean; autoDeleteHandledWeeks?: number;
+  autoCleanupDone?: boolean; autoCleanupDoneDays?: number;
   runCostCapUsd?: number; dailyCostCapUsd?: number; models?: Record<string, string> };
 export const getSettings = () => fetch("/api/settings").then((r) => json<Settings>(r));
 export const setMaxWorkers = (maxWorkers: number) =>
@@ -161,6 +163,16 @@ export const setWaitOnOverlap = (waitOnOverlap: boolean) =>
 
 export const setAutoDeleteHandled = (change: { autoDeleteHandled?: boolean; autoDeleteHandledWeeks?: number }) =>
   fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change) }).then((r) => json<Settings>(r));
+
+export const setAutoCleanup = (change: { autoCleanupDone?: boolean; autoCleanupDoneDays?: number }) =>
+  fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change) }).then((r) => json<Settings>(r));
+
+/** A ticket the Clean up page lists: done and still on the board, or with clones on disk. ``blocked`` says why it cannot be cleaned up. */
+export type CleanupRow = { ticket: string; ticketTitle: string | null; ticketUrl: string | null; runId: string | null; status: string | null;
+  updatedAt: string | null; onBoard: boolean; workspaceBytes: number | null; blocked: string | null };
+export const getCleanup = () => fetch("/api/cleanup").then((r) => json<CleanupRow[]>(r));
+export const cleanupTicket = (ticket: string) => post(`/api/cleanup/${encodeURIComponent(ticket)}`) as Promise<{ ticket: string; workspaceDeleted: boolean }>;
+export const cleanupAll = () => post("/api/cleanup/all") as Promise<{ cleaned: number; workspacesDeleted: number }>;
 
 export const setCostCaps = (change: { runCostCapUsd?: number; dailyCostCapUsd?: number }) =>
   fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change) }).then((r) => json<Settings>(r));

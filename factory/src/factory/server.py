@@ -20,6 +20,7 @@ from .engine import Engine, LeaseHeld, recover
 from .runcontext import PROVIDERS
 from .runrecord import RunRecord, list_runs
 from .usecases import errors
+from .usecases.cleanup import REMOVED_FILE, Cleanup
 from .usecases.handled import DeleteHandled, Dismissals, ListHandled
 from .usecases.inbox import AnswerInboxItem, AskAboutInboxItem, ListInbox, proof_rows  # noqa: F401  (proof_rows is re-exported)
 from .usecases.issues import ListIssues, PickCreatedTicket, PickIssue, ScoutTechDebt
@@ -57,6 +58,8 @@ class Worker:
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        data = self.settings_path.parent if self.settings_path else self.root.parent
+        self.cleanup = Cleanup(self.root, Dismissals(data / REMOVED_FILE), data)  # one for the loop and the pages: one lock on its file
         self.after_run: list[Callable[[Path], Any]] = []  # called with the Run's folder each time the worker stops working on a Run
 
     max_workers = property(lambda self: self.settings["maxWorkers"])
@@ -69,6 +72,8 @@ class Worker:
     run_module_tests = property(lambda self: self.settings["runModuleTests"])
     auto_delete_handled = property(lambda self: self.settings["autoDeleteHandled"])
     auto_delete_handled_weeks = property(lambda self: self.settings["autoDeleteHandledWeeks"])
+    auto_cleanup_done = property(lambda self: self.settings["autoCleanupDone"])
+    auto_cleanup_done_days = property(lambda self: self.settings["autoCleanupDoneDays"])
     run_cost_cap_usd = property(lambda self: self.settings["runCostCapUsd"])
     daily_cost_cap_usd = property(lambda self: self.settings["dailyCostCapUsd"])
 
@@ -90,6 +95,7 @@ class Worker:
                 if key not in settings.DEFAULTS:
                     raise KeyError(key)
                 self.settings[key] = (self._clamp(value) if key == "maxWorkers" else settings.weeks(value) if key == "autoDeleteHandledWeeks"
+                                      else settings.days(value) if key == "autoCleanupDoneDays"
                                       else settings.money(value) if key in settings.MONEY
                                       else settings.model(value) if key in settings.MODELS else bool(value))
         if self.settings_path:
@@ -110,6 +116,12 @@ class Worker:
         if done:
             self.wake()
         return done
+
+    def auto_cleanup(self) -> int:
+        """With the setting on: clean up the tickets done longer ago than its number of days (see ``Cleanup``). Returns how many."""
+        if not self.auto_cleanup_done:
+            return 0
+        return self.cleanup.all_done(older_than_days=self.auto_cleanup_done_days)["cleaned"]
 
     def is_active(self, run_dir: Path) -> bool:
         with self._lock:
@@ -214,6 +226,7 @@ class Worker:
                     if time.monotonic() - self._last_sweep >= 60:  # GitHub is asked about each waiting pull request: once a minute is plenty
                         self._last_sweep = time.monotonic()
                         self.auto_merge_ready()
+                        self.auto_cleanup()
                 except Exception as e:  # keep the worker alive; the Run record holds the details
                     print("worker error:", e, flush=True)
                 self._wake.wait(self.interval)
@@ -248,6 +261,8 @@ class SettingsBody(BaseModel):
     runModuleTests: bool | None = None
     autoDeleteHandled: bool | None = None
     autoDeleteHandledWeeks: int | None = None
+    autoCleanupDone: bool | None = None
+    autoCleanupDoneDays: int | None = None
     runCostCapUsd: float | None = None
     dailyCostCapUsd: float | None = None
     models: dict[str, str] | None = None  # settings.MODELS keys
@@ -301,7 +316,6 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None, intake: A
     check_merge = CheckMerge(lambda: getattr(worker, "builtins", None))
     check_approval = CheckApproval(lambda: getattr(worker, "builtins", None))
     summaries = RunSummaries()  # one cache for the board and the run page
-    list_runs_ = ListRuns(root, check_approval, summaries)
     show_run = ShowRun(root, summaries)
     get_settings = GetSettings(root, worker)
     change_settings = ChangeSettings(worker, get_settings)
@@ -322,6 +336,8 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None, intake: A
     dismissals = Dismissals(data_dir / "inbox-dismissed.json")
     list_handled = ListHandled(root, dismissals, lambda: worker.auto_delete_handled_weeks * 7 if getattr(worker, "auto_delete_handled", False) else None)
     delete_handled = DeleteHandled(root, dismissals, list_handled)
+    cleanup = getattr(worker, "cleanup", None) or Cleanup(root, Dismissals(data_dir / REMOVED_FILE), data_dir)
+    list_runs_ = ListRuns(root, check_approval, summaries, hidden=cleanup.hidden)
 
     # The board and the Inbox are polled every second: their plain-JSON answers skip FastAPI's response validation.
     @app.get("/api/runs")
@@ -340,6 +356,18 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None, intake: A
     def resume(ticket: str, run_id: str) -> dict:
         return resume_run.execute(ticket, run_id)
 
+    @app.get("/api/cleanup")
+    def cleanup_list() -> list[dict]:
+        return cleanup.list()
+
+    @app.post("/api/cleanup/all")
+    def cleanup_all() -> dict:
+        return cleanup.all_done()
+
+    @app.post("/api/cleanup/{ticket}")
+    def cleanup_one(ticket: str) -> dict:
+        return cleanup.one(ticket)
+
     @app.get("/api/settings")
     def read_settings() -> dict:
         return get_settings.execute()
@@ -351,6 +379,7 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None, intake: A
                                        assign_on_pickup=body.assignOnPickup,
                                        run_full_test_suite=body.runFullTestSuite, run_module_tests=body.runModuleTests,
                                        auto_delete_handled=body.autoDeleteHandled, auto_delete_handled_weeks=body.autoDeleteHandledWeeks,
+                                       auto_cleanup_done=body.autoCleanupDone, auto_cleanup_done_days=body.autoCleanupDoneDays,
                                        run_cost_cap_usd=body.runCostCapUsd, daily_cost_cap_usd=body.dailyCostCapUsd, models=body.models)
 
     @app.get("/api/glossary")

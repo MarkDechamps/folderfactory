@@ -11,8 +11,9 @@ import { sameRun, useSelection } from "./selection";
 
 const COLUMNS = [...PHASES.map(([n]) => n), "Stopped", "Done"];
 
-// The board shows the latest Run of each ticket; older Runs stay in the Runs tab.
-const latestRuns = (runs: RunSummary[]) => runs.filter((r) => runs.every((o) => o.ticket !== r.ticket || o.runId <= r.runId));
+// The board shows the latest Run of each ticket, unless it was taken off the board (cleaned up); older Runs stay in the Runs tab.
+const latestRuns = (runs: RunSummary[]) =>
+  runs.filter((r) => runs.every((o) => o.ticket !== r.ticket || o.runId <= r.runId)).filter((r) => r.onBoard !== false);
 
 function columnName(r: RunSummary): string | null {
   if (!r.progress) return null;

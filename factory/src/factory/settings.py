@@ -22,6 +22,8 @@ DEFAULTS: dict[str, Any] = {
     "runModuleTests": False,
     "autoDeleteHandled": False,     # the Inbox's handled items are deleted from its list (never from the Runs) once they are old
     "autoDeleteHandledWeeks": 4,
+    "autoCleanupDone": False,       # a done ticket leaves the board and its clones are deleted, once it has been done this many days
+    "autoCleanupDoneDays": 7,
     # What AI work may cost (US dollars, as the CLI reports it) before the factory pauses a Run and asks a person; 0 is off. Measured on
     # 14-15 December 2026: a ticket cost $0.5 to $3 (one stuck ticket $6.70 over two days), all tickets together $6 to $11 a day.
     "runCostCapUsd": 5.0,
@@ -44,6 +46,7 @@ STEP_MODEL = {"grill": "modelGrill", "plan": "modelPlan", "test-first": "modelTe
               "implement": "modelImplement", "judge": "modelJudge", "review": "modelReview"}  # catalogue step -> its setting
 MONEY = ("runCostCapUsd", "dailyCostCapUsd")
 WEEKS = (1, 520)  # what "delete handled items older than X weeks" allows
+DAYS = (1, 365)  # what "clean up done tickets after X days" allows
 
 
 def saved(path: Path | None) -> dict:
@@ -63,7 +66,7 @@ def load(path: Path | None, **defaults: Any) -> dict:
     for key, value in saved(path).items():
         if key in out:
             out[key] = (bool(value) if key in FLAGS else weeks(value) if key == "autoDeleteHandledWeeks"
-                        else money(value, DEFAULTS[key]) if key in MONEY
+                        else days(value) if key == "autoCleanupDoneDays" else money(value, DEFAULTS[key]) if key in MONEY
                         else model(value, DEFAULTS[key]) if key in MODELS else value)
     return out
 
@@ -74,6 +77,14 @@ def weeks(value: Any) -> int:
         return max(WEEKS[0], min(WEEKS[1], int(value)))
     except (ValueError, TypeError):
         return DEFAULTS["autoDeleteHandledWeeks"]
+
+
+def days(value: Any) -> int:
+    """A number of days within ``DAYS``; anything unreadable means the default."""
+    try:
+        return max(DAYS[0], min(DAYS[1], int(value)))
+    except (ValueError, TypeError):
+        return DEFAULTS["autoCleanupDoneDays"]
 
 
 def money(value: Any, default: float = 0.0) -> float:

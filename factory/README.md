@@ -109,7 +109,7 @@ both off until switched on. With comments off, the comment it would have posted 
 A tech-debt ticket is created when a person presses "Create ticket" in the Inbox, whatever the two switches say; "Create ticket and pick it
 up" also picks the new ticket up once it exists (as the Issues tab does). **On pick-up, assign the ticket to me and move it to its working
 status** (on by default) assigns a picked-up ticket to the account of the Jira credentials and moves it to `statuses.started`; a failure is a
-warning, never a refused pick-up. The **Ticket status** tab checks every ticket of the open sprint (`"ticketStatusJql"` replaces that search; the sprint's
+warning, never a refused pick-up. **Ticket status** (on the Maintenance tab) checks every ticket of the open sprint (`"ticketStatusJql"` replaces that search; the sprint's
 name comes from `"sprintField"`, default `customfield_10020`), with its Jira subtasks, against the pull requests that name a key in their
 title or branch, or that the factory opened. A pull request closed without merging counts as not there. A ticket without subtasks follows its
 pull request (open, draft or approved: `prOpened`; merged: `statuses.merged`, one name or a list, else any done status; a ticket in

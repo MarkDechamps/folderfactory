@@ -176,10 +176,18 @@ class WorkspaceService:
         return dest
 
     def cleanup(self, ticket: str) -> None:
-        root = self.data / "workspaces" / ticket
-        if root.exists():
-            _writable(root)
-            shutil.rmtree(root)
+        remove_workspace(self.data, ticket)
+
+
+def remove_workspace(data_dir: Path, ticket: str) -> bool:
+    """Delete a ticket's Workspace (its clones of the change repositories). The caches and the shared reference checkouts stay.
+    Returns whether there was one."""
+    root = Path(data_dir) / "workspaces" / ticket
+    if not root.exists():
+        return False
+    _writable(root)  # the agent may have left read-only files behind
+    shutil.rmtree(root)
+    return True
 
 
 # -- git hygiene --------------------------------------------------------------
