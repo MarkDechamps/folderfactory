@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { setAutoDeleteHandled, setAutoMerge, setCostCaps, setMaxWorkers, setModels, setTestScope, setTicketUpdates, setWaitOnOverlap } from "../api";
+import { setAutoCleanup, setAutoDeleteHandled, setAutoMerge, setCostCaps, setMaxWorkers, setModels, setTestScope, setTicketUpdates, setWaitOnOverlap } from "../api";
 import { settingsPoller, usePolled } from "../poll";
 
 // One AI step per row: its setting key, its name and what it does. "" is the CLI's own default model.
@@ -124,6 +124,19 @@ export function SettingsPage() {
       </label>
       <p className="muted">Off by default. When on, answered questions and decisions older than this disappear from the Inbox's Handled list.
         Only the list changes: the tickets, their runs and their history stay as they are.</p>
+      <h3>Clean up</h3>
+      <label className="field check">
+        <input type="checkbox" checked={!!s.autoCleanupDone} data-testid="auto-cleanup-done"
+          onChange={(e) => save(() => setAutoCleanup({ autoCleanupDone: e.target.checked }))} />
+        <span>Automatically clean up done tickets after</span>
+        <input type="number" min={1} max={365} value={s.autoCleanupDoneDays ?? 7} data-testid="auto-cleanup-done-days"
+          aria-label="Number of days" className="weeks"
+          onChange={(e) => { const n = Number(e.target.value); if (Number.isInteger(n) && n >= 1 && n <= 365) void save(() => setAutoCleanup({ autoCleanupDoneDays: n })); }} />
+        <span>days</span>
+      </label>
+      <p className="muted">Off by default. When on, a ticket that has been done this long leaves the board and its copies of the repositories
+        are deleted, as with “Clean up” on the Maintenance tab. A ticket whose run stopped is never cleaned up automatically. The pull request and
+        the run's history stay.</p>
       {msg && <small className="muted" data-testid="settings-msg">{msg}</small>}
     </div>
   );

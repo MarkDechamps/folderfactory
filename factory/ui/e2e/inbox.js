@@ -124,6 +124,25 @@ const { chromium } = require('playwright');
     await card.click({ position: { x: 8, y: 8 } }); // the same card again closes it
     await p.waitForSelector('[data-testid=run-pane]', { state: 'detached', timeout: 5000 });
     log.push('Escape, the close button and the same card close the pane');
+    // Maintenance: Ticket status is a sub tab; Clean up lists the done ticket that is still on the board.
+    await p.click('[data-testid=tab-maintenance]');
+    await p.waitForSelector('[data-testid=ticket-status-empty]', { timeout: 5000 });
+    await p.click('[data-testid=maintenance-view-cleanup]');
+    await p.waitForSelector('[data-testid=cleanup-row][data-ticket=gh-12]', { timeout: 10000 });
+    await p.screenshot({ path: out + '/5-cleanup.png' });
+    log.push('Maintenance lists the done ticket under Clean up');
+    // The bin on a Done card asks first; after yes the card leaves the board, and Clean up has nothing left.
+    await p.click('[data-testid=tab-board]');
+    await p.click('[data-testid=board-card] [data-testid=card-bin]');
+    if (await p.isVisible('[data-testid=run-pane]')) throw new Error('the bin must not open the pane');
+    await p.click('[data-testid=card-bin-no]');
+    await p.click('[data-testid=board-card] [data-testid=card-bin]');
+    await p.click('[data-testid=card-bin-yes]');
+    await p.waitForSelector('[data-testid=board-card]', { state: 'detached', timeout: 10000 });
+    await p.click('[data-testid=tab-maintenance]');
+    await p.click('[data-testid=maintenance-view-cleanup]');
+    await p.waitForSelector('[data-testid=cleanup-empty]', { timeout: 10000 });
+    log.push('the bin takes a done card off the board');
     console.log('E2E-OK ' + JSON.stringify(log));
   } catch (e) {
     await p.screenshot({ path: out + '/fail.png' }).catch(() => {});
