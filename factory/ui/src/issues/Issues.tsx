@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { getIssues, Issue, pickIssue, scoutTechDebt } from "../api";
+import { getIssues, Issue, pickIssue, scoutTechDebt, searchIssues } from "../api";
 import { StatusPill } from "../ui/status";
 
 export function Issues() {
@@ -17,6 +17,18 @@ export function Issues() {
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [q, setQ] = useState("");
+  // Typing in the filter also asks the tracker for matching tickets outside the sprint (after a short pause, from 3 characters or a number).
+  const [found, setFound] = useState<{ q: string; issues: Issue[]; error?: string } | null>(null);
+  const search = useCallback(async (text: string) => {
+    try { setFound({ q: text, issues: await searchIssues(text) }); }
+    catch (e) { setFound({ q: text, issues: [], error: (e as Error).message }); }
+  }, []);
+  useEffect(() => {
+    const text = q.trim();
+    if (text.length < 3 && !/^\d+$/.test(text)) { setFound(null); return; }
+    const t = setTimeout(() => search(text), 400);
+    return () => clearTimeout(t);
+  }, [q, search]);
   const [debtOpen, setDebtOpen] = useState(false);
   const [idea, setIdea] = useState("");
   const scout = async (own?: string) => {
@@ -46,7 +58,22 @@ export function Issues() {
     }
     catch (e) { setMsg((e as Error).message); }
     setBusy(null); refresh();
+    if (found) search(found.q);
   };
+  const row = (i: Issue) => (
+    <tr key={i.id} className={i.held ? "held" : ""} data-testid="issue-row">
+      <td><a className="ticketlink" href={i.url} target="_blank" rel="noopener noreferrer">{i.key}</a></td>
+      <td><a className="ticketlink" href={i.url} target="_blank" rel="noopener noreferrer" title="Open the ticket">{i.title}</a>{i.type && <span className="muted"> ({i.type})</span>}</td>
+      {withStatus && <td>{i.status}</td>}
+      <td>{i.labels.map((l) => <span key={l.name} className="label" style={{ borderColor: `#${l.color}`, background: `#${l.color}33` }}>{l.name}</span>)}</td>
+      <td>{i.run ? <StatusPill status={i.run.status} /> : i.held ? <span className="muted">on hold</span> : <span className="muted">not started</span>}</td>
+      <td>{!i.run && !i.held && <button disabled={busy === i.id} onClick={() => pick(i)} data-testid={`pick-${i.number ?? i.id}`}>
+        {busy === i.id ? "Picking up…" : i.runs.length ? "Pick up again" : "Pick up"}</button>}</td>
+    </tr>
+  );
+  const head = <thead><tr><th>Key</th><th>Ticket</th>{withStatus && <th>Status</th>}<th>Labels</th><th>Factory</th><th></th></tr></thead>;
+  const listed = new Set(issues.map((i) => i.id));
+  const others = found ? found.issues.filter((i) => !listed.has(i.id)) : [];
   return (
     <div>
       <div className="toolbar">
@@ -78,25 +105,22 @@ export function Issues() {
           <section key={g} data-testid={g ? "issue-backlog" : "issue-main"}>
             {g && <h3 className="backlog-title">{g}</h3>}
             <table>
-              <thead><tr><th>Key</th><th>Ticket</th>{withStatus && <th>Status</th>}<th>Labels</th><th>Factory</th><th></th></tr></thead>
+              {head}
               <tbody>
-                {rows.map((i) => (
-                  <tr key={i.id} className={i.held ? "held" : ""} data-testid="issue-row">
-                    <td><a className="ticketlink" href={i.url} target="_blank" rel="noopener noreferrer">{i.key}</a></td>
-                    <td><a className="ticketlink" href={i.url} target="_blank" rel="noopener noreferrer" title="Open the ticket">{i.title}</a>{i.type && <span className="muted"> ({i.type})</span>}</td>
-                    {withStatus && <td>{i.status}</td>}
-                    <td>{i.labels.map((l) => <span key={l.name} className="label" style={{ borderColor: `#${l.color}`, background: `#${l.color}33` }}>{l.name}</span>)}</td>
-                    <td>{i.run ? <StatusPill status={i.run.status} /> : i.held ? <span className="muted">on hold</span> : <span className="muted">not started</span>}</td>
-                    <td>{!i.run && !i.held && <button disabled={busy === i.id} onClick={() => pick(i)} data-testid={`pick-${i.number ?? i.id}`}>
-                      {busy === i.id ? "Picking up…" : i.runs.length ? "Pick up again" : "Pick up"}</button>}</td>
-                  </tr>
-                ))}
+                {rows.map(row)}
                 {rows.length === 0 && <tr><td colSpan={withStatus ? 6 : 5} className="muted">{g ? "No open tickets in this backlog match." : "No pickable tickets match."}</td></tr>}
               </tbody>
             </table>
           </section>
         );
       })}
+      {found && (found.error || others.length > 0) && (
+        <section data-testid="issue-outside">
+          <h3 className="backlog-title">Other tickets in the project</h3>
+          <p className="muted">Not in the sprint, but they match “{found.q}”. Picking one up does not add it to the sprint.</p>
+          {found.error ? <p className="error">Cannot search the tracker: {found.error}</p> : <table>{head}<tbody>{others.map(row)}</tbody></table>}
+        </section>
+      )}
     </div>
   );
 }

@@ -1,4 +1,4 @@
-"""Issues on the tracker: list the open ones, pick one up, scout for tech debt."""
+"""Issues on the tracker: list the open ones, search for one outside that list, pick one up, scout for tech debt."""
 
 from __future__ import annotations
 
@@ -65,10 +65,29 @@ class ListIssues:
                 self._items, self._at = self.intake.list(), self.clock()
             except Exception as e:
                 raise Upstream(f"cannot read tickets from {getattr(self.intake, 'kind', 'the tracker')}: {e}") from None
+        return self._with_runs(self._items)
+
+    def _with_runs(self, items: list[dict], **extra: Any) -> list[dict]:
         runs = _runs_by_ticket(self.root)
-        items = [_normal(i) for i in self._items]
         return [{**i, "held": any(l["name"] == HOLD_LABEL for l in i.get("labels", [])), "runs": runs.get(i["id"], []),
-                 "run": _blocking(runs.get(i["id"], []))} for i in items]
+                 "run": _blocking(runs.get(i["id"], [])), **extra} for i in map(_normal, items)]
+
+    MIN_SEARCH = 3
+
+    def search(self, text: str) -> list[dict]:
+        """Tickets outside the list that match ``text`` by key or title (marked ``outside``), for a person who wants one that is not in
+        the sprint. Tickets already in the list are left out; text shorter than ``MIN_SEARCH`` (and not a ticket number) finds nothing."""
+        if self.intake is None:
+            raise NotConfigured("this server was started without a project, so it cannot search tickets")
+        text = (text or "").strip()
+        if len(text) < self.MIN_SEARCH and not text.isdigit() or not hasattr(self.intake, "search"):
+            return []
+        listed = {i["id"] for i in self.execute()}
+        try:
+            found = self.intake.search(text)
+        except Exception as e:
+            raise Upstream(f"cannot search tickets on {getattr(self.intake, 'kind', 'the tracker')}: {e}") from None
+        return [i for i in self._with_runs(found, outside=True) if i["id"] not in listed]
 
 
 class PickIssue:
@@ -83,20 +102,27 @@ class PickIssue:
         tid = ticket_id(ref)
         with self.lock:
             listed = self.issues.execute(refresh=True)
-            item = next((i for i in listed if i["id"] == tid), None)
+            item = next((i for i in listed if i["id"] == tid), None) or self._outside(tid)
             if item is None:
                 raise NotFound(f"ticket {tid} is not open or not pickable")
             name = item["key"]
             if item["held"]:
                 raise Conflict(f"ticket {name} is labelled {HOLD_LABEL}; remove the label first")
             keys = {i["id"]: i["key"] for i in listed}
-            waiting_on = [keys[d] for d in dict.fromkeys(item.get("dependsOn") or []) if d in keys and d != tid]
+            # A ticket found outside the list names only its open blockers (Jira), which need not be in the list.
+            waiting_on = [keys.get(d, d) for d in dict.fromkeys(item.get("dependsOn") or []) if (d in keys or item.get("outside")) and d != tid]
             if waiting_on:
                 raise Conflict(f"ticket {name} waits for " + ", ".join(waiting_on) + ", which is still open. Finish and merge that first.")
             if item["run"]:
                 raise Conflict(f"ticket {name} already has Run {item['run']['runId']} ({item['run']['status']})")
             d = self._pick(item["number"] if tid.startswith("gh-") and "number" in item else tid)
         return self._picked(tid, d)
+
+    def _outside(self, tid: str) -> dict | None:
+        """A ticket that is not in the list but that the tracker finds by its key, the way a person found it with the search."""
+        if tid.startswith("gh-"):
+            return None
+        return next((i for i in self.issues.search(tid) if i["id"] == tid), None)
 
     def created(self, key: str) -> dict:
         """Pick up a ticket the factory just created (a tech-debt draft a person approved with "and pick it up"). It need not be in the

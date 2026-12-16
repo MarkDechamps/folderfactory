@@ -340,6 +340,25 @@ class JiraTracker:
                     out.append(self._listed(i, b.get("title") or f"Backlog {b.get('parent', '')}".strip()))
         return out
 
+    def search(self, text: str, limit: int = 20) -> list[dict]:
+        """Tickets a person looks for by key (``PROJ-12``, or just ``12``) or by words of the title, in a sprint or not. Only the same kind
+        of ticket as the sprint list: ``searchJql`` (no ORDER BY), by default the project's Stories and Bugs still to do."""
+        scope = "(" + (self.conf.get("searchJql") or f'project = "{self.project}" AND issuetype in (Story, Bug) AND statusCategory = "To Do"') + ")"
+        text = text.strip()
+        key = f"{self.project}-{text}" if text.isdigit() else text.upper() if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*-\d+", text) else None
+        if key:
+            try:
+                return [self._listed(i) for i in self.jira.search(f'{scope} AND key = "{key}"', FIELDS, 1)]
+            except TrackerError as e:
+                if str(e).startswith("Jira 400"):  # Jira refuses a key that does not exist instead of finding nothing
+                    return []
+                raise
+        words = re.findall(r"\w+", text)
+        if not words:
+            return []
+        terms = " ".join(f"{w}*" for w in words)
+        return [self._listed(i) for i in self.jira.search(f'{scope} AND summary ~ "{terms}" ORDER BY updated DESC', FIELDS, limit)]
+
     def get(self, ref: str) -> dict:
         return self._ticket(self.jira.call("GET", f"issue/{ref}", query={"fields": ",".join(FIELDS)}))
 

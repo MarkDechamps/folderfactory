@@ -178,6 +178,10 @@ class TrackerIntake:
     def list(self) -> list[dict]:
         return self.tracker.list_open()
 
+    def search(self, text: str) -> list[dict]:
+        """Tickets outside the pickable list, found by key or title. GitHub lists every open issue already, so it finds nothing more."""
+        return self.tracker.search(text) if hasattr(self.tracker, "search") else []
+
     def pick(self, ref: int | str) -> Path:
         return enqueue(self.project, ref, tracker=self.tracker)
 

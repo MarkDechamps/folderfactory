@@ -231,3 +231,65 @@ def test_an_extra_backlog_is_listed_as_its_own_group_without_repeating_a_ticket(
     jira.search = lambda jql, fields, limit=200: debt if "parent" in jql else [issue("PROJ-123")]
     t = JiraTracker(jira, {"project": "PROJ", "backlogs": [{"title": "Tech debt backlog (PROJ-262)", "parent": "PROJ-262"}]}, settings(tmp_path))
     assert [(i["key"], i.get("group")) for i in t.list_open()] == [("PROJ-123", None), ("PROJ-900", "Tech debt backlog (PROJ-262)")]
+
+
+# -- searching for a ticket outside the sprint ------------------------------------------------------------------------
+
+
+def test_a_ticket_outside_the_sprint_is_found_by_key_number_or_title_words_among_the_projects_stories_and_bugs_to_do(tmp_path):
+    jira = FakeJira([issue("PROJ-77")])
+    t = JiraTracker(jira, {"project": "PROJ"}, settings(tmp_path))
+    assert [i["key"] for i in t.search("proj-77")] == ["PROJ-77"]
+    t.search("77")
+    t.search('leave "calendar"')
+    by_key, by_number, by_words = (q for _, q in jira.calls)
+    scope = '(project = "PROJ" AND issuetype in (Story, Bug) AND statusCategory = "To Do")'
+    assert "openSprints" not in by_key + by_number + by_words
+    assert by_key == f'{scope} AND key = "PROJ-77"' and by_number == f'{scope} AND key = "PROJ-77"'
+    assert by_words == f'{scope} AND summary ~ "leave* calendar*" ORDER BY updated DESC'
+    assert t.search("  ?! ") == []
+
+
+def test_a_ticket_key_jira_does_not_know_finds_nothing_instead_of_failing(tmp_path):
+    jira = FakeJira([])
+
+    def refuse(jql, fields, limit=200):
+        raise TrackerError("Jira 400 on GET search/jql: An issue with key 'PROJ-9999' does not exist")
+    jira.search = refuse
+    assert JiraTracker(jira, {"project": "PROJ"}, settings(tmp_path)).search("PROJ-9999") == []
+
+
+class SearchingIntake(JiraIntake):
+    def search(self, text):
+        out = [{"id": "PROJ-1", "key": "PROJ-1", "title": "One", "url": "u1", "labels": [], "dependsOn": []},
+               {"id": "PROJ-50", "key": "PROJ-50", "title": "Fifty", "url": "u50", "labels": [], "dependsOn": []},
+               {"id": "PROJ-60", "key": "PROJ-60", "title": "Sixty", "url": "u60", "labels": [], "dependsOn": ["PROJ-61"]}]
+        return [i for i in out if text in (i["key"], "ticket")]
+
+
+def test_the_search_lists_only_tickets_outside_the_sprint_list_and_only_from_three_characters(tmp_path):
+    root = tmp_path / "runs"
+    issues = ListIssues(root, SearchingIntake(root))
+    found = issues.search("ticket")
+    assert [(i["key"], i["outside"], i["run"]) for i in found] == [("PROJ-50", True, None), ("PROJ-60", True, None)]
+    assert issues.search("ti") == [] and ListIssues(root, JiraIntake(root)).search("ticket") == []
+
+
+def test_a_ticket_found_outside_the_sprint_can_be_picked_up_once_and_waits_for_its_open_blockers(tmp_path):
+    root = tmp_path / "runs"
+    intake = SearchingIntake(root)
+    pick = PickIssue(intake, ListIssues(root, intake), threading.Lock())
+    assert pick.execute("PROJ-50") == {"ticket": "PROJ-50", "runId": "rj"}
+    with pytest.raises(Exception, match="already has Run rj"):
+        pick.execute("PROJ-50")
+    with pytest.raises(Exception, match="waits for PROJ-61"):
+        pick.execute("PROJ-60")
+    with pytest.raises(Exception, match="not open or not pickable"):
+        pick.execute("PROJ-404")
+    assert intake.picked == ["PROJ-50"]
+
+
+def test_the_search_route_answers_with_the_tickets_found(tmp_path):
+    root = tmp_path / "runs"
+    client = TestClient(create_app(root, Worker(root, lambda: FakeAgent(), settings_path=tmp_path / "s.json"), intake=SearchingIntake(root)))
+    assert [i["key"] for i in client.get("/api/issues/search", params={"q": "ticket"}).json()] == ["PROJ-50", "PROJ-60"]

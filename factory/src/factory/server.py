@@ -395,6 +395,10 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None, intake: A
     def issues(refresh: bool = False) -> list[dict]:
         return list_issues.execute(refresh)
 
+    @app.get("/api/issues/search")
+    def issues_search(q: str = "") -> list[dict]:
+        return list_issues.search(q)
+
     @app.post("/api/issues/{ticket}/pick")
     def pick(ticket: str) -> dict:
         return pick_issue.execute(ticket)
