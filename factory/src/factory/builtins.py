@@ -162,6 +162,7 @@ class Services:
     overlap_poll: float = 120.0
     test_scope: TestScope = field(default_factory=TestScope)  # which tests the red check and verify run (Settings page)
     settings_path: Path | None = None  # settings.json: the extra repositories every ticket reads (Settings page)
+    ask: Callable[..., str] | None = None  # a read-only AI answer (``ContainerAgent.ask``): answers PR remarks that ask for no code change
 
 
 def _tracker(s: Services):
@@ -504,6 +505,11 @@ class Builtins:
     def token(self) -> str | None:
         return self.s.token
 
+    @property
+    def ask(self) -> Callable[..., str] | None:
+        """The read-only AI answer that answers PR remarks without a code change (None when there is none)."""
+        return self.s.ask
+
     def run(self, name: str, rec, attempt, inputs: dict, params: dict) -> dict:
         out = self._table[name](rec, inputs, params)
         if "verdict" in out and "checkedSha" in out:
@@ -708,17 +714,18 @@ class Builtins:
         return {"prNumber": pr["number"], "prUrl": pr["html_url"], "headSha": git(repo, "rev-parse", "HEAD")}
 
     def follow_up(self, rec, inputs, params) -> dict:
-        """Watch the PR until it can merge. Failed checks, merge conflicts and remarks people write on the PR are the factory's job: they go
-        back to the fix loop. Remarks are not held until a "changes requested" review: each new one goes back as soon as it is seen."""
+        """Watch the PR until it can merge. Failed checks and merge conflicts are the factory's job: they go back to the fix loop. Remarks
+        people write go back to the fix loop only when a review asks for changes; other remarks get an answer and change no code (see
+        ``remarks``)."""
         gh, n = self.s.github, inputs["prNumber"]
         # Flows saved before remarks were tracked do not hand seenRemarks to this step: without the fallback every look at the pull request
         # would find the same remark "new" again and send the Run round the fix loop forever.
-        seen = list(inputs["seenRemarks"] or []) if "seenRemarks" in inputs else remarks.seen_in_run(rec)
+        seen = remarks.with_replied(rec, inputs["seenRemarks"]) if "seenRemarks" in inputs else remarks.seen_in_run(rec)
         if inputs.get("reviewRemarks"):  # the previous round handled remarks and its fix is pushed now: answer on the pull request
             sha = inputs.get("headSha") or gh.get_pr(n)["head"]["sha"]
             marker, body = remarks.reply(rec.run["runId"], inputs["reviewRemarks"], inputs.get("summary", ""), sha)
             gh.upsert_comment(n, marker, body)
-            self._answer_in_threads(rec, n, inputs["reviewRemarks"], inputs.get("remarkAnswers"), sha)
+            self._answer_in_threads(rec, n, inputs.get("remarkAnswers"), sha, (inputs.get("workspace") or {}).get("repo"))
 
         def result(state: str, reason: str = "", failed: list | None = None, handed: list | None = None) -> dict:
             return {"state": state, "failed": failed or [], "reason": reason, "reviewRemarks": handed or [], "seenRemarks": remarks.seen_after(seen, handed or [])}
@@ -742,9 +749,12 @@ class Builtins:
     def _look_at_pr(self, rec, inputs, n: int, seen: list, last_poll: bool, result) -> dict | None:
         """One look at the pull request: the step's answer, or None to look again after a while."""
         gh = self.s.github
-        new = remarks.unseen(gh.pr_remarks(n), seen)
-        if new:
-            return result("needs-fix", remarks.reason(new), handed=new)
+        talk = gh.pr_remarks(n)
+        new = remarks.unseen(talk, seen)
+        if remarks.asks_for_changes(new):
+            return result("needs-fix", remarks.reason(talk, new), handed=new)
+        if new and self.s.ask:  # people wrote, but nobody asked for changes: answer, change no code
+            seen += remarks.answer_without_change(gh, self.s.ask, rec, n, talk, new, (inputs.get("workspace") or {}).get("repo"))
         c = gh.checks(n)
         if c["state"] == "failure":
             if not last_poll and self._rerun_infrastructure(rec, c):
@@ -797,23 +807,35 @@ class Builtins:
         path.write_text(json.dumps(done, indent=2), "utf-8")
         return True
 
-    def _answer_in_threads(self, rec, n: int, handed: list[dict], answers: object, sha: str) -> None:
-        """Each inline remark gets the agent's answer in its own thread; a remark the agent says it fully applied gets its thread resolved.
-        Answers are matched by remark id, so an answer from an earlier round never lands on a new remark. Conversation comments and review
-        texts have no thread: the summary comment answers them. A failure here is logged, never fatal: the summary is already posted."""
-        by_id = {a["id"]: a for a in (answers if isinstance(answers, list) else []) if isinstance(a, dict) and isinstance(a.get("id"), str)}
-        for r in handed:
-            a = by_id.get(r["id"])
-            if not r["id"].startswith("l") or not a or not str(a.get("answer") or "").strip():
+    def _answer_in_threads(self, rec, n: int, answers: object, sha: str, repo: str | None) -> None:
+        """After a fix round, each inline remark the agent answered gets that answer in its own thread. The thread is closed only when the agent
+        applied the remark and the new commits changed the remark's file: a remark that no code change settled stays open for the reviewer.
+        Answers are matched by remark id against the conversation as it is now, so an answer never lands on a remark that does not exist.
+        Conversation comments and review texts have no thread: the summary comment answers them. A failure here is logged, never fatal: the
+        summary is already posted."""
+        by_id = {a["id"]: a for a in (answers if isinstance(answers, list) else []) if isinstance(a, dict) and isinstance(a.get("id"), str)
+                 and a["id"].startswith("l") and str(a.get("answer") or "").strip()}
+        if not by_id:
+            return
+        gh = self.s.github
+        try:
+            talk = {r["id"]: r for r in gh.pr_remarks(n) if not r.get("byFactory")}
+        except GitHubError as e:
+            print(f"could not read the remarks on PR #{n} to answer them: {e}", flush=True)
+            return
+        for rid, a in by_id.items():
+            if rid not in talk:
                 continue
-            comment_id = int(r["id"][1:])
-            marker, body = remarks.thread_reply(rec.run["runId"], r["id"], str(a["answer"]), a.get("applied") is True, sha)
+            root = talk.get(talk[rid].get("thread") or rid, talk[rid])
+            applied = a.get("applied") is True
+            closed = applied and remarks.file_changed(repo, root, sha)
+            marker, body = remarks.thread_reply(rec.run["runId"], rid, str(a["answer"]), applied, closed, sha)
             try:
-                self.s.github.reply_to_review_comment(n, comment_id, marker, body)
-                if a.get("applied") is True:
-                    self.s.github.resolve_review_thread(n, comment_id)
+                gh.reply_to_review_comment(n, int(root["id"][1:]), marker, body)
+                if closed:
+                    gh.resolve_review_thread(n, int(root["id"][1:]))
             except GitHubError as e:
-                print(f"could not answer remark {r['id']} in its thread on PR #{n}: {e}", flush=True)
+                print(f"could not answer remark {rid} in its thread on PR #{n}: {e}", flush=True)
 
     def _conflict_instructions(self, pr: dict, ws: dict | None) -> str:
         """What the fix loop's agent is told when the branch conflicts with its base. The base is refreshed first, so the agent can merge it offline."""

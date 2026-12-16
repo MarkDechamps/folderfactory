@@ -3,6 +3,8 @@ worker settings persistence, the ask/answer error paths and issue dependency blo
 logic can move out of the HTTP layer without changing what the person sees."""
 
 import json
+import threading
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -10,6 +12,7 @@ from fastapi.testclient import TestClient
 from factory.fakes import FakeAgent
 from factory.runrecord import Fs, RunRecord
 from factory.server import Worker, _due, create_app
+from factory.usecases.merge import SweepMergeGates
 
 from helpers import emit, flow, node
 from test_server import _B, _Gh, _Intake, _merge_gate_client, ask_flow
@@ -361,18 +364,44 @@ def test_a_failing_overlap_lookup_does_not_break_the_inbox(tmp_path, monkeypatch
     assert TestClient(create_app(root, worker)).get("/api/inbox").json()[0]["overlaps"] is None
 
 
-REMARK = {"id": "c9", "author": "alice", "url": "https://gh/c9", "body": "Use the glossary name.", "at": "2026-12-14T10:00:00Z"}
+REMARK = {"id": "c9", "author": "alice", "url": "https://gh/c9", "body": "Use the glossary name.", "at": "2026-12-14T10:00:00Z", "state": None}
+CHANGES = {"id": "r10", "author": "bob", "url": "https://gh/r10", "body": "Please rename it.", "at": "2026-12-14T10:05:00Z", "state": "CHANGES_REQUESTED"}
 
 
-def test_sweep_sends_a_new_pr_remark_back_to_the_agent_instead_of_merging(tmp_path, no_risky_files):
+def test_sweep_sends_a_review_that_asks_for_changes_back_to_the_agent_with_the_whole_conversation(tmp_path, no_risky_files):
     gh = _Gh()
-    gh.remarks = [REMARK]
+    gh.remarks = [REMARK, CHANGES]
     worker, rec = _sweep_env(tmp_path, gh)
     worker.set_auto_merge(True)
     assert worker.auto_merge_ready() == 1
     answer = _gate(rec)["answer"]
-    assert answer["decision"] == "changes" and "@alice (https://gh/c9)" in answer["reason"]
-    assert answer["reviewRemarks"] == [REMARK] and answer["seenRemarks"] == ["c9"]
+    assert answer["decision"] == "changes" and "@bob asked for changes" in answer["reason"] and "Use the glossary name." in answer["reason"]
+    assert answer["reviewRemarks"] == [REMARK, CHANGES] and answer["seenRemarks"] == ["c9", "r10"]
+
+
+def test_sweep_answers_a_remark_without_a_change_request_and_merges_only_after_the_answer(tmp_path, no_risky_files):
+    gh = _Gh()
+    gh.remarks = [REMARK]
+    posted = []
+    gh.upsert_comment = lambda n, marker, body: posted.append(body)
+    go = threading.Event()
+
+    def ask(run_id, prompt, workspace=None):
+        go.wait(5)
+        return '[{"id": "c9", "answer": "It already uses the glossary name."}]'
+
+    worker, rec = _sweep_env(tmp_path, gh)
+    worker.builtins = _B(gh, ask)
+    worker.set_auto_merge(True)
+    assert worker.auto_merge_ready() == 0 and _gate(rec)["status"] == "open"  # the answer is still being written: no merge
+    assert worker.auto_merge_ready() == 0  # and a second sweep does not start a second answer
+    go.set()
+    for _ in range(100):
+        if posted and not SweepMergeGates._answering:
+            break
+        time.sleep(0.05)
+    assert len(posted) == 1 and "It already uses the glossary name." in posted[0]
+    assert worker.auto_merge_ready() == 1 and _gate(rec)["answer"]["decision"] == "merge"
 
 
 def test_sweep_does_not_send_back_a_remark_that_was_already_handled(tmp_path, no_risky_files):

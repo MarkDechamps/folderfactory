@@ -133,8 +133,9 @@ def render_pr_body(run_id: str, title: str, reference: str, matrix: dict, decisi
         f"**What the ticket asks:** {_md(title, 200)}. {reference}", "",
         "**How it is proven:**", *[_proof_line(c, w, t) for c, w, t in p["proven"]], *([f"- {p['more']}"] if p["more"] else []), "",
         *took,
-        "**What you can do:** review the change. When something must change, write a remark on this pull request: the factory picks it up "
-        "within a minute, makes the change and answers here.", "",
+        "**What you can do:** review the change. When something must change, submit a review with *Request changes*: the factory picks it "
+        "up within a minute, reads the whole conversation, makes the change and answers here. A comment or a question without *Request "
+        "changes* gets an answer, but no code change.", "",
         "#### For the engineer", f"factory-run: {run_id}. The tests behind each criterion are listed in the evidence comment on the ticket.", ""])
 
 

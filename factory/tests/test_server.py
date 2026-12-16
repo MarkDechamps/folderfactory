@@ -148,8 +148,8 @@ class _Gh:
 
 
 class _B:
-    def __init__(self, gh):
-        self.github, self.token = gh, None
+    def __init__(self, gh, ask=None):
+        self.github, self.token, self.ask = gh, None, ask
 
 
 def _merge_gate_client(tmp_path, gh):

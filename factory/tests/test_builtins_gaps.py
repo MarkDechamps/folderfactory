@@ -288,57 +288,138 @@ def _person(login="alice"):
     return {"login": login, "type": "User"}
 
 
-def test_a_remark_on_the_pr_goes_back_to_the_agent_and_the_factory_answers_it_once(env):
+def _inline(cid, body, review, at, login="alice", path="calc.py", commit="c0", **extra):
+    return {"id": cid, "body": body, "user": _person(login), "html_url": f"https://gh/l{cid}", "path": path, "line": 3,
+            "pull_request_review_id": review, "original_commit_id": commit, "created_at": at, **extra}
+
+
+def _review(rid, state, at, body="", login="alice"):
+    return {"id": rid, "body": body, "state": state, "user": _person(login), "html_url": f"https://gh/r{rid}", "submitted_at": at}
+
+
+class _Ask:
+    """A read-only AI that answers PR remarks: records what it was asked, answers what the test gives it."""
+
+    def __init__(self, answer):
+        self.answer, self.calls = answer, []
+
+    def __call__(self, run_id, prompt, workspace=None):
+        self.calls.append((prompt, workspace))
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+def test_a_review_that_asks_for_changes_hands_the_whole_conversation_to_the_agent(env):
     call, rec, remote, fake, sleeps, services = env
     _open_pr(call, rec, fake)
-    fake.review_comments[1] = [{"id": 5, "body": "Rename this to rounds.", "user": _person(), "html_url": "https://gh/r5",
-                                "path": "calc.py", "line": 3, "created_at": "2026-12-14T10:00:00Z"}]
-    out = call("follow-up", {"prNumber": 1})
-    assert out["state"] == "needs-fix" and out["seenRemarks"] == ["l5"] and [r["id"] for r in out["reviewRemarks"]] == ["l5"]
-    assert "@alice on calc.py line 3 (https://gh/r5)" in out["reason"] and "Rename this to rounds." in out["reason"]
-    assert "commit message" in out["reason"] and "who asked for it" in out["reason"]
+    fake.reviews[1] = [_review(40, "COMMENTED", "2026-12-14T10:00:00Z"),
+                       _review(41, "CHANGES_REQUESTED", "2026-12-14T10:02:00Z", "Please rename it.", login="bob")]
+    fake.review_comments[1] = [_inline(4, "Is this name right?", 40, "2026-12-14T10:00:00Z")]
+    fake.issues[1]["comments"].append({"id": 7, "body": "I think rounds is better.", "user": _person("bob"), "html_url": "https://gh/c7",
+                                       "created_at": "2026-12-14T10:01:00Z"})
+    out = call("follow-up", {"prNumber": 1, "seenRemarks": ["l4"]})  # l4 was answered before: it is still part of the conversation
+    assert out["state"] == "needs-fix" and [r["id"] for r in out["reviewRemarks"]] == ["c7", "r41"]
+    assert out["seenRemarks"] == ["l4", "c7", "r41"]
+    assert "@bob asked for changes" in out["reason"] and "Is this name right?" in out["reason"] and "id l4," in out["reason"]
+    assert "id c7 NEW" in out["reason"] and "id r41 NEW" in out["reason"] and "Please rename it." in out["reason"]
+    assert "needs_input" in out["reason"] and "who asked for it" in out["reason"] and "remarkAnswers" in out["reason"]
 
-    after = {"prNumber": 1, "seenRemarks": out["seenRemarks"], "reviewRemarks": out["reviewRemarks"], "summary": "1. Renamed it.", "headSha": "abcdef123"}
+    after = {"prNumber": 1, "seenRemarks": out["seenRemarks"], "reviewRemarks": out["reviewRemarks"], "summary": "Renamed it.", "headSha": "abcdef123"}
     again = call("follow-up", after)
-    assert again["state"] == "ready" and again["reviewRemarks"] == [] and again["seenRemarks"] == ["l5"]  # a seen remark is not handed over twice
+    assert again["state"] == "ready" and again["reviewRemarks"] == []  # a handled review does not start a second round
     call("follow-up", after)  # the step repeated (a crash, a retry): still one answer
-    [answer] = [c["body"] for c in fake.issues[1]["comments"]]
-    assert "<!-- factory:" in answer and "@alice: https://gh/r5" in answer and "1. Renamed it." in answer and "abcdef1" in answer
+    [answer] = [c["body"] for c in fake.issues[1]["comments"] if "<!-- factory:" in c["body"]]
+    assert "@bob: https://gh/c7" in answer and "Renamed it." in answer and "abcdef1" in answer and "Request changes" in answer
 
 
-def test_the_factory_answers_inline_remarks_in_their_thread_and_resolves_the_applied_ones(env):
+def test_a_remark_without_a_change_request_gets_an_answer_and_changes_no_code(env):
+    call, rec, remote, fake, sleeps, services = env
+    ws = _open_pr(call, rec, fake)
+    services.ask = _Ask('Here: [{"id": "l5", "answer": "The name follows the glossary."}, {"id": "c7", "answer": "Yes, it is tested."}, '
+                        '{"id": "c8", "answer": ""}]')
+    fake.reviews[1] = [_review(50, "COMMENTED", "2026-12-14T10:00:00Z")]
+    fake.review_comments[1] = [_inline(5, "Why this name?", 50, "2026-12-14T10:00:00Z")]
+    fake.issues[1]["comments"] += [{"id": 7, "body": "Is the empty case tested?", "user": _person("bob"), "html_url": "https://gh/c7",
+                                    "created_at": "2026-12-14T10:01:00Z"},
+                                   {"id": 8, "body": "@bob let's talk about it tomorrow.", "user": _person(), "html_url": "https://gh/c8",
+                                    "created_at": "2026-12-14T10:02:00Z"}]
+    out = call("follow-up", {"prNumber": 1, "workspace": ws})
+    assert out["state"] == "ready" and out["reviewRemarks"] == [] and set(out["seenRemarks"]) == {"l5", "c7", "c8"}
+    [(prompt, workspace)] = services.ask.calls
+    assert workspace == ws["repo"] and "Why this name?" in prompt and "Request changes" in prompt and "leave its answer empty" in prompt
+    [thread] = [c["body"] for c in fake.review_comments[1] if c.get("in_reply_to_id") == 5]
+    assert "The name follows the glossary." in thread and "changed no code" in thread and "*Request changes*" in thread
+    [loose] = [c["body"] for c in fake.issues[1]["comments"] if "<!-- factory:answers" in c["body"]]
+    assert "@bob (https://gh/c7): Yes, it is tested." in loose and "c8)" not in loose  # nothing to answer: no answer
+    assert fake.resolved == set()  # an answer never closes a thread
+    assert call("follow-up", {"prNumber": 1})["state"] == "ready" and len(services.ask.calls) == 1  # answered once, also without seenRemarks
+
+
+def test_without_the_ai_a_remark_without_a_change_request_is_left_alone(env):
     call, rec, remote, fake, sleeps, services = env
     _open_pr(call, rec, fake)
-    fake.review_comments[1] = [{"id": 5, "body": "Drop the AC prefixes.", "user": _person(), "html_url": "https://gh/r5", "path": "t.py", "line": 3,
-                                "created_at": "2026-12-14T10:00:00Z"},
-                               {"id": 6, "body": "Use a record here.", "user": _person(), "html_url": "https://gh/r6", "path": "c.py", "line": 9,
-                                "created_at": "2026-12-14T10:01:00Z"}]
-    fake.issues[1]["comments"].append({"id": 7, "body": "Looks fine overall.", "user": _person(), "created_at": "2026-12-14T10:02:00Z"})
-    out = call("follow-up", {"prNumber": 1})
-    assert "id l5" in out["reason"] and "remarkAnswers" in out["reason"]
-    answers = [{"id": "l5", "applied": True, "answer": "The test names no longer start with AC_."},
-               {"id": "l6", "applied": False, "answer": "A record cannot extend the base class this uses."},
-               {"id": "c7", "applied": True, "answer": "Thanks."},
-               {"id": "l99", "applied": True, "answer": "From an earlier round."}]
-    after = {"prNumber": 1, "seenRemarks": out["seenRemarks"], "reviewRemarks": out["reviewRemarks"], "summary": "1. Done. 2. Not done. 3. Thanks.",
-             "remarkAnswers": answers, "headSha": "abcdef123"}
+    fake.issues[1]["comments"].append({"id": 7, "body": "Nice.", "user": _person(), "html_url": "https://gh/c7", "created_at": "2026-12-14T10:01:00Z"})
+    assert call("follow-up", {"prNumber": 1})["state"] == "ready"
+
+
+def test_an_answer_that_fails_is_tried_again_and_given_up_after_three_tries(env):
+    call, rec, remote, fake, sleeps, services = env
+    _open_pr(call, rec, fake)
+    services.ask = _Ask(RuntimeError("the AI took too long to answer"))
+    fake.issues[1]["comments"].append({"id": 7, "body": "Why?", "user": _person(), "html_url": "https://gh/c7", "created_at": "2026-12-14T10:01:00Z"})
+    for _ in range(4):
+        assert call("follow-up", {"prNumber": 1})["state"] == "ready"
+    assert len(services.ask.calls) == 3
+
+
+def _fix_round(call, rec, fake, ws, comments):
+    """A review asks for changes on the inline ``comments``; then the fix commit changes calc.py. Returns the follow-up's output and the commit."""
+    repo = Path(ws["repo"])
+    before = git_head(repo)
+    fake.reviews[1] = [_review(60, "CHANGES_REQUESTED", "2026-12-14T10:00:00Z", "See my comments.")]
+    fake.review_comments[1] = [{**c, "original_commit_id": before} for c in comments]
+    out = call("follow-up", {"prNumber": 1, "workspace": ws})
+    assert out["state"] == "needs-fix"
+    (repo / "calc.py").write_text((repo / "calc.py").read_text() + "\n# renamed\n")
+    return out, commit_all(repo, "rename")
+
+
+def git_head(repo):
+    from factory.workspace import git
+    return git(repo, "rev-parse", "HEAD")
+
+
+def test_a_thread_is_closed_only_when_the_fix_changed_the_remarks_file(env):
+    call, rec, remote, fake, sleeps, services = env
+    ws = _open_pr(call, rec, fake)
+    out, sha = _fix_round(call, rec, fake, ws, [
+        _inline(5, "Rename this.", 60, "2026-12-14T10:00:00Z"),
+        _inline(6, "Add a note to the README.", 60, "2026-12-14T10:00:01Z", path="README.md"),
+        _inline(7, "Use a record here.", 60, "2026-12-14T10:00:02Z"),
+        _inline(8, "And the other one too.", 60, "2026-12-14T10:00:03Z", in_reply_to_id=5)])
+    answers = [{"id": "l5", "applied": True, "answer": "Renamed."},
+               {"id": "l6", "applied": True, "answer": "The README already says it."},
+               {"id": "l7", "applied": False, "answer": "A record cannot extend the base class this uses."},
+               {"id": "l8", "applied": True, "answer": "Renamed that one as well."},
+               {"id": "l99", "applied": True, "answer": "A remark that does not exist."}]
+    after = {"prNumber": 1, "workspace": ws, "seenRemarks": out["seenRemarks"], "reviewRemarks": out["reviewRemarks"], "summary": "Done.",
+             "remarkAnswers": answers, "headSha": sha}
     assert call("follow-up", after)["state"] == "ready"  # the factory's own replies are not new remarks
-    call("follow-up", after)  # repeated step: still one reply per thread
-    replies = {c["in_reply_to_id"]: c["body"] for c in fake.review_comments[1] if c.get("in_reply_to_id")}
-    assert len([c for c in fake.review_comments[1] if c.get("in_reply_to_id")]) == 2
-    assert "<!-- factory:reply" in replies[5] and "commit abcdef1" in replies[5] and "no longer start with AC_" in replies[5]
-    assert "changed nothing" in replies[6] and "cannot extend" in replies[6] and "**What you can do:**" in replies[6]
-    assert fake.resolved == {5}  # only the applied inline remark; the rejected one stays open for the reviewer
+    call("follow-up", after)  # repeated step: still one reply per remark
+    replies = [(c["in_reply_to_id"], c["body"]) for c in fake.review_comments[1] if c.get("in_reply_to_id") and "factory:" in c["body"]]
+    assert len(replies) == 4 and [b for i, b in replies if "remark=l8" in b and i == 5]  # a reply goes into the thread it belongs to
+    body = dict((b.split("remark=")[1].split()[0], b) for _, b in replies)
+    assert "the thread is closed" in body["l5"] and "stays open" in body["l6"] and "changed nothing" in body["l7"]
+    assert fake.resolved == {5}  # README.md did not change: that thread stays open; the rejected one stays open too
 
 
 def test_a_thread_reply_that_github_refuses_does_not_stop_the_follow_up(env):
     call, rec, remote, fake, sleeps, services = env
-    _open_pr(call, rec, fake)
-    fake.review_comments[1] = [{"id": 5, "body": "Rename it.", "user": _person(), "html_url": "https://gh/r5", "path": "t.py", "line": 3,
-                                "created_at": "2026-12-14T10:00:00Z"}]
-    out = call("follow-up", {"prNumber": 1})
-    after = {"prNumber": 1, "seenRemarks": out["seenRemarks"], "reviewRemarks": out["reviewRemarks"], "summary": "1. Renamed.",
-             "remarkAnswers": [{"id": "l5", "applied": True, "answer": "Renamed."}], "headSha": "abcdef123"}
+    ws = _open_pr(call, rec, fake)
+    out, sha = _fix_round(call, rec, fake, ws, [_inline(5, "Rename it.", 60, "2026-12-14T10:00:00Z")])
+    after = {"prNumber": 1, "workspace": ws, "seenRemarks": out["seenRemarks"], "reviewRemarks": out["reviewRemarks"], "summary": "1. Renamed.",
+             "remarkAnswers": [{"id": "l5", "applied": True, "answer": "Renamed."}], "headSha": sha}
     real = fake._graphql
     fake._graphql = lambda body: (200, {"errors": [{"message": "Resource not accessible by integration"}]})
     try:
@@ -348,12 +429,11 @@ def test_a_thread_reply_that_github_refuses_does_not_stop_the_follow_up(env):
     assert fake.resolved == set() and any(c.get("in_reply_to_id") == 5 for c in fake.review_comments[1])
 
 
-def test_a_run_whose_flow_does_not_pass_seen_remarks_still_hands_a_remark_over_only_once(env):
+def test_a_run_whose_flow_does_not_pass_seen_remarks_still_hands_a_review_over_only_once(env):
     # flows saved before remark tracking call the PR step with prNumber alone: the step reads what it saw from the Run itself
     call, rec, remote, fake, sleeps, services = env
     _open_pr(call, rec, fake)
-    fake.review_comments[1] = [{"id": 5, "body": "Rename it.", "user": _person(), "html_url": "https://gh/r5", "path": "t.py", "line": 3,
-                                "created_at": "2026-12-14T10:00:00Z"}]
+    fake.reviews[1] = [_review(60, "CHANGES_REQUESTED", "2026-12-14T10:00:00Z", "Rename it.")]
     out = call("follow-up", {"prNumber": 1})
     assert out["state"] == "needs-fix"
     saved = rec.dir / "nodes" / "follow-up" / "1" / "outputs"
@@ -362,15 +442,17 @@ def test_a_run_whose_flow_does_not_pass_seen_remarks_still_hands_a_remark_over_o
     assert call("follow-up", {"prNumber": 1})["state"] == "ready"
 
 
-def test_bots_the_factory_itself_and_empty_reviews_are_not_remarks(env):
+def test_the_conversation_leaves_out_bots_and_empty_texts_and_marks_the_factorys_own(env):
     call, rec, remote, fake, sleeps, services = env
     _open_pr(call, rec, fake)
     fake.issues[1]["comments"] += [{"id": 1, "body": "Deployed preview.", "user": {"login": "ci", "type": "Bot"}},
-                                   {"id": 2, "body": "<!-- factory:remarks run=r1 ids=x -->\nDone.", "user": _person("factory")}]
-    fake.reviews[1] = [{"id": 3, "body": "", "state": "APPROVED", "user": _person()},
+                                   {"id": 2, "body": "<!-- factory:remarks run=r1 ids=x -->\nDone.", "user": _person("factory"),
+                                    "created_at": "2026-12-14T08:00:00Z"}]
+    fake.reviews[1] = [_review(3, "APPROVED", "2026-12-14T08:30:00Z"),
                        {"id": 4, "body": "draft words", "state": "PENDING", "user": _person()},
-                       {"id": 6, "body": "Please add a null check.", "state": "CHANGES_REQUESTED", "user": _person("bob"), "submitted_at": "2026-12-14T09:00:00Z"}]
-    assert [r["id"] for r in services.github.pr_remarks(1)] == ["r6"]
+                       _review(6, "CHANGES_REQUESTED", "2026-12-14T09:00:00Z", login="bob")]  # no text, but it asks for changes
+    got = services.github.pr_remarks(1)
+    assert [(r["id"], r["byFactory"], r["state"]) for r in got] == [("c2", True, None), ("r6", False, "CHANGES_REQUESTED")]
 
 
 def test_the_guard_lets_a_reviewer_remark_change_an_acceptance_test(env):
@@ -388,7 +470,7 @@ def test_the_pull_request_description_is_written_for_people(env):
     _open_pr(call, rec, fake)
     body = fake.prs[1]["body"]
     people, engineer = body.split("#### For the engineer")
-    assert "**What the ticket asks:** Add numbers." in people and "**How it is proven:**" in people and "write a remark" in people
+    assert "**What the ticket asks:** Add numbers." in people and "**How it is proven:**" in people and "submit a review with *Request changes*" in people
     assert "factory-run: r1" in engineer and "r1" not in people
 
 
