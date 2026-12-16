@@ -3,7 +3,7 @@ import logoBottom from "../logo-bottom.svg";
 import { inboxPoller, runsPoller, usePolled } from "../poll";
 import { isWorking, Spinner } from "../ui/status";
 
-export type Tab = "inbox" | "runs" | "board" | "issues" | "maintenance" | "glossary" | "settings";
+export type Tab = "inbox" | "runs" | "board" | "issues" | "maintenance" | "glossary" | "settings" | "manual";
 
 type TabProps = { tab: Tab; setTab: (t: Tab) => void };
 
@@ -13,10 +13,19 @@ function GearIcon() {
   );
 }
 
-/** The logo, the name and the Settings gear. */
+function HelpIcon() {
+  return (
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10" /><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3" /><path d="M12 17h.01" /></svg>
+  );
+}
+
+/** The logo, the name, the manual ("?") and the Settings gear. */
 export function Brand({ tab, setTab }: TabProps) {
   return (
     <h1 className="brand"><span className="logostack" role="img" aria-label="Sweet Mustard"><img src={logoTop} alt="" className="logo-top" /><img src={logoBottom} alt="" className="logo-bottom" /></span><span>Factory</span>
+      <button className={`gear help ${tab === "manual" ? "active" : ""}`} onClick={() => setTab(tab === "manual" ? "inbox" : "manual")} title="Manual" aria-label="Manual" data-testid="open-manual">
+        <HelpIcon />
+      </button>
       <button className={`gear ${tab === "settings" ? "active" : ""}`} onClick={() => setTab(tab === "settings" ? "inbox" : "settings")} title="Settings" aria-label="Settings" data-testid="open-settings">
         <GearIcon />
       </button></h1>

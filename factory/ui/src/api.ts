@@ -132,6 +132,7 @@ export const scoutTechDebt = (idea?: string) =>
 
 export type GlossaryEntry = { slug: string; term: string; definition: string; avoid: string[]; context: string };
 export const getGlossary = () => fetch("/api/glossary").then((r) => json<GlossaryEntry[]>(r));
+export const getManual = () => fetch("/api/manual").then((r) => (r.ok ? r.text() : Promise.reject(new Error(`HTTP ${r.status}`))));
 
 export type Settings = { maxWorkers: number; limit: number; working: number; queued: number; autoMerge: boolean; waitOnOverlap: boolean;
   updateTicketComments: boolean; updateTicketStatus: boolean; assignOnPickup: boolean; startedStatus: string | null; runFullTestSuite: boolean;
