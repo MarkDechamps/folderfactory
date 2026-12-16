@@ -44,7 +44,7 @@ class SandboxNet:
     def _run_container(self, role: str, script: str, env: dict[str, str]) -> None:
         cname = f"{self.net}-{role}"
         args = ["run", "-d", "--name", cname, "--label", f"factory.net={self.name}", "--label", f"factory.run={self.name}",
-                "--network", self.net, "--add-host", "host.docker.internal:host-gateway",
+                "--label", f"factory.project={self.name}", "--network", self.net, "--add-host", "host.docker.internal:host-gateway",
                 "-v", f"{PKG / script}:/app/{script}:ro", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                 "--memory", "256m", "--pids-limit", "128"]
         for k, v in env.items():
@@ -63,7 +63,8 @@ class SandboxNet:
         if self.test_images is not None:
             self._start_test_docker()
         return Profile(name="agent", uid=os.getuid(), network=self.net, proxy=self.proxy_url,
-                       gateway=f"http://{self.net}-gateway:8080" if self.api_key is not None else None, docker_host=self.docker_host)
+                       gateway=f"http://{self.net}-gateway:8080" if self.api_key is not None else None, docker_host=self.docker_host,
+                       project=self.name)
 
     @property
     def docker_host(self) -> str | None:
@@ -73,7 +74,7 @@ class SandboxNet:
         """Start the test daemon on the internal network only (no bridge: it cannot pull), then load the test images into it from the host."""
         name = self.docker_host
         _docker("run", "-d", "--privileged", "--name", name, "--label", f"factory.net={self.name}", "--label", f"factory.run={self.name}",
-                "--network", self.net, "-e", "DOCKER_TLS_CERTDIR=", "--memory", "8g", self.dind_image,
+                "--label", f"factory.project={self.name}", "--network", self.net, "-e", "DOCKER_TLS_CERTDIR=", "--memory", "8g", self.dind_image,
                 "dockerd", "--host=tcp://0.0.0.0:2375", "--host=unix:///var/run/docker.sock", "--tls=false")
         for _ in range(120):
             if subprocess.run(["docker", "exec", name, "docker", "info"], capture_output=True).returncode == 0:
@@ -96,7 +97,8 @@ class SandboxNet:
 
     def runner_profile(self) -> Profile:
         """Test runners get the proxy only (package registries on the allowlist), never the gateway."""
-        return Profile(name="runner", uid=os.getuid(), network=self.net, proxy=self.proxy_url, docker_host=self.docker_host)
+        return Profile(name="runner", uid=os.getuid(), network=self.net, proxy=self.proxy_url, docker_host=self.docker_host,
+                       project=self.name)
 
     def _wait(self) -> None:
         for _ in range(40):

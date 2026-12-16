@@ -34,6 +34,12 @@ def test_labels_name_network_and_command_tail():
     assert a[a.index("img:1") - 1] != "img:1"  # image is followed by the command
 
 
+def test_a_project_profile_labels_the_container_with_its_project():
+    from dataclasses import replace
+    assert "factory.project=shop" in args(profile=replace(P, project="shop"))
+    assert not any(x.startswith("factory.project=") for x in args())
+
+
 def test_proxy_and_gateway_env():
     a = args()
     env = {a[i + 1].split("=", 1)[0]: a[i + 1].split("=", 1)[1] for i, x in enumerate(a) if x == "-e"}

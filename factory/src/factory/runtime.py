@@ -307,7 +307,7 @@ def build_worker(project: Project):
     """Assemble the real thing: sandbox network (+ gateway), container agents and runners, GitHub, built-ins."""
     from .builtins import Builtins, ContainerRunner, Services
     from .container_agent import ContainerAgent, remove_leftovers
-    from .sandbox import Mount
+    from .sandbox import Mount, Profile
     from .sandboxnet import SandboxNet
     from .server import Worker
     from .workspace import WorkspaceService
@@ -317,10 +317,10 @@ def build_worker(project: Project):
     if not cred:
         raise RuntimeError("no model credential: set FACTORY_ANTHROPIC_API_KEY (gateway) or FACTORY_CLAUDE_OAUTH_TOKEN (subscription)")
     mode, secret = cred
-    remove_leftovers()  # janitor: containers a dead engine left behind
     net = SandboxNet(project.name.lower(), image=project.doc["agentImage"], api_key=secret if mode == "api_key" else None,
                      allow=project.doc.get("allowDomains", []),
                      test_images=(project.doc["testDocker"].get("images", []) if "testDocker" in project.doc else None))
+    remove_leftovers(project=net.name)  # janitor: containers a dead engine of this project left behind; other servers' are not ours
     limits = container_limits(project)
     profile = replace(net.up(), **limits)
     build_env = {**project.doc.get("buildEnv", {}), **build_secrets(project)}
@@ -329,7 +329,7 @@ def build_worker(project: Project):
         host = project.data_dir / "cache" / cache
         host.mkdir(parents=True, exist_ok=True)
         build_mounts.append(Mount(host, cpath, False))
-    runner_profile = None
+    runner_profile = Profile(name="runner", uid=os.getuid(), project=net.name, **limits)
     if project.doc.get("runnerNetwork") == "proxy":
         runner_profile = replace(net.runner_profile(), **limits)
         host, port = net.proxy_url.split("//")[1].split(":")
