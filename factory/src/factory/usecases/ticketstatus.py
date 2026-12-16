@@ -1,7 +1,8 @@
 """Ticket status: the tickets of the open sprint whose Jira status does not match the work still to do under them, and the one move that
 fixes each.
 
-Which tickets: every ticket of the project's open sprint (``tracker.ticketStatusJql`` in project.json replaces that search), with every
+Which tickets: every ticket of the project's open sprint (``tracker.ticketStatusJql`` in project.json replaces that search), every ticket
+the factory started a Run for in the last 60 days (also when it is outside the sprint, for example picked up from the Issues filter), with every
 subtask of those tickets (also the ones outside the sprint) and the parent of every subtask in the sprint (also when it is not in the sprint
 itself). A ticket in one of the statuses of ``tracker.ticketStatusIgnore`` (for example "Acceptance test", "Afgewezen", "Afgesloten") is left
 out, with its subtasks. Their pull requests: those on GitHub that name the ticket's key in their title or head branch (updated in the last 60
@@ -22,7 +23,8 @@ moves to; without one, any done status, and the fix takes the first transition J
 A parent is listed with all its subtasks when it or one of them does not match; a ticket without subtasks when it does not match. Each row
 that does not match carries a ``reason``: what made the check expect another status (the subtasks with work left, the pull request's state).
 
-Calls per refresh: Jira, one search (one call per 100 tickets of the sprint), one for the parents outside the sprint (if any), one for the
+Calls per refresh: Jira, one search (one call per 100 tickets of the sprint), one for the tickets with a recent Run outside the sprint (if
+any), one for the parents outside the sprint (if any), one for the
 subtasks (one call per 100), plus one per finished ticket that needs a fix while no ``merged`` status is configured; GitHub, one GraphQL call
 per 100 pull requests updated in the last 60 days, plus one per 50 older pull requests the factory opened for these tickets. Nothing is
 polled: the person presses Refresh. A fix is the person's explicit choice, so it does not depend on the "Update ticket status" switch.
@@ -30,7 +32,9 @@ polled: the person presses Refresh. A fix is the person's explicit choice, so it
 
 from __future__ import annotations
 
+import json
 import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -75,6 +79,21 @@ def pull_requests(root: Path) -> dict[str, dict]:
             found[ticket] = (at, {"runId": rec.run["runId"], "prNumber": pr[0], "prUrl": pr[1]})
     return {t: v for t, (_, v) in found.items()}
 
+
+def worked_on(root: Path, days: int) -> set[str]:
+    """The Jira tickets the factory started a Run for in the last ``days`` days."""
+    since = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - days * 86400))
+    keys = set()
+    for d in list_runs(root):
+        if not JIRA_KEY.match(d.parent.name):
+            continue
+        try:
+            at = json.loads((d / "run.json").read_text()).get("createdAt") or ""
+        except Exception:  # noqa: BLE001 - one unreadable Run must not hide the others
+            continue
+        if at >= since:
+            keys.add(d.parent.name)
+    return keys
 
 
 def merged_statuses(tracker: Any) -> list[str]:
@@ -264,6 +283,12 @@ class TicketStatus:
             sprint, tickets = tracker.sprint_states()
         except Exception as e:  # noqa: BLE001
             raise Upstream(f"cannot read the sprint from Jira: {e}") from None
+        outside = sorted(worked_on(self.root, self.days) - tickets.keys())
+        if outside:
+            try:
+                tickets = {**tickets, **tracker.ticket_states(outside)}
+            except Exception as e:  # noqa: BLE001
+                raise Upstream(f"cannot read the tickets the factory worked on from Jira: {e}") from None
         tickets, children = self._tickets(tracker, tickets)
         ignored = ignored_statuses(tracker)
         top = sorted(k for k, t in tickets.items() if not (t.get("parent") in tickets) and t["status"].strip().lower() not in ignored)
