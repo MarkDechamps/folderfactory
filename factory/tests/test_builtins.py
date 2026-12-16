@@ -58,12 +58,16 @@ def test_setup_workspace_adds_the_extra_repositories_of_the_settings(env, tmp_pa
     from factory import settings
     call, rec, remote, _, _, services = env
     monkeypatch.setattr(settings, "repo_problem", lambda r: None)  # the test's "remote" is a folder, not an https URL
+    (tmp_path / "lib").mkdir()
+    lib = make_remote(tmp_path / "lib")
     services.settings_path = tmp_path / "settings.json"
-    settings.save(services.settings_path, {**settings.DEFAULTS, "extraRepos": [{"name": "lib", "url": str(remote)},
-                                                                                {"name": "toy", "url": "https://x/other.git"}]})
+    settings.save(services.settings_path, {**settings.DEFAULTS, "extraRepos": [{"name": "lib", "url": str(lib)},
+                                                                                {"name": "toy", "url": "https://x/other.git"},
+                                                                                {"name": "again", "url": str(remote) + "/"}]})
     setup(call, rec)
     run = RunRecord.load(rec.dir).run
-    assert list(run["contextRepos"]) == ["lib"]  # "toy" is the project's own repository: never its context copy
+    # "toy" has the name of the project's own repository and "again" is that repository: neither gets a context copy
+    assert list(run["contextRepos"]) == ["lib"]
     assert Path(run["contextRepos"]["lib"], "calc.py").exists()
 
 

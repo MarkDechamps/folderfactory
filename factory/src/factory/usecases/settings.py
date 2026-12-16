@@ -66,16 +66,24 @@ class ChangeSettings:
         return self.current.execute()
 
     def _check_repos(self, repos: list[dict]) -> None:
-        """Every repository usable, each name once, and none named like one of the project's own (they share the cache folder)."""
-        taken = set(getattr(self.worker, "project_repos", ()))
-        seen: set[str] = set()
+        """Every repository usable, each name and each repository once, and none named like one of the project's own (they share the
+        cache folder) or the same repository as one of them (the ticket would read it twice)."""
+        project = dict(getattr(self.worker, "project_repos", {}))  # name -> URL
+        own = {settings.same_repo(u): n for n, u in project.items() if u}
+        names: set[str] = set()
+        urls: dict[str, str] = {}
         for r in repos:
             problem = settings.repo_problem(r)
             if problem:
                 raise Invalid(problem)
-            name = r["name"].strip()
-            if name in seen:
+            name, url = r["name"].strip(), settings.same_repo(r["url"])
+            if name in names:
                 raise Invalid(f"the name {name} is used twice")
-            if name in taken:
+            if name in project:
                 raise Invalid(f"the name {name} is already one of the project's own repositories")
-            seen.add(name)
+            if url in urls:
+                raise Invalid(f"{name} is the same repository as {urls[url]}")
+            if url in own:
+                raise Invalid(f"{name} is the same repository as {own[url]}, one of the project's own repositories")
+            names.add(name)
+            urls[url] = name

@@ -43,6 +43,7 @@ def test_extra_repositories_keep_only_usable_entries(tmp_path):
     path = tmp_path / "settings.json"
     good = {"name": "billing", "url": "https://github.com/o/billing.git"}
     path.write_text(json.dumps({"extraRepos": [good, {"name": "billing", "url": "https://github.com/o/other.git"},
+                                               {"name": "again", "url": "https://GitHub.com/o/billing/"},
                                                {"name": "../up", "url": "https://github.com/o/x.git"},
                                                {"name": "pw", "url": "https://me:secret@github.com/o/x.git"},
                                                {"name": "ssh", "url": "git@github.com:o/x.git"}, "junk"]}), "utf-8")

@@ -93,11 +93,19 @@ def repo_problem(repo: Any) -> str | None:
     return None
 
 
+def same_repo(url: str) -> str:
+    """A URL in the form two URLs of one repository share: no case, no trailing '/' or '.git'
+    ("https://GitHub.com/o/Billing.git/" and "https://github.com/o/billing" are the same repository)."""
+    url = url.strip().lower().rstrip("/")
+    return url[:-4] if url.endswith(".git") else url
+
+
 def repos(value: Any) -> list[dict]:
-    """The usable extra repositories of a saved value, each name once (the first wins); anything else in it is left out."""
+    """The usable extra repositories of a saved value, each name and each repository once (the first wins); anything else in it is
+    left out."""
     out: list[dict] = []
     for r in value if isinstance(value, list) else []:
-        if repo_problem(r) is None and all(o["name"] != r["name"].strip() for o in out):
+        if repo_problem(r) is None and all(o["name"] != r["name"].strip() and same_repo(o["url"]) != same_repo(r["url"]) for o in out):
             out.append({"name": r["name"].strip(), "url": r["url"].strip()})
     return out
 
