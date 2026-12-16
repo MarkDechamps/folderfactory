@@ -89,7 +89,8 @@ def _start_project(args: argparse.Namespace) -> int:
             (Path(args.project).resolve().parent / "server_url").write_text(url.replace("127.0.0.1", "localhost") + "\n")
         except OSError:
             pass
-        _serve(create_app(project.runs_dir, worker, ui_dir=ui, intake=TrackerIntake(project), glossary=project.glossary_entries), sock)
+        _serve(create_app(project.runs_dir, worker, ui_dir=ui, intake=TrackerIntake(project), glossary=project.glossary_entries,
+                          project=project.name), sock)
     finally:
         worker.stop()  # from here on, an agent that dies is "interrupted by shutdown", not "failed"
         teardown()  # removes the agent containers

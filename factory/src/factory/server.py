@@ -302,7 +302,7 @@ MANUAL = Path(__file__).resolve().parents[2] / "README.md"
 
 
 def create_app(root: Path, worker: Worker, ui_dir: Path | None = None, intake: Any = None, glossary: Path | Callable[[], list[dict]] | None = None,
-               manual: Path = MANUAL) -> FastAPI:
+               manual: Path = MANUAL, project: str | None = None) -> FastAPI:
     root = Path(root)
     app = FastAPI(title="factory")
 
@@ -397,6 +397,11 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None, intake: A
                 glossary_cache.update(items=glossary(), at=time.monotonic())
             return glossary_cache["items"]
         return glossary_lib.load(glossary)
+
+    @app.get("/api/project")
+    def read_project() -> dict:
+        """The name of the project this server runs (project.json ``name``); None without a project."""
+        return {"name": project}
 
     @app.get("/api/manual", response_class=PlainTextResponse)
     def read_manual() -> str:

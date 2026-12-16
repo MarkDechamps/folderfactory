@@ -1,5 +1,7 @@
 import logoTop from "../logo-top.svg";
 import logoBottom from "../logo-bottom.svg";
+import { useEffect, useState } from "react";
+import { getProject } from "../api";
 import { inboxPoller, runsPoller, usePolled } from "../poll";
 import { isWorking, Spinner } from "../ui/status";
 
@@ -19,10 +21,24 @@ function HelpIcon() {
   );
 }
 
-/** The logo, the name, the manual ("?") and the Settings gear. */
+/** The project this server runs (project.json "name"), also in the browser tab's title; null without a project. */
+function useProjectName(): string | null {
+  const [name, setName] = useState<string | null>(null);
+  useEffect(() => {
+    getProject().then((p) => setName(p.name), () => setName(null));
+  }, []);
+  useEffect(() => {
+    document.title = name ? `${name} · Factory` : "Factory";
+  }, [name]);
+  return name;
+}
+
+/** The logo, the name, the project, the manual ("?") and the Settings gear. */
 export function Brand({ tab, setTab }: TabProps) {
+  const project = useProjectName();
   return (
     <h1 className="brand"><span className="logostack" role="img" aria-label="Sweet Mustard"><img src={logoTop} alt="" className="logo-top" /><img src={logoBottom} alt="" className="logo-bottom" /></span><span>Factory</span>
+      {project && <span className="project" title="The project this server runs (name in project.json)" data-testid="project-name">{project}</span>}
       <button className={`gear help ${tab === "manual" ? "active" : ""}`} onClick={() => setTab(tab === "manual" ? "inbox" : "manual")} title="Manual" aria-label="Manual" data-testid="open-manual">
         <HelpIcon />
       </button>
