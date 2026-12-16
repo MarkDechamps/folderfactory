@@ -147,6 +147,12 @@ def test_maven_proxy_settings_name_both_protocols():
 
 # ---- the start commands -------------------------------------------------------------------------------------------------------------
 
+def serving(sock) -> dict:
+    """Stands in for the server: what it was handed to listen on. Closes the socket, so no real server keeps running."""
+    host, port = sock.getsockname()[:2]
+    sock.close()
+    return {"host": host, "port": port}
+
 def test_start_with_a_project_serves_and_shuts_down_in_the_right_order(tmp_path, fake, monkeypatch):
     monkeypatch.setenv("FACTORY_GITHUB_TOKEN", "tok")
     proj = write_project(tmp_path, fake)
@@ -156,7 +162,7 @@ def test_start_with_a_project_serves_and_shuts_down_in_the_right_order(tmp_path,
     monkeypatch.setattr(worker, "stop", lambda: order.append("stop"))
     monkeypatch.setattr(worker, "join", lambda *a: order.append("join"))
     served = {}
-    monkeypatch.setattr("uvicorn.run", lambda app, **kw: served.update(kw) or order.append("serve"))
+    monkeypatch.setattr("factory.cli._serve", lambda app, sock: served.update(serving(sock)) or order.append("serve"))
     assert main(["start", "--project", str(proj), "--port", "9999"]) == 0
     assert order == ["serve", "stop", "teardown", "join"]  # agents die only after the worker knows it is shutting down
     assert served["port"] == 9999 and served["host"] == "127.0.0.1"
@@ -165,7 +171,7 @@ def test_start_with_a_project_serves_and_shuts_down_in_the_right_order(tmp_path,
 
 def test_start_without_a_project_serves_with_fake_agents(tmp_path, monkeypatch, capsys):
     served = {}
-    monkeypatch.setattr("uvicorn.run", lambda app, **kw: served.update(kw))
+    monkeypatch.setattr("factory.cli._serve", lambda app, sock: served.update(serving(sock)))
     monkeypatch.setattr(Worker, "start", lambda self: None)
     assert main(["start", "--root", str(tmp_path / "runs"), "--port", "9998"]) == 0
     assert served["port"] == 9998 and (tmp_path / "runs").is_dir()
@@ -175,7 +181,7 @@ def test_start_without_a_project_serves_with_fake_agents(tmp_path, monkeypatch, 
 def test_start_with_container_agents_cleans_up_leftovers_first(tmp_path, monkeypatch):
     seen = []
     monkeypatch.setattr("factory.container_agent.remove_leftovers", lambda: seen.append("janitor"))
-    monkeypatch.setattr("uvicorn.run", lambda app, **kw: seen.append("serve"))
+    monkeypatch.setattr("factory.cli._serve", lambda app, sock: serving(sock) and seen.append("serve"))
     monkeypatch.setattr(Worker, "start", lambda self: None)
     assert main(["start", "--root", str(tmp_path / "runs"), "--agent", "container", "--image", "img:1"]) == 0
     assert seen == ["janitor", "serve"]
