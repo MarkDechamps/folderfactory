@@ -240,6 +240,7 @@ nav .navslot.badgeslot .badge { margin: 0; }
 .brand .gear { margin-left: auto; background: transparent; color: #000; border: 2px solid transparent; border-radius: 50%; width: 40px; height: 40px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
 .brand .gear:hover:not(:disabled) { background: var(--mustard); color: #000; }
 .brand .gear.active { background: var(--mustard); border-color: #000; }
+.brand .gear.help { margin-left: auto; } .brand .gear.help + .gear { margin-left: 4px; } .brand .gear.help:hover svg { transform: none; }
 .brand .gear svg { transition: transform .4s ease; } .brand .gear:hover svg { transform: rotate(60deg); }
 
 .bcard .stoprow { display: flex; }
@@ -379,3 +380,10 @@ button.secondary { background: #fff; color: #000; border: 1px solid #000; } butt
 .subtask-title { padding-left: 1.2em; display: inline-block; }
 tr.subtask td { font-size: 0.95em; }
 button.link.fold { color: inherit; font-size: inherit; text-align: left; }
+
+/* The manual: the README rendered as a page. */
+.manual h1, .manual h2, .manual h3 { margin: 1.2em 0 .4em; } .manual h1:first-child { margin-top: 0; }
+.manual pre { background: #f2f4f7; border: 1px solid #e4e7ec; border-radius: 4px; padding: 8px 10px; overflow-x: auto; font-size: 13px; }
+.manual code { font-size: 13px; } .manual pre code { padding: 0; background: none; } .manual :not(pre) > code { background: #f2f4f7; padding: 0 3px; border-radius: 3px; }
+.manual table { border-collapse: collapse; margin: .6em 0; font-size: 14px; }
+.manual th, .manual td { border: 1px solid #d0d5dd; padding: 4px 8px; text-align: left; vertical-align: top; }
