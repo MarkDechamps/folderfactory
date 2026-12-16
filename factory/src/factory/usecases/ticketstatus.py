@@ -12,13 +12,15 @@ were not there. With several, the most relevant counts: open (also draft or appr
 What the status should be, from ``tracker.statuses`` (``started``, ``prOpened``, ``merged``: one name or a list, the first is where the fix
 moves to; without one, any done status, and the fix takes the first transition Jira offers to one):
 
-- a ticket without subtasks follows its pull request: open means ``prOpened``, merged means a ``merged`` or done status. Without a pull
-  request any status is fine, except ``prOpened``: then there is nothing to review, and a person checks it.
+- a ticket without subtasks (and that is not a subtask itself): an open pull request means work on it goes on, ``started``; a merged one
+  is left to the person (some ticket types, such as LIAP's Tasks, have no review or test status to move to). Without a pull request any
+  status is fine, except ``prOpened``: then there is nothing to review, and a person checks it.
 - a ticket with subtasks follows them. Each subtask is: under review (its pull request is open, or without one its status is ``prOpened``),
   finished (its pull request is merged, or without one its status is a ``merged``, done or ignored status), planned (no pull request, not
   started) or being worked on. Any subtask being worked on, or planned next to others that are under review or finished, means ``started``;
   else any under review means ``prOpened``; else (all finished) a ``merged`` or done status. Only planned subtasks: any status is fine.
-- each subtask is also checked on its own, like a ticket without subtasks.
+- each subtask is also checked on its own pull request: open means ``prOpened``, merged means a ``merged`` or done status; without one,
+  as a ticket without subtasks.
 
 A parent is listed with all its subtasks when it or one of them does not match; a ticket without subtasks when it does not match. Each row
 that does not match carries a ``reason``: what made the check expect another status (the subtasks with work left, the pull request's state).
@@ -135,8 +137,9 @@ class TicketStatus:
         ignored = tracker.conf.get("ticketStatusIgnore") or []
         ignored = [ignored] if isinstance(ignored, str) else ignored
         return (f"A ticket with subtasks follows them: work still to do means {st['started']!r}; only pull requests left to review means "
-                f"{st['prOpened']!r}; all merged or closed means {finished}, and {fix}. A ticket without subtasks follows its pull request "
-                f"the same way. A pull request closed without merging counts as not there."
+                f"{st['prOpened']!r}; all merged or closed means {finished}, and {fix}. A subtask follows its own pull request the same way. A "
+                f"ticket without subtasks with an open pull request means {st['started']!r}; a merged one is left to you. A pull request "
+                f"closed without merging counts as not there."
                 + (f" Tickets in {', '.join(repr(i) for i in ignored)} are left out." if ignored else ""))
 
     def _pull_requests(self, github: Any, keys: set[str], recent: list[dict] | None) -> tuple[dict[str, list[dict]], int]:
@@ -236,6 +239,10 @@ class TicketStatus:
             if t["status"].strip().lower() == tracker.statuses["prOpened"].lower() and t["status"].strip().lower() not in ignored_statuses(tracker):
                 row.update(matches=False, note="Nothing to move it to: check it by hand.",
                            reason=f"It is “{t['status']}”, but no open or merged pull request names it.")
+            return row
+        if not t.get("parent"):  # not a subtask: an open pull request means the work goes on; a merged one is left to the person
+            if pr["state"] in OPEN:
+                self._judge(tracker, key, row, t, "started", f"Its pull request #{pr['number']} is {pr['state']}: work on it goes on.")
             return row
         self._judge(tracker, key, row, t, "review" if pr["state"] in OPEN else "finished", f"Its pull request #{pr['number']} is {pr['state']}.")
         return row

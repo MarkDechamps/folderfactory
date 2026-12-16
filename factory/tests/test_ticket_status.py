@@ -94,15 +94,16 @@ def test_every_sprint_ticket_is_checked_against_the_pull_request_that_names_it(b
     fake.requests.clear()
     got = TicketStatus(root, Intake(tracker, gh)).execute()
     rows = {r["key"]: r for r in got["rows"]}
-    assert (got["sprint"], got["checked"], got["mismatched"]) == ("Sprint 42", 9, 5)
-    # PROJ-3 draft and PROJ-4 open match; PROJ-6 To Do is fine; PROJ-9's only pull request was closed without merging: as if there were none
-    assert set(rows) == {"PROJ-1", "PROJ-2", "PROJ-5", "PROJ-7", "PROJ-8"}
-    assert (rows["PROJ-1"]["prState"], rows["PROJ-1"]["target"], rows["PROJ-1"]["assignee"], rows["PROJ-1"]["runId"]) == ("open", "In Review", "Mark", None)
-    assert (rows["PROJ-2"]["prState"], rows["PROJ-2"]["target"]) == ("merged", "Done")  # found by its branch; Jira's first move to done
+    assert (got["sprint"], got["checked"], got["mismatched"]) == ("Sprint 42", 9, 4)
+    # A ticket that is not a subtask: an open pull request means work goes on ("In Progress"), a merged one is left to the person.
+    # PROJ-1 and PROJ-8 in progress with an open one match; PROJ-2 merged is left alone; PROJ-6 To Do is fine; PROJ-9's only pull request
+    # was closed without merging: as if there were none
+    assert set(rows) == {"PROJ-3", "PROJ-4", "PROJ-5", "PROJ-7"}
+    assert (rows["PROJ-3"]["prState"], rows["PROJ-3"]["target"], rows["PROJ-3"]["assignee"]) == ("draft", "In Progress", None)
+    assert rows["PROJ-3"]["reason"] == "Its pull request #3 is draft: work on it goes on."
     assert rows["PROJ-5"]["prState"] is None and rows["PROJ-5"]["target"] is None and "by hand" in rows["PROJ-5"]["note"]
     assert "no open or merged pull request" in rows["PROJ-5"]["reason"]
     assert rows["PROJ-7"]["prState"] is None  # PROJ-70's pull request is not PROJ-7's
-    assert (rows["PROJ-8"]["prState"], rows["PROJ-8"]["target"], rows["PROJ-8"]["runId"]) == ("open", "In Review", "r1")  # the factory's own
     # GitHub: 4 pages of the pull request list (2 per page in the fake) up to the first one older than 60 days, 1 for the factory's old one
     assert got["githubCalls"] == 5 == len([r for r in fake.requests if r[1] == "/graphql"])
     assert jira.searches == ['project = "PROJ" AND sprint in openSprints() ORDER BY Rank ASC']  # no subtasks: no search for them
@@ -113,23 +114,22 @@ def test_a_ticket_the_factory_worked_on_outside_the_sprint_is_checked_too(board,
     jira.sprint = {f"PROJ-{i}" for i in range(1, 10)}
     for key in ("PROJ-20", "PROJ-21"):
         jira.issues[key] = issue(key)
-        jira.status[key] = "To Do"  # picked up from outside the sprint, never moved
-    _run_with_pr(root, "PROJ-20", 2)  # merged
-    _run_with_pr(root, "PROJ-21", 2)
+        jira.status[key] = "In Review"  # picked up from outside the sprint
+    _run_with_pr(root, "PROJ-20", 1)  # open
+    _run_with_pr(root, "PROJ-21", 1)
     old = root / "PROJ-21" / "r1" / "run.json"
     old.write_text(old.read_text().replace(json.loads(old.read_text())["createdAt"], ago(90)))  # older than 60 days: left out
     got = TicketStatus(root, Intake(JiraTracker(jira, {"project": "PROJ"}, settings(tmp_path)), gh)).execute()
     rows = {r["key"]: r for r in got["rows"]}
-    assert (rows["PROJ-20"]["prState"], rows["PROJ-20"]["target"], rows["PROJ-20"]["runId"]) == ("merged", "Done", "r1")
+    assert (rows["PROJ-20"]["prState"], rows["PROJ-20"]["target"], rows["PROJ-20"]["runId"]) == ("open", "In Progress", "r1")
     assert "PROJ-21" not in rows and got["checked"] == 10
     assert jira.searches[:2] == ['project = "PROJ" AND sprint in openSprints() ORDER BY Rank ASC', 'key in ("PROJ-20")']
 
 
 def test_an_open_pull_request_counts_before_a_closed_one_for_the_same_ticket(board, tmp_path):
     root, jira, gh, _ = board
-    jira.status["PROJ-4"] = "In Progress"
     rows = {r["key"]: r for r in TicketStatus(root, Intake(JiraTracker(jira, {"project": "PROJ"}, settings(tmp_path)), gh)).execute()["rows"]}
-    assert (rows["PROJ-4"]["prNumber"], rows["PROJ-4"]["prState"], rows["PROJ-4"]["target"]) == (5, "open", "In Review")
+    assert (rows["PROJ-4"]["prNumber"], rows["PROJ-4"]["prState"], rows["PROJ-4"]["target"]) == (5, "open", "In Progress")
 
 
 def test_the_project_can_name_its_own_search_and_merged_status(board, tmp_path):
@@ -145,10 +145,11 @@ def test_fixing_a_ticket_moves_exactly_that_ticket_and_returns_its_new_row(board
     root, jira, gh, _ = board
     tracker = JiraTracker(jira, {"project": "PROJ"}, settings(tmp_path))  # "Update ticket status" is off: the button is the person's choice
     client = TestClient(create_app(root, Worker(root, lambda: FakeAgent()), intake=Intake(tracker, gh)))
-    assert client.get("/api/ticket-status").json()["mismatched"] == 5
-    row = client.post("/api/ticket-status/PROJ-2/fix").json()
-    assert row["status"] == "Done" and row["matches"] is True
-    assert [c for c in jira.calls if c[0] == "POST"] == [("POST", "issue/PROJ-2/transitions")]
+    assert client.get("/api/ticket-status").json()["mismatched"] == 4
+    row = client.post("/api/ticket-status/PROJ-4/fix").json()
+    assert row["status"] == "In Progress" and row["matches"] is True
+    assert [c for c in jira.calls if c[0] == "POST"] == [("POST", "issue/PROJ-4/transitions")]
+    assert client.post("/api/ticket-status/PROJ-2/fix").json()["matches"] is True  # merged: left alone, nothing to move
     assert client.post("/api/ticket-status/PROJ-9/fix").json()["matches"] is True  # closed without merging, in progress: nothing to move
     assert client.post("/api/ticket-status/PROJ-5/fix").status_code == 409  # no pull request
     assert client.post("/api/ticket-status/PROJ-99/fix").status_code == 404
@@ -156,8 +157,8 @@ def test_fixing_a_ticket_moves_exactly_that_ticket_and_returns_its_new_row(board
 
 def test_a_fix_before_any_refresh_finds_the_pull_request_itself(board, tmp_path):
     root, jira, gh, _ = board
-    row = TicketStatus(root, Intake(JiraTracker(jira, {"project": "PROJ"}, settings(tmp_path)), gh)).fix("PROJ-1")
-    assert row["status"] == "In Review" and row["matches"] and row["prNumber"] == 1
+    row = TicketStatus(root, Intake(JiraTracker(jira, {"project": "PROJ"}, settings(tmp_path)), gh)).fix("PROJ-3")
+    assert row["status"] == "In Progress" and row["matches"] and row["prNumber"] == 3
 
 
 def test_ticket_status_is_for_jira_projects(tmp_path):
@@ -170,18 +171,6 @@ def test_a_deleted_pull_request_does_not_hide_the_others(board):
     _, _, gh, _ = board
     got = gh.pr_states([1, 99, 2])
     assert set(got) == {1, 2} and got[2]["state"] == "merged"
-
-
-def test_a_merged_pull_request_accepts_any_of_several_statuses_and_the_fix_moves_to_the_first(board, tmp_path):
-    root, jira, gh, _ = board
-    merged = ["Acceptance test", "In Review"]  # as in a workflow with "Acceptance test" and "Ready For Production" after a merge
-    tracker = JiraTracker(jira, {"project": "PROJ", "statuses": {"merged": merged}}, settings(tmp_path))
-    got = TicketStatus(root, Intake(tracker, gh)).execute()
-    assert "PROJ-2" not in {r["key"] for r in got["rows"]}  # merged and "In Review", the second allowed status: fine
-    assert "'Acceptance test' or 'In Review'" in got["rule"]
-    jira.status["PROJ-2"] = "In Progress"
-    rows = {r["key"]: r for r in TicketStatus(root, Intake(tracker, gh)).execute()["rows"]}
-    assert rows["PROJ-2"]["target"] == "Acceptance test"
 
 
 # -- a ticket with subtasks follows them ---------------------------------------------------------------------------------------------
@@ -286,3 +275,27 @@ def test_tickets_in_an_ignored_status_are_left_out_with_their_subtasks(story):
     got = check(ticketStatusIgnore=["Acceptance test", "Afgewezen", "Afgesloten"]).execute()
     assert (got["rows"], got["checked"]) == ([], 0)
     assert "'Acceptance test'" in got["rule"]
+
+
+def test_a_merged_subtask_accepts_any_of_several_statuses_and_the_fix_moves_to_the_first(story):
+    jira, pr, check = story
+    merged = ["Acceptance test", "In Review"]  # as in a workflow with "Acceptance test" and "Ready For Production" after a merge
+    jira.status.update({"PROJ-10": "In Review", "PROJ-11": "In Review", "PROJ-12": "In Review"})
+    pr(1, "PROJ-11", **MERGED)
+    pr(2, "PROJ-12")
+    got = check(statuses={"merged": merged}).execute()
+    assert got["rows"] == [] and "'Acceptance test' or 'In Review'" in got["rule"]  # merged and "In Review", the second allowed status
+    jira.status["PROJ-11"] = "In Progress"
+    [row] = check(statuses={"merged": merged}).execute()["rows"]
+    assert [(s["key"], s["target"]) for s in row["subtasks"] if not s["matches"]] == [("PROJ-11", "Acceptance test")]
+
+
+def test_a_ticket_without_subtasks_in_review_with_an_open_pull_request_goes_back_to_in_progress(story):
+    jira, pr, check = story
+    jira.parent.clear()
+    jira.status.update({"PROJ-10": "In Review", "PROJ-11": "Done", "PROJ-12": "To Do"})
+    pr(1, "PROJ-10")
+    pr(2, "PROJ-11", **MERGED)  # merged, "Done": left alone
+    pr(3, "PROJ-12", **MERGED)  # merged, still "To Do": left alone too, a person moves it
+    rows = check(statuses={"merged": "Done"}).execute()["rows"]
+    assert [(r["key"], r["target"]) for r in rows] == [("PROJ-10", "In Progress")]
