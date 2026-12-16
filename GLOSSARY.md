@@ -1,233 +1,235 @@
 # Folderfactory
 
-A visual, configurable system in which a developer composes their build cycle as a diagram, and AI agents then execute it autonomously against an existing repository, proving the result with automated tests.
+A tool in which a developer draws how their work gets built, step by step, and AI agents then do that work on an existing code base, with automated tests as proof.
+
+How to write an entry: plain words, for someone who is not a programmer (the "wait, what?" rules). First say what the thing is, then why it exists or what it means for you. No class names, file names, code or tool names. One or two short sentences.
 
 ## Language
 
 **Factory**:
-The whole system: flow composer, engine, and learning loop.
+The whole tool: the place where you draw the steps, the engine that runs them, and the part that learns from each run. It is what turns a ticket into finished, tested work.
 _Avoid_: Pipeline, platform
 
 **Flow**:
-A developer's composed build cycle, stored as JSON, made of connected nodes. Evolves over the life of a project.
+The drawing of how your work gets built: the steps and the order between them. You change it as the project goes on, and the factory follows it.
 _Avoid_: Build cycle, workflow, pipeline
 
 **Node**:
-One configurable step in a flow.
+One step in a Flow, such as "plan", "write the code" or "review". Each step can be set up on its own.
 _Avoid_: Step, stage, task
 
 **Run**:
-One execution of a flow against a target repository for one piece of work.
+One time the factory works through a Flow for one ticket. Everything that happens for that ticket belongs to its Run.
 _Avoid_: Job, build, execution
 
 **Gate**:
-A node where a run pauses until the user approves or answers.
+A step where the work stops and waits for a person to approve or answer. It keeps people in control of the decisions that matter.
 _Avoid_: Checkpoint, approval step
 
 **Review**:
-A node that critiques work using a different model and dedicated skill or agent files (e.g. code review, security review).
+A step where a second AI, with its own instructions, checks the work, for example for mistakes or security problems. A second opinion catches what the first one missed.
 _Avoid_: Check, audit
 
 **Skill file**:
-A reusable instruction file that steers an agent's behaviour.
+A written set of instructions that tells an AI agent how to do a kind of work. Changing it changes how the agent works next time.
 _Avoid_: Prompt, rules file
 
 **Memory file**:
-A per-task file recording state, decisions and next steps so a run can resume where it stopped.
+A note per task of what is done, what was decided and what comes next. With it, work that stopped can go on where it stopped.
 _Avoid_: Notes, state dump
 
 **Retro**:
-A learning node that runs after work and improves the factory's future runs.
+A step after the work that looks back and makes the factory better for the next tickets. It is how the factory learns.
 _Avoid_: Post-mortem, reflection
 
 **Automation retro**:
-A retro that replaces repeated agent work with free scripts (Python or bash).
+A retro that finds work the AI keeps doing the same way and replaces it with a small, fixed script. The script does it for free and the same way every time.
 _Avoid_: Script generation
 
 **Lesson retro**:
-A retro that, after a review, adapts skill files so the same mistakes don't recur.
+A retro after a review that changes the instructions so the same mistakes do not come back.
 _Avoid_: Feedback loop
 
 **Skill retro**:
-A retro that evaluates existing skill files for continued validity and prunes them so they don't grow unbounded.
+A retro that checks whether the instructions are still correct and removes what no longer helps. Without it, the instructions only grow.
 _Avoid_: Skill cleanup
 
 **Acceptance criterion**:
-A testable condition of a ticket, each of which must have an automated test.
+One condition a ticket must meet to be done, written so a test can check it. Every one of them gets an automated test, so "done" is proven, not claimed.
 _Avoid_: Requirement, AC
 
 **Project**:
-One software effort the factory works on: its tracker, repositories, Flow, glossary, skill files and learnings.
+One piece of software the factory works on, with its ticket board, code bases, Flow, word list, instructions and lessons learned.
 _Avoid_: Workspace (different thing), account
 
 **Project home**:
-The versioned folder holding a project's Flow, skill files, scripts, run records and repository list.
+The folder that holds everything about one Project: its Flow, instructions, scripts, the history of its Runs and its list of code bases. Changes to it are kept, so you can see what changed and go back.
 _Avoid_: Config repo
 
 **Workspace**:
-The per-ticket folder in which a Run checks out the repositories it will change.
+The folder of one ticket, with its own copy of the code bases it will change. Tickets never get in each other's way.
 _Avoid_: Sandbox, checkout
 
 **Change repository**:
-A repository a ticket may modify.
+A code base that a ticket is allowed to change.
 _Avoid_: Target repo
 
 **Reference repository**:
-A repository the project integrates with but never modifies, shared read-only by all tickets.
+A code base that the Project works together with but never changes. The factory reads it to understand how the parts fit, and all tickets share one copy.
 _Avoid_: Dependency repo
 
 **Domain retro**:
-A retro that updates the project's glossary and decisions so the factory understands the domain better over tickets.
+A retro that adds to the Project's word list and records its decisions, so the factory understands the business better with every ticket.
 _Avoid_: Glossary update
 
 **Run record**:
-The directory of files holding one Run's state, events, Memory files, logs and artifacts.
+Everything kept about one Run: where it is, what happened, its notes, its logs and what it made. You can follow or check a Run afterwards from it.
 _Avoid_: Run state, run folder
 
 **Node attempt**:
-One numbered execution of a Node within a Run; the unit of checkpointing and retry.
+One try at one step of a Run; a step can be tried more than once. The factory saves its progress after each try, so a failure only repeats that step.
 _Avoid_: Step run, try
 
 **Flow snapshot**:
-The frozen copy of a Flow that a Run executes, unaffected by later Flow edits.
+The copy of the Flow that a Run uses, taken when the Run starts. Changing the Flow later does not change a Run that is already going.
 _Avoid_: Flow copy
 
 **Replay**:
-Re-running a Node from its recorded inputs in a throwaway context to test a change.
+Doing one step again with exactly what it got the first time, on the side, to see whether a change makes it better. Nothing real is touched.
 _Avoid_: Rerun
 
 **Usage ledger**:
-The per-Node record of model, tokens, cost and limit-window state that feeds the scheduler and retros.
+The record of what each step used: which AI model, how much text and what it cost. It tells the factory when to slow down and shows where the money goes.
 _Avoid_: Usage log
 
 **Billing mode**:
-A per-installation choice of paying by API key or by subscription.
+How the AI is paid for in one installation: per use, or with a fixed subscription.
 _Avoid_: Plan
 
 **Quality tier**:
-A Node's declaration of `critical` (never downshift or rush) or `trivial` (may use a cheaper model).
+How careful a step must be. An important step always gets the best AI and is never rushed; a simple step may use a cheaper one.
 _Avoid_: Priority
 
 **Intake**:
-The Project-level scheduler that finds pickable tickets and starts Runs.
+The part of the factory that looks for tickets it can pick up and starts their Runs.
 _Avoid_: Poller, queue
 
 **Triage**:
-A readiness check on a candidate ticket ending in ready, needs answers, too big, or rejected.
+A first look at a ticket before work starts, to see whether it is ready. The answer is: ready, needs answers, too big, or rejected.
 _Avoid_: Screening
 
 **Autonomy rung**:
-A Project's current level of independence: manual, propose, auto, or autonomous.
+How much a Project lets the factory do by itself: only by hand, suggest, do it, or do it all alone. A Project moves up as it trusts the factory more.
 _Avoid_: Trust level
 
 **Claim**:
-The local and tracker marking that a ticket is taken by a Run, with a lease.
+A mark on a ticket, in the factory and on the ticket board, that a Run is working on it. It runs out after a while, so a stuck Run does not block the ticket for ever.
 _Avoid_: Lock
 
 **Evidence bundle**:
-The script-generated per-Run folder (manifest, comment, report, traces) that tracker adapters publish.
+The proof of one Run, put together by a script: what was tested, the results and a report. This is what gets posted on the ticket.
 _Avoid_: Test report
 
 **Trace matrix**:
-The file mapping each Acceptance criterion to its tests and their red, green and proof status.
+The overview of each acceptance criterion, its tests, and whether each test failed first, passes now and is proven.
 _Avoid_: Coverage table
 
 **Red-check**:
-The scripted step requiring every acceptance-criterion test to fail by assertion on the baseline before implementation starts.
+A check before any code is written that every new test fails, for the right reason. A test that already passes cannot prove that the new code works.
 _Avoid_: Red phase
 
 **Proof kind**:
-How one acceptance criterion is proven: change (its test fails first), guard (it already works; its test passes before and after) or review (no test can observe it; the code review confirms it).
+How one acceptance criterion is proven. Change: new behaviour, its test fails first. Guard: it already works, its test keeps it working. Review: no test can see it, so the review confirms it.
 _Avoid_: Characterization flag
 
 **Senior check**:
-The agent step that judges why work keeps coming back and decides (better instruction, recheck, replan, or ask a person) before anyone is escalated to.
-_Avoid_: Auto-escalation (the catalogue node is named `judge`)
+A step that looks at why work keeps being sent back and decides what to do: better instructions, check again, plan again, or ask a person. People are only asked when it is really needed.
+_Avoid_: Auto-escalation
 
 **Proof**:
-Post-merge verification of acceptance criteria against an ephemeral environment.
+The check after the change is merged that each acceptance criterion works in a short-lived test setup of the real system.
 _Avoid_: Smoke test
 
 **Inbox item**:
-A unit needing the user's attention (gate, question, chat or fyi), with its own thread.
+Something that needs your attention: an approval, a question, a chat or a message to read. Each has its own conversation.
 _Avoid_: Notification, task
 
 **Thread**:
-The append-only message log of an inbox item.
+The conversation of one inbox item. Messages are only added, never changed or removed.
 _Avoid_: Conversation
 
 **Turn result**:
-The typed end-of-turn output of a conversational Node: done, needs input, or blocked.
+How a step that talks with you ends its turn: done, needs your input, or stuck.
 _Avoid_: Response
 
 **Gate plan**:
-The chosen set of Gates for a Project (careful, balanced or hands-off), proposed after grilling.
+Where a Project wants the work to stop for a person: careful, balanced or hands-off. The factory suggests one after asking you questions.
 _Avoid_: Approval policy
 
 **Escalation item**:
-An engine-raised, unplanned inbox item.
+An inbox item the factory raises by itself because something unexpected happened.
 _Avoid_: Alert
 
 **Review pack**:
-The self-contained summary shown on a Gate card for approving without opening anything else.
+The summary on an approval card that tells you everything you need to decide, without opening anything else.
 _Avoid_: Summary
 
 **Baseline**:
-The build and test result of a repository before a Run changes it.
+How a code base builds and tests before a Run changes it. It shows what was already broken, so the Run is not blamed for it.
 _Avoid_: Initial state
 
 **Known red**:
-Tests quarantined at project setup because they already fail; excluded from "must pass" and listed in evidence.
+Tests that already failed when the Project was set up. They are set aside, do not have to pass, and are listed in the proof so nobody forgets them.
 _Avoid_: Ignored tests
 
 **Cache clone**:
-The engine-owned read-only bare mirror of a repository that Workspaces borrow objects from.
+The factory's own read-only copy of a code base. New tickets start from it, so they do not have to download the whole code base again.
 _Avoid_: Mirror
 
 **Diff bundle**:
-The combined per-repository diffs plus contract changes that a Review sees for a multi-repo ticket.
+All the changes of one ticket across all its code bases, shown together to the review. A change that spans several code bases is reviewed as one.
 _Avoid_: Patch set
 
 **Sandbox profile**:
-A fixed set of network allowlist, mounts, secret scope and limits that a Node references and may only narrow.
+A fixed set of limits for a step: which websites it may reach, which folders and secrets it may use, and how much it may use. A step can only tighten these limits.
 _Avoid_: Container config
 
 **Runner container**:
-The engine-run container that executes integration and end-to-end proof; the agent never sees a Docker daemon.
+A closed-off space, started by the factory, where the bigger tests run. The AI agent cannot start or control it.
 _Avoid_: Test container
 
 **Model gateway**:
-The engine-run proxy that holds the model credentials and injects them into agent requests.
+The go-between that holds the keys to the AI service and adds them to each request. The AI agent never sees the keys.
 _Avoid_: Key proxy
 
 **Secret reference**:
-A named placeholder for a secret value, declared in the project and resolved only at container start.
+A name that stands for a secret, such as a password. The secret itself is only filled in at the last moment, so it is never written down with the Project.
 _Avoid_: Credential
 
 **Retro ledger**:
-The log of every retro change with its commit, evidence, baseline and status.
+The list of every change a retro made, with why, what it was compared with, and whether it stayed.
 _Avoid_: Retro log
 
 **Probation**:
-The window after a retro change goes live in which its quality metrics are watched for regression.
+The time after a retro change goes live in which the factory watches whether the work got worse. If it did, the change can be undone.
 _Avoid_: Trial period
 
 **Lesson case**:
-Recorded Node inputs plus a finding that must not recur, used as a regression test for skill changes.
+A recorded example of a mistake that must not happen again. A changed instruction is tried on it to prove it still avoids the mistake.
 _Avoid_: Test case
 
 **Flow proposal**:
-A retro-written, non-binding Flow change awaiting the creator's decision.
+A change to the Flow that a retro suggests. Nothing changes until the Flow's owner says yes.
 _Avoid_: Suggestion
 
 **Follow-up**:
-The Run phase from PR opened until merged and proven.
+The part of a Run from the moment the change is offered for merging until it is merged and proven.
 _Avoid_: PR babysitting
 
 **PR watch**:
-The polling script Node that turns PR state into events.
+The step that keeps checking a change offered for merging and tells the Run when something happens to it, such as a remark or an approval.
 _Avoid_: PR poller
 
 **Failure ladder**:
-The shared rerun, fix-forward, stop-or-revert model for failures before and after merge.
+The same steps for every failure, before and after merging: try again, fix it, and if that does not work, stop or undo the change.
 _Avoid_: Retry policy
