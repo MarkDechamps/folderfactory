@@ -11,7 +11,7 @@ const bad = (r: TicketStatusRow) => (r.matches ? 0 : 1) + (r.subtasks ?? []).fil
 let lastList: TicketStatusList | null = null;
 
 /** The sprint's Jira tickets (and those the factory worked on lately) whose status does not match their pull request, or the work left in their subtasks; a parent is shown with
- *  its subtasks under it. Read on Refresh only: opening the tab does not read Jira or GitHub, and nothing is polled. */
+ *  its subtasks under it, folded until the person opens it. Read on Refresh only: opening the tab does not read Jira or GitHub, and nothing is polled. */
 export function TicketStatus() {
   const [list, setListState] = useState<TicketStatusList | null>(lastList);
   const setList = useCallback((next: TicketStatusList | null | ((l: TicketStatusList | null) => TicketStatusList | null)) =>
@@ -20,6 +20,8 @@ export function TicketStatus() {
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
+  const [opened, setOpened] = useState<Set<string>>(() => new Set()); // the parents whose subtasks are shown; all folded at first
+  const toggle = (key: string) => setOpened((o) => { const n = new Set(o); if (n.has(key)) n.delete(key); else n.add(key); return n; });
   const refresh = useCallback(async () => {
     setLoading(true);
     try { setList(await getTicketStatus()); setError(null); }
@@ -57,14 +59,20 @@ export function TicketStatus() {
         <table data-testid="ticket-status-table">
           <thead><tr><th>Ticket</th><th>Key</th><th>Assignee</th><th>Ticket status</th><th>Pull request</th><th>Why it is listed</th><th></th></tr></thead>
           <tbody>
-            {list.rows.flatMap((g) => [g, ...(g.subtasks ?? [])].map((r) => (
+            {list.rows.flatMap((g) => [g, ...(opened.has(g.key) ? g.subtasks ?? [] : [])].map((r) => (
               <tr key={r.key} data-testid="ticket-status-row" className={r === g ? undefined : "subtask"}>
-                <td>{r === g ? r.title : <span className="subtask-title">↳ {r.title}</span>}</td>
+                <td>{r !== g ? <span className="subtask-title">↳ {r.title}</span>
+                  : r.subtasks?.length
+                  ? <button className="link fold" onClick={() => toggle(r.key)} aria-expanded={opened.has(r.key)} data-testid={`fold-${r.key}`}
+                      title={opened.has(r.key) ? "Hide the subtasks" : "Show the subtasks"}>
+                      {opened.has(r.key) ? "▾" : "▸"} {r.title}</button>
+                  : r.title}</td>
                 <td><a className="ticketlink" href={r.url} target="_blank" rel="noopener noreferrer">{r.key}</a></td>
                 <td>{r.assignee ?? <span className="muted">nobody</span>}</td>
                 <td>{r.status}</td>
                 <td>{r.subtasks
-                  ? <span className="muted">follows its {r.subtasks.length} {r.subtasks.length === 1 ? "subtask" : "subtasks"}</span>
+                  ? <span className="muted">follows its {r.subtasks.length} {r.subtasks.length === 1 ? "subtask" : "subtasks"}
+                      {!opened.has(r.key) && bad({ ...r, matches: true }) ? ` (${bad({ ...r, matches: true })} not matching)` : ""}</span>
                   : r.prState && r.prUrl
                   ? <a href={r.prUrl} target="_blank" rel="noopener noreferrer">#{r.prNumber} {PR_STATE[r.prState]} ↗</a>
                   : <span className="muted">no pull request</span>}</td>
