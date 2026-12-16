@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from . import proofkinds, remarks, runcontext, testmap
+from . import proofkinds, remarks, runcontext, settings, testmap
 from .evidence import CRITERION, build_trace_matrix, canon, parse_junit, render_comment, render_pr_body, write_bundle
 from .github import GitHub, GitHubError, checks_reason
 from .sandbox import Mount, Profile, docker_run_args
@@ -161,6 +161,7 @@ class Services:
     max_polls: int = 120
     overlap_poll: float = 120.0
     test_scope: TestScope = field(default_factory=TestScope)  # which tests the red check and verify run (Settings page)
+    settings_path: Path | None = None  # settings.json: the extra repositories every ticket reads (Settings page)
 
 
 def _tracker(s: Services):
@@ -534,9 +535,13 @@ class Builtins:
         project, ticket = _project(rec), inputs.get("ticket") or rec.run["inputs"]["ticket"]
         changes = {n: r["url"] for n, r in project["repos"].items() if r.get("role", "change") == "change"}
         refs = {n: r["url"] for n, r in project["repos"].items() if r.get("role") == "reference"}
+        for extra in settings.load(self.s.settings_path)["extraRepos"] if self.s.settings_path else []:
+            if extra["name"] not in project["repos"]:  # a project repository of the same name would share its cache folder
+                refs.setdefault(extra["name"], extra["url"])
         ws = self.s.workspaces.create(ticket["id"], ticket["title"], change_repos=changes, reference_repos=refs)
         repo = next(iter(ws.change.values()))
-        rec.update_run(workspace=str(repo))
+        rec.update_run(workspace=str(repo), contextRepos={n: str(p) for n, p in ws.reference.items()},
+                       contextFailed=dict(ws.reference_failed))
         self._warm(rec, repo, project)
         return {"workspace": {"repo": str(repo), "branch": ws.branch, "base": project.get("baseBranch", "main"),
                               "repos": {n: str(p) for n, p in ws.change.items()}}}

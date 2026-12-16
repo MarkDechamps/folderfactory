@@ -1,5 +1,5 @@
 """Workspace service (map ticket 17): engine-owned cache mirrors, alternates clones per ticket,
-shared read-only reference checkouts, and post-agent git hygiene (ticket 11 D3/D9)."""
+per-ticket read-only copies of the repositories read for context, and post-agent git hygiene (ticket 11 D3/D9)."""
 
 from __future__ import annotations
 
@@ -90,7 +90,8 @@ class Workspace:
     root: Path
     branch: str
     change: dict[str, Path] = field(default_factory=dict)
-    reference: dict[str, Path] = field(default_factory=dict)
+    reference: dict[str, Path] = field(default_factory=dict)  # read-only context, per ticket
+    reference_failed: dict[str, str] = field(default_factory=dict)  # name -> why it could not be fetched
 
 
 def _writable(top: Path) -> None:
@@ -163,15 +164,20 @@ class WorkspaceService:
             git(dest, "config", "user.email", "factory@localhost")
             shutil.copyfile(dest / ".git" / "config", dest / ".git" / "factory-config.orig")
         for name, url in (reference_repos or {}).items():
-            ws.reference[name] = self._reference(name, url)
+            try:
+                ws.reference[name] = self._reference(root, name, url)
+            except WorkspaceError as e:  # context only: the ticket can go on without it
+                ws.reference_failed[name] = str(e)
         return ws
 
-    def _reference(self, name: str, url: str) -> Path:
-        dest = self.data / "refs" / name
+    def _reference(self, root: Path, name: str, url: str) -> Path:
+        """The ticket's own read-only copy of a repository it reads for context: the latest commit of its default branch, with no history
+        and no link to the cache (the agent's container cannot see the cache). A resumed Run keeps the copy it had."""
+        dest = root / ".context" / name
         if not dest.exists():
             cache = self._cache(name, url)
             dest.parent.mkdir(parents=True, exist_ok=True)
-            git(None, "clone", "--reference", str(cache), str(cache), str(dest))
+            git(None, "clone", "-q", "--depth", "1", "--no-tags", f"file://{cache}", str(dest))
             _readonly(dest)
         return dest
 
@@ -180,7 +186,7 @@ class WorkspaceService:
 
 
 def remove_workspace(data_dir: Path, ticket: str) -> bool:
-    """Delete a ticket's Workspace (its clones of the change repositories). The caches and the shared reference checkouts stay.
+    """Delete a ticket's Workspace (its clones of the change repositories and its copies of the context ones). The caches stay.
     Returns whether there was one."""
     root = Path(data_dir) / "workspaces" / ticket
     if not root.exists():

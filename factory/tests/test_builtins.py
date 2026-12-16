@@ -54,6 +54,19 @@ def test_setup_workspace_creates_branch_and_records_it_on_the_run(env):
     assert RunRecord.load(rec.dir).run["workspace"] == ws["repo"]  # the agent container will mount this
 
 
+def test_setup_workspace_adds_the_extra_repositories_of_the_settings(env, tmp_path, monkeypatch):
+    from factory import settings
+    call, rec, remote, _, _, services = env
+    monkeypatch.setattr(settings, "repo_problem", lambda r: None)  # the test's "remote" is a folder, not an https URL
+    services.settings_path = tmp_path / "settings.json"
+    settings.save(services.settings_path, {**settings.DEFAULTS, "extraRepos": [{"name": "lib", "url": str(remote)},
+                                                                                {"name": "toy", "url": "https://x/other.git"}]})
+    setup(call, rec)
+    run = RunRecord.load(rec.dir).run
+    assert list(run["contextRepos"]) == ["lib"]  # "toy" is the project's own repository: never its context copy
+    assert Path(run["contextRepos"]["lib"], "calc.py").exists()
+
+
 def test_red_check_passes_only_when_ac_tests_fail_by_assertion(env):
     call, rec, *_ = env
     ws = setup(call, rec)

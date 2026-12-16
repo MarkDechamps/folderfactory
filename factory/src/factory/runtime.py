@@ -347,7 +347,7 @@ def build_worker(project: Project):
     services = Services(workspaces=WorkspaceService(project.data_dir, token=os.environ["FACTORY_GITHUB_TOKEN"]),
                         runner=ContainerRunner(project.doc["runnerImage"], profile=runner_profile, env=build_env, mounts=build_mounts),
                         github=gh, token=os.environ["FACTORY_GITHUB_TOKEN"], tracker=tracker_for(project),
-                        test_scope=TestScope(project.data_dir / "settings.json"))
+                        test_scope=TestScope(project.data_dir / "settings.json"), settings_path=project.data_dir / "settings.json")
     extra_env = dict(build_env)  # the agent builds and tests with the same tools, caches and proxy as the runner
     if mode == "oauth":
         extra_env["CLAUDE_CODE_OAUTH_TOKEN"] = secret
@@ -358,6 +358,7 @@ def build_worker(project: Project):
                            settings_path=project.data_dir / "settings.json")
     worker = Worker(project.runs_dir, lambda: agent, builtins=Builtins(services), settings_path=project.data_dir / "settings.json")
     worker.tracker_kind = services.tracker.kind
+    worker.project_repos = set(project.doc.get("repos", {}))  # an extra repository may not take one of these names
     worker.started_status = (getattr(services.tracker, "statuses", None) or {}).get("started")
     # The cache clones carry the repositories' glossaries: refresh them now, in the background, so the Glossary tab shows the project's
     # words before the first ticket is picked up.

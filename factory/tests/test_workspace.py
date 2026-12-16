@@ -59,16 +59,26 @@ def test_cache_is_refreshed_for_the_next_workspace(tmp_path, remote):
     assert (ws.change["backend"] / "new.txt").exists()
 
 
-def test_reference_repo_is_read_only_and_shared(tmp_path, remote):
-    bare, _ = remote
+def test_reference_repo_is_a_fresh_read_only_copy_per_ticket(tmp_path, remote):
+    bare, seed = remote
     s = svc(tmp_path)
     a = s.create("gh-1", "a", change_repos={}, reference_repos={"lib": str(bare)})
+    (seed / "new.txt").write_text("n")
+    git(seed, "add", "."); git(seed, "commit", "-m", "second"); git(seed, "push", str(bare), "main")
     b = s.create("gh-2", "b", change_repos={}, reference_repos={"lib": str(bare)})
-    assert a.reference["lib"] == b.reference["lib"]  # one shared checkout
+    assert a.reference["lib"] != b.reference["lib"]  # each ticket its own copy
+    assert not (a.reference["lib"] / "new.txt").exists() and (b.reference["lib"] / "new.txt").exists()  # the latest commit at pick-up
+    assert not (b.reference["lib"] / ".git" / "objects" / "info" / "alternates").exists()  # readable inside the agent's container
     target = a.reference["lib"] / "README.md"
     assert target.read_text() == "hello\n"
     with pytest.raises(PermissionError):
         target.write_text("tamper")
+
+
+def test_a_reference_repo_that_cannot_be_fetched_does_not_stop_the_ticket(tmp_path, remote):
+    bare, _ = remote
+    ws = svc(tmp_path).create("gh-1", "a", change_repos={"backend": str(bare)}, reference_repos={"gone": str(tmp_path / "nope.git")})
+    assert ws.change["backend"].exists() and ws.reference == {} and "gone" in ws.reference_failed
 
 
 def test_workspace_must_not_live_on_a_windows_drive(tmp_path, remote):
@@ -138,4 +148,5 @@ def test_cleanup_removes_workspace_even_with_readonly_refs(tmp_path, remote):
     ws = s.create("gh-1", "a", change_repos={"backend": str(bare)}, reference_repos={"lib": str(bare)})
     s.cleanup("gh-1")
     assert not ws.root.exists()
-    assert ws.reference["lib"].exists()  # shared refs outlive one Workspace
+    assert not ws.reference["lib"].exists()  # the ticket's context copies go with it
+    assert (tmp_path / "data" / "cache" / "lib.git").exists()  # the cache stays

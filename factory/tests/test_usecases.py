@@ -110,6 +110,24 @@ def test_settings_reject_a_worker_count_outside_the_limits(tmp_path):
     assert change.execute()["maxWorkers"] == 2  # nothing given, nothing changed
 
 
+def test_settings_add_and_remove_extra_repositories(tmp_path):
+    from factory.fakes import FakeAgent
+    from factory.server import Worker
+    worker = Worker(tmp_path / "runs", lambda: FakeAgent(), settings_path=tmp_path / "settings.json")
+    worker.project_repos = {"app"}
+    change = ChangeSettings(worker, GetSettings(tmp_path / "runs", worker))
+    lib = {"name": "lib", "url": "https://github.com/o/lib.git"}
+    ui = {"name": "ui", "url": "https://github.com/o/ui.git"}
+    assert change.execute(extra_repos=[lib, ui])["extraRepos"] == [lib, ui]
+    assert change.execute(extra_repos=[ui])["extraRepos"] == [ui]  # removed
+    assert Worker(tmp_path / "runs", lambda: FakeAgent(), settings_path=tmp_path / "settings.json").settings["extraRepos"] == [ui]  # remembered
+    for bad, why in (([ui, ui], "used twice"), ([{"name": "app", "url": "https://github.com/o/a.git"}], "project's own"),
+                     ([{"name": "x", "url": "http://github.com/o/x.git"}], "https://"), ([{"name": "a/b", "url": "https://h/x"}], "folder name")):
+        with pytest.raises(errors.Invalid, match=why):
+            change.execute(extra_repos=bad)
+    assert change.execute()["extraRepos"] == [ui]  # a refused change leaves the list as it was
+
+
 def test_issue_listing_uses_its_cache_until_it_is_old_or_refreshed(tmp_path):
     now, calls = [100.0], []
 

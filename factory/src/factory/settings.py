@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +40,9 @@ DEFAULTS: dict[str, Any] = {
     "modelReview": "claude-opus-5-5",
     "modelReReview": "claude-sonnet-5-5",  # any review of a Run after its first attempt, that is after a fix round
     "modelAnswers": "claude-haiku-5-5",    # the server's own answers (Inbox explanations and questions)
+    # Other repositories every ticket gets to read, for context: [{"name": "billing", "url": "https://github.com/org/billing.git"}].
+    # Each Run gets a fresh copy of their default branch, read-only, at /repos/<name>.
+    "extraRepos": [],
 }
 FLAGS = [k for k, v in DEFAULTS.items() if isinstance(v, bool)]
 MODELS = [k for k in DEFAULTS if k.startswith("model")]
@@ -67,7 +71,34 @@ def load(path: Path | None, **defaults: Any) -> dict:
         if key in out:
             out[key] = (bool(value) if key in FLAGS else weeks(value) if key == "autoDeleteHandledWeeks"
                         else days(value) if key == "autoCleanupDoneDays" else money(value, DEFAULTS[key]) if key in MONEY
-                        else model(value, DEFAULTS[key]) if key in MODELS else value)
+                        else model(value, DEFAULTS[key]) if key in MODELS else repos(value) if key == "extraRepos" else value)
+    if out["extraRepos"] is DEFAULTS["extraRepos"]:
+        out["extraRepos"] = []  # never hand out the table's own list
+    return out
+
+
+REPO_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def repo_problem(repo: Any) -> str | None:
+    """Why an extra repository cannot be used, in plain words; None when it can. The URL is https without a user or password in it:
+    the factory sends its own token when it fetches, and a password in the settings file would leak."""
+    if not isinstance(repo, dict) or not isinstance(repo.get("name"), str) or not isinstance(repo.get("url"), str):
+        return "a repository needs a name and a URL"
+    name, url = repo["name"].strip(), repo["url"].strip()
+    if not REPO_NAME.match(name) or name.endswith(".git"):
+        return f"the name {name!r} must be letters, digits, '.', '-' or '_' (it becomes a folder name)"
+    if not re.match(r"^https://[^\s/@]+/\S+$", url):
+        return f"the URL of {name} must start with https:// and hold no user name or password"
+    return None
+
+
+def repos(value: Any) -> list[dict]:
+    """The usable extra repositories of a saved value, each name once (the first wins); anything else in it is left out."""
+    out: list[dict] = []
+    for r in value if isinstance(value, list) else []:
+        if repo_problem(r) is None and all(o["name"] != r["name"].strip() for o in out):
+            out.append({"name": r["name"].strip(), "url": r["url"].strip()})
     return out
 
 

@@ -93,6 +93,12 @@ test classes the branch added or changed (`-Dtest=`); the pull request's CI runs
 **Run the tests of the touched modules** adds every test of each Spring Modulith module the branch changed; **Run the full test suite** runs
 `testCommand` as it is. Other test commands always run in full.
 
+Reference repositories (`src/factory/workspace.py`, Settings page **Other repositories**): code a ticket reads but never changes. Add and
+remove them on the Settings page (`extraRepos` in `settings.json`; https URLs, fetched with the factory's GitHub token), or list them in
+`project.json` with `"role": "reference"`. At pick-up each ticket gets a shallow copy of their default branch under its Workspace
+(`.context/<name>`), mounted read-only in every agent container at `/repos/<name>`; the agent's prompt names them. One that cannot be
+fetched is skipped and the prompt says so. A ticket deletes its copies when it is cleaned up.
+
 ### Tickets in Jira, private Maven repositories
 
 Code, pull requests and merges always stay on GitHub; tickets may live in Jira instead of GitHub issues (`src/factory/tracker.py`):
