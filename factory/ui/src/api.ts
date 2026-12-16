@@ -112,6 +112,7 @@ export type Issue = {
   status?: string;       // Jira only
   type?: string;         // Jira only
   group?: string;        // an extra backlog from project.json (Jira only): shown as its own list
+  outside?: boolean;     // found by the search, not in the sprint list or a backlog (Jira only)
   title: string;
   url: string;
   createdAt: string | null;
@@ -122,6 +123,7 @@ export type Issue = {
 };
 
 export const getIssues = (refresh = false) => fetch(refresh ? "/api/issues?refresh=true" : "/api/issues").then((r) => json<Issue[]>(r));
+export const searchIssues = (q: string) => fetch(`/api/issues/search?q=${encodeURIComponent(q)}`).then((r) => json<Issue[]>(r));
 export const pickIssue = (id: string | number) =>
   fetch(`/api/issues/${encodeURIComponent(String(id))}/pick`, { method: "POST" }).then((r) => json<{ ticket: string; runId: string; warnings?: string[] }>(r));
 export const scoutTechDebt = (idea?: string) =>

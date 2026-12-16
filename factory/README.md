@@ -103,6 +103,10 @@ Code, pull requests and merges always stay on GitHub; tickets may live in Jira i
                  "createType": "Story", "createParent": "KEY-1",   (tech-debt tickets: their type, and the epic they go under; optional)
                  "backlogs": [ { "title": "Tech debt backlog (KEY-1)", "parent": "KEY-1" } ] }   (extra lists on the Issues tab; "jql" also works)
 
+Typing in the Issues tab's filter (3 characters or more, or a ticket number) also searches Jira for tickets outside the sprint, by key or by
+words of the title, and lists them under **Other tickets in the project**, where they can be picked up like any other. Picking one up does
+not add it to the sprint. The search looks at the project's Stories and Bugs still to do; `"searchJql"` (without ORDER BY) replaces that.
+
 Credentials: `FACTORY_JIRA_EMAIL` and `FACTORY_JIRA_TOKEN` (an API token from id.atlassian.com; `start_server.sh` asks for them).
 What the factory may change on a ticket is chosen on the Settings page: **Update ticket comments** and **Update ticket status**,
 both off until switched on. With comments off, the comment it would have posted is kept as `evidence/<run>/jira-comment.json`.
