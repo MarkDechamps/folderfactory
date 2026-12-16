@@ -204,6 +204,7 @@ textarea, input { border-radius: 4px; border-color: #000; }
 .brand { padding: 10px 16px; align-items: center; }
 .brand .logostack { display: flex; flex-direction: column; align-items: center; gap: 6px; margin: 0; padding: 0; border: 0; }
 .brand .logo-top { height: 44px; width: auto; } .brand .logo-bottom { height: 14px; width: auto; }
+.brand .project { font-size: 18px; font-weight: 500; color: #475467; }
 
 /* What is spinning and what is not */
 .bcard.running { border-left-width: 6px; box-shadow: 0 0 0 2px var(--mustard); }
