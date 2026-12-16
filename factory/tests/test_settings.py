@@ -37,3 +37,14 @@ def test_saved_settings_are_read_back_by_every_reader(tmp_path):
 def test_without_a_settings_file_the_tracker_and_tests_are_unrestricted():
     assert TicketPolicy().comments and TicketPolicy().status  # tests, the CLI: as before
     assert TestScope().full and TestScope().modules
+
+
+def test_extra_repositories_keep_only_usable_entries(tmp_path):
+    path = tmp_path / "settings.json"
+    good = {"name": "billing", "url": "https://github.com/o/billing.git"}
+    path.write_text(json.dumps({"extraRepos": [good, {"name": "billing", "url": "https://github.com/o/other.git"},
+                                               {"name": "../up", "url": "https://github.com/o/x.git"},
+                                               {"name": "pw", "url": "https://me:secret@github.com/o/x.git"},
+                                               {"name": "ssh", "url": "git@github.com:o/x.git"}, "junk"]}), "utf-8")
+    assert settings.load(path)["extraRepos"] == [good]
+    assert settings.load(tmp_path / "none.json")["extraRepos"] == [] and settings.DEFAULTS["extraRepos"] == []

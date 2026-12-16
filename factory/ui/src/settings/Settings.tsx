@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { setAutoCleanup, setAutoDeleteHandled, setAutoMerge, setCostCaps, setMaxWorkers, setModels, setTestScope, setTicketUpdates, setWaitOnOverlap } from "../api";
 import { settingsPoller, usePolled } from "../poll";
+import { ExtraRepos } from "./ExtraRepos";
 
 // One AI step per row: its setting key, its name and what it does. "" is the CLI's own default model.
 const MODEL_CHOICES = [["claude-haiku-5-5", "Haiku 5.5"], ["claude-sonnet-5-5", "Sonnet 5.5"], ["claude-opus-5-5", "Opus 5.5"], ["", "CLI default"]];
@@ -88,7 +89,12 @@ export function SettingsPage() {
       <p className="muted">Both off by default: the factory and its agents run only the tests that the ticket adds or changes, because the checks on
         the pull request run all tests anyway, and a failure there goes back to the agent. The first switch also runs every test of each application
         module (Spring Modulith) that the ticket changes. The second runs all tests, as before. A change counts from the next test run.</p>
-      <h3>The ticket{s.tracker === "jira" ? " in Jira" : s.tracker === "github" ? " on GitHub" : ""}</h3>
+      <h3>Other repositories</h3>
+      <ExtraRepos repos={s.extraRepos ?? []} save={save} />
+      <p className="muted">Empty by default. Every new ticket gets a fresh copy of each repository here, as it is on its main branch at
+        pick-up, so the AI can read how the code there works. It can only read them: the ticket still changes only its own repository. The
+        factory fetches them with its own GitHub access. A change counts from the next ticket that is picked up.</p>
+            <h3>The ticket{s.tracker === "jira" ? " in Jira" : s.tracker === "github" ? " on GitHub" : ""}</h3>
       <label className="field check">
         <input type="checkbox" checked={s.updateTicketComments} data-testid="update-ticket-comments"
           onChange={(e) => save(() => setTicketUpdates({ updateTicketComments: e.target.checked }))} />

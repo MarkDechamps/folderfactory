@@ -194,3 +194,14 @@ def test_a_resumed_session_gets_the_reason_and_the_current_instructions(tmp_path
     agent.run({"id": "implement"}, {"prompt": "NEW RULES"}, {"reason": "you were blocked: X"}, att)
     assert "you were blocked: X" in seen["prompt"] and "NEW RULES" in seen["prompt"]
 
+
+
+def test_context_repositories_are_mounted_read_only_and_named_in_the_prompt(tmp_path):
+    from factory.container_agent import context_mounts, context_note
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    run = {"contextRepos": {"lib": str(lib), "gone": str(tmp_path / "missing")}, "contextFailed": {"ui": "clone failed"}}
+    assert [(m.container, m.read_only) for m in context_mounts(run)] == [("/repos/lib", True)]
+    note = context_note(run)
+    assert "/repos/lib" in note and "/repos/gone" not in note and "ui" in note and "/work" in note
+    assert context_note({}) == "" and context_mounts({}) == []

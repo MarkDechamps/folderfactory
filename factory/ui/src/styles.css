@@ -224,6 +224,9 @@ textarea, input { border-radius: 4px; border-color: #000; }
 @keyframes pop { 0% { transform: scale(.3); } 70% { transform: scale(1.2); } 100% { transform: scale(1); } }
 @media (prefers-reduced-motion: reduce) { .card, .sent .tick { transition: none; animation: none; } }
 
+.settings .extra-repos { list-style: none; padding: 0; margin: 4px 0; }
+.settings .extra-repos li { margin: 4px 0; }
+.settings input[type=url], .settings input[type=text] { padding: 6px 8px; font: inherit; border: 1px solid #000; border-radius: 4px; }
 .settings input[type=number] { width: 90px; padding: 6px 8px; font: inherit; border: 1px solid #000; border-radius: 4px; }
 .flag { color: #b42318; } .ticketraw { white-space: pre-wrap; max-height: 260px; overflow: auto; }
 .gate-question { white-space: pre-line; }

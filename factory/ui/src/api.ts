@@ -138,7 +138,9 @@ export type Settings = { maxWorkers: number; limit: number; working: number; que
   updateTicketComments: boolean; updateTicketStatus: boolean; assignOnPickup: boolean; startedStatus: string | null; runFullTestSuite: boolean;
   runModuleTests: boolean; tracker: "github" | "jira" | null; autoDeleteHandled?: boolean; autoDeleteHandledWeeks?: number;
   autoCleanupDone?: boolean; autoCleanupDoneDays?: number;
-  runCostCapUsd?: number; dailyCostCapUsd?: number; models?: Record<string, string> };
+  runCostCapUsd?: number; dailyCostCapUsd?: number; models?: Record<string, string>; extraRepos?: ExtraRepo[] };
+/** A repository every ticket gets to read for context (Settings). */
+export type ExtraRepo = { name: string; url: string };
 export const getSettings = () => fetch("/api/settings").then((r) => json<Settings>(r));
 export const setMaxWorkers = (maxWorkers: number) =>
   fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ maxWorkers }) }).then((r) => json<Settings>(r));
@@ -183,6 +185,10 @@ export const setCostCaps = (change: { runCostCapUsd?: number; dailyCostCapUsd?: 
 
 export const setModels = (models: Record<string, string>) =>
   fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ models }) }).then((r) => json<Settings>(r));
+
+/** The whole list, as it should be after the change (add and remove both send it). */
+export const setExtraRepos = (extraRepos: ExtraRepo[]) =>
+  fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ extraRepos }) }).then((r) => json<Settings>(r));
 
 export type Size = { files: number; added: number; removed: number };
 

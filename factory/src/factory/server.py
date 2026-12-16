@@ -97,7 +97,8 @@ class Worker:
                 self.settings[key] = (self._clamp(value) if key == "maxWorkers" else settings.weeks(value) if key == "autoDeleteHandledWeeks"
                                       else settings.days(value) if key == "autoCleanupDoneDays"
                                       else settings.money(value) if key in settings.MONEY
-                                      else settings.model(value) if key in settings.MODELS else bool(value))
+                                      else settings.model(value) if key in settings.MODELS
+                                      else settings.repos(value) if key == "extraRepos" else bool(value))
         if self.settings_path:
             settings.save(self.settings_path, self.settings)
         self.wake()
@@ -266,6 +267,7 @@ class SettingsBody(BaseModel):
     runCostCapUsd: float | None = None
     dailyCostCapUsd: float | None = None
     models: dict[str, str] | None = None  # settings.MODELS keys
+    extraRepos: list[dict] | None = None  # [{"name", "url"}]: the whole list, as it should be after the change
 
 
 def _due(iso: str | None) -> bool:
@@ -384,7 +386,8 @@ def create_app(root: Path, worker: Worker, ui_dir: Path | None = None, intake: A
                                        run_full_test_suite=body.runFullTestSuite, run_module_tests=body.runModuleTests,
                                        auto_delete_handled=body.autoDeleteHandled, auto_delete_handled_weeks=body.autoDeleteHandledWeeks,
                                        auto_cleanup_done=body.autoCleanupDone, auto_cleanup_done_days=body.autoCleanupDoneDays,
-                                       run_cost_cap_usd=body.runCostCapUsd, daily_cost_cap_usd=body.dailyCostCapUsd, models=body.models)
+                                       run_cost_cap_usd=body.runCostCapUsd, daily_cost_cap_usd=body.dailyCostCapUsd, models=body.models,
+                                       extra_repos=body.extraRepos)
 
     @app.get("/api/glossary")
     def read_glossary() -> list[dict]:

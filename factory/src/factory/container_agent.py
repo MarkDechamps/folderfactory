@@ -109,6 +109,25 @@ ASK_CODE = ("The ticket's code, as the factory changed it so far, is in /work (r
 ASK_TURNS = 15
 
 
+def context_mounts(run: dict) -> list[Mount]:
+    """The ticket's copies of the repositories it reads for context (Settings, and the project's reference repositories), read-only."""
+    return [Mount(Path(p), f"/repos/{n}", True) for n, p in (run.get("contextRepos") or {}).items() if Path(p).is_dir()]
+
+
+def context_note(run: dict) -> str:
+    """What the agent is told about those copies; "" when there are none."""
+    names = [n for n, p in (run.get("contextRepos") or {}).items() if Path(p).is_dir()]
+    failed = sorted(run.get("contextFailed") or {})
+    lines = []
+    if names:
+        lines.append("Other repositories, for context only (read-only, the latest commit of their default branch): "
+                     + ", ".join(f"/repos/{n}" for n in names) + ". Read them when the ticket touches what they hold. "
+                     "Change only the repository in /work.")
+    if failed:
+        lines.append("These context repositories could not be fetched for this ticket: " + ", ".join(failed) + ".")
+    return "\n".join(lines)
+
+
 class ContainerAgent:
     def __init__(self, *, image: str, profile: Profile | None = None, claude_bin: str = "claude",
                  extra_mounts: list[Mount] | None = None, extra_env: dict[str, str] | None = None,
@@ -216,7 +235,7 @@ class ContainerAgent:
             if res.status == "error" and "No conversation found" in (res.error or ""):
                 res = None  # session is gone: fall back to a fresh session below
         if res is None:
-            notes = "\n\n".join(n for n in (project.get("notes", ""), tests) if n)
+            notes = "\n\n".join(n for n in (project.get("notes", ""), tests, context_note(run)) if n)
             prompt = self._fresh_prompt(node, impl, inputs, notes)
             if session:
                 prompt += "\n\nNote: an earlier session on this task was lost; check the working tree for existing progress."
@@ -272,7 +291,7 @@ class ContainerAgent:
         return chosen or impl.get("model") or None
 
     def _once(self, node, impl, run, work: Path, cfg: Path, attempt, *, prompt: str, resume: str | None) -> TurnResult:
-        mounts = [Mount(work, "/work", False), Mount(cfg, self.config_mount, False), *self.extra_mounts]
+        mounts = [Mount(work, "/work", False), Mount(cfg, self.config_mount, False), *self.extra_mounts, *context_mounts(run)]
         if self.skills_dir:
             mounts.append(Mount(self.skills_dir, "/factory/skills", True))
         cmd = [self.claude_bin, "-p", prompt, "--output-format", "stream-json", "--verbose",

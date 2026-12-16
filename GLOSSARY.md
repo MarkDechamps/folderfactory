@@ -75,8 +75,8 @@ A code base that a ticket is allowed to change.
 _Avoid_: Target repo
 
 **Reference repository**:
-A code base that the Project works together with but never changes. The factory reads it to understand how the parts fit, and all tickets share one copy.
-_Avoid_: Dependency repo
+A code base that the Project works together with but never changes. Each ticket gets a fresh, read-only copy of it, so the AI can read how the parts fit. You add one on the Settings page.
+_Avoid_: Dependency repo, extra repo, context repo
 
 **Domain retro**:
 A retro that adds to the Project's word list and records its decisions, so the factory understands the business better with every ticket.
