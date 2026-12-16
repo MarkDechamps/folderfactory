@@ -4,3 +4,5 @@ __pycache__/
 .pytest_cache/
 ui/node_modules/
 ui/dist/
+# written by the browser test on every run: look at them locally, never commit them
+ui/e2e/screenshots/
