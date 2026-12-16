@@ -34,7 +34,11 @@ export type HandledItem = InboxItem & {
   remarks?: string | null;
   byFactory?: boolean;                     // the factory decided this by itself
   explanation?: string | null;             // the AI's plain-words explanation, when it was written while the item was open
+  thread?: AskTurn[] | null;               // the person's questions to the AI about the item, and its answers
 };
+
+/** One question the person asked the AI about an Inbox item, and its answer; kept beside the gate file. */
+export type AskTurn = { question: string; answer: string; task?: string | null; at?: string | null };
 
 export const getHandled = () => fetch("/api/inbox/handled").then((r) => json<HandledItem[]>(r));
 export const deleteHandled = (it: HandledItem) =>
@@ -141,6 +145,8 @@ export const askAbout = (item: InboxItem, question: string) =>
   fetch(`/api/inbox/${item.ticket}/${item.runId}/${item.gateId}/ask`, {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question }),
   }).then((r) => json<{ answer: string; task: string | null }>(r));
+export const getThread = (item: InboxItem) =>
+  fetch(`/api/inbox/${item.ticket}/${item.runId}/${item.gateId}/thread`).then((r) => json<{ turns: AskTurn[] }>(r));
 export const explain = (item: InboxItem) =>
   fetch(`/api/inbox/${item.ticket}/${item.runId}/${item.gateId}/explain`, { method: "POST" })
     .then((r) => json<{ answer: string; task: string | null }>(r));

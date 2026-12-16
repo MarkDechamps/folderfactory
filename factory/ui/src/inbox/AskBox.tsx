@@ -1,11 +1,17 @@
-import { useState } from "react";
-import { askAbout, InboxItem } from "../api";
+import { useEffect, useState } from "react";
+import { askAbout, getThread, InboxItem } from "../api";
 import { Prose } from "../text/Prose";
 
 export function AskBox({ item, onTask }: { item: InboxItem; onTask?: (task: string) => void }) {
   const [q, setQ] = useState("");
   const [busy, setBusy] = useState(false);
   const [thread, setThread] = useState<{ q: string; a?: string; task?: string | null; err?: string }[]>([]);
+  // The thread is kept beside the item: earlier questions come back after a reload, and the AI sees them when it answers the next one.
+  useEffect(() => {
+    let live = true;
+    getThread(item).then((r) => live && setThread((t) => [...r.turns.map((x) => ({ q: x.question, a: x.answer, task: x.task })), ...t]), () => {});
+    return () => { live = false; };
+  }, [item.ticket, item.runId, item.gateId]);
   const send = async () => {
     const question = q.trim();
     if (!question || busy) return;

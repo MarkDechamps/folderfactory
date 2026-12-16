@@ -15,7 +15,7 @@ from typing import Any, Callable
 from ..runcontext import decisions
 from ..runrecord import RunNotFound, RunView, list_runs, now
 from .errors import Conflict, Invalid, NotFound
-from .inbox import proof_rows
+from .inbox import proof_rows, read_thread
 from .overview import frontier_of, stamp, ticket_link
 from .runs import check_identifier, find_run
 
@@ -68,7 +68,7 @@ class Dismissals:
 
 class ListHandled:
     """Every answered gate and question of every Run, newest first, without the deleted ones. Asked when the person opens the view, not
-    polled. A Run's items are worked out once and kept until its files change (``stamp``) or an explanation is written beside a gate.
+    polled. A Run's items are worked out once and kept until its files change (``stamp``) or an explanation or a question to the AI is written beside a gate.
     ``auto_delete_days`` (the setting, read on every call) deletes items answered longer ago than that many days, as the person would."""
 
     def __init__(self, root: Path, dismissals: Dismissals, auto_delete_days: Callable[[], int | None] = lambda: None):
@@ -131,6 +131,7 @@ class ListHandled:
                 "ticketBody": (rec.run.get("inputs", {}).get("ticket") or {}).get("body") if g["node"] == "plan-approval" else None,
                 "createdAt": g.get("createdAt"), "answeredAt": g.get("answeredAt"), "answer": g.get("answer"), "answers": g.get("answers"),
                 "remarks": g.get("remarks"), "byFactory": bool(g.get("auto")), "explanation": explanation,
+                "thread": read_thread(rec.dir / "gates" / f"{g['id']}.json") or None,
                 "context": {"completed": rec.run.get("completed", []), "lastOutputs": shown},
                 "proof": proof_rows(outputs) if merging else None,
                 "decisions": decisions(rec, rec.flow()) if merging else None,
@@ -140,7 +141,7 @@ class ListHandled:
 def _explanations(d: Path) -> tuple:
     try:
         with os.scandir(d / "gates") as it:
-            return tuple(sorted((e.name, e.stat().st_mtime_ns) for e in it if e.name.endswith(".explanation.md")))
+            return tuple(sorted((e.name, e.stat().st_mtime_ns) for e in it if e.name.endswith((".explanation.md", ".thread.jsonl"))))
     except OSError:
         return ()
 

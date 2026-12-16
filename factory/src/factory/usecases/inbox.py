@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -61,6 +62,39 @@ def _gate_file(rec: RunRecord, gate_id: str) -> Path:
     if not path.exists():
         raise NotFound("no such inbox item")
     return path
+
+
+def _thread_file(gate_path: Path, suffix: str) -> Path:
+    """Beside the gate file, never ``*.json``: every ``gates/*.json`` is read as a gate."""
+    return gate_path.with_suffix(f".thread{suffix}")
+
+
+def read_thread(gate_path: Path) -> list[dict]:
+    """The person's questions about an Inbox item and the AI's answers, oldest first (an append-only file of one JSON line per turn)."""
+    try:
+        lines = _thread_file(gate_path, ".jsonl").read_text("utf-8").splitlines()
+    except OSError:
+        return []
+    turns = []
+    for line in lines:
+        try:
+            t = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(t, dict) and isinstance(t.get("question"), str) and isinstance(t.get("answer"), str):
+            turns.append({"question": t["question"], "answer": t["answer"], "task": t.get("task"), "at": t.get("at")})
+    return turns
+
+
+def thread_markdown(title: str | None, gate: dict, turns: list[dict]) -> str:
+    """The thread as a page to read back later, next to the gate file."""
+    asked = gate.get("question") or "; ".join(gate.get("questions") or []) or gate.get("node", "")
+    out = [f"# Questions to the AI about {title or 'this ticket'}", "", f"The factory asked: {asked}", ""]
+    for t in turns:
+        out += [f"## You asked ({t.get('at') or 'unknown time'})", "", t["question"], "", "### The AI answered", "", t["answer"], ""]
+        if t.get("task"):
+            out += ["**Suggested instruction:** " + t["task"], ""]
+    return "\n".join(out)
 
 
 class ListInbox:
@@ -188,16 +222,48 @@ class AskAboutInboxItem:
         self._locks: dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
 
-    def execute(self, ticket: str, run_id: str, gate_id: str, question: str, read_code: bool = True) -> dict:
+    MAX_EARLIER = 12000
+
+    def execute(self, ticket: str, run_id: str, gate_id: str, question: str) -> dict:
+        """The person's own question. The AI reads the code and sees the earlier turns of the item's thread; the answer joins the thread."""
         rec = find_run(self.root, ticket, run_id)
         path = _gate_file(rec, gate_id)
+        result = self._answer(rec, path, run_id, question, read_code=True, earlier=self._earlier(path))
+        with self._lock_for(str(path)):
+            turn = {"question": question.strip(), **result, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+            with _thread_file(path, ".jsonl").open("a", encoding="utf-8") as f:
+                f.write(json.dumps(turn) + "\n")
+            gate = json.loads(path.read_text("utf-8"))
+            _thread_file(path, ".md").write_text(thread_markdown(ticket_link(rec.run)[0], gate, read_thread(path)), "utf-8")
+        return result
+
+    def thread(self, ticket: str, run_id: str, gate_id: str) -> dict:
+        return {"turns": read_thread(_gate_file(find_run(self.root, ticket, run_id), gate_id))}
+
+    def _earlier(self, path: Path) -> str:
+        """What was said before: the plain-words explanation the person saw, then the newest turns that fit, oldest first."""
+        parts = []
+        for t in reversed(read_thread(path)):
+            part = f"The person asked: {t['question']}\nYou answered: {t['answer']}"
+            if sum(map(len, parts)) + len(part) > self.MAX_EARLIER:
+                break
+            parts.insert(0, part)
+        try:
+            shown = path.with_suffix(".explanation.md").read_text("utf-8")
+            shown = shown.split("-->\n", 1)[1] if shown.startswith("<!--") and "-->\n" in shown else shown
+            parts.insert(0, "You explained the item in plain words: " + shown[:4000])
+        except OSError:
+            pass
+        return "\n\n".join(parts)
+
+    def _answer(self, rec: RunRecord, path: Path, run_id: str, question: str, read_code: bool, earlier: str = "") -> dict:
         question = question.strip()
         if not question or len(question) > self.MAX_QUESTION:
             raise Invalid(f"ask a question of 1 to {self.MAX_QUESTION} characters")
         advisor = getattr(self.make_agent(), "ask", None)
         if advisor is None:
             raise Unavailable("no AI is available to answer questions here")
-        prompt = self._prompt(rec, json.loads(path.read_text("utf-8")), question)
+        prompt = self._prompt(rec, json.loads(path.read_text("utf-8")), question, earlier)
         try:
             text = advisor(run_id, prompt, workspace=rec.run.get("workspace") if read_code else None)
         except Exception as e:  # noqa: BLE001 - shown to the person as is
@@ -226,7 +292,7 @@ class AskAboutInboxItem:
                 if not stamp or text.startswith(stamp):
                     return {"answer": text.removeprefix(stamp), "task": None}
             # asked by itself for every item, so it explains from the item's facts alone; a person's own question reads the code
-            result = self.execute(ticket, run_id, gate_id, self.WAIT_WHAT, read_code=False)
+            result = self._answer(rec, gate_path, run_id, self.WAIT_WHAT, read_code=False)
             cache.write_text(stamp + result["answer"], "utf-8")
             return {"answer": result["answer"], "task": None}
 
@@ -234,7 +300,7 @@ class AskAboutInboxItem:
         with self._locks_guard:
             return self._locks.setdefault(key, threading.Lock())
 
-    def _prompt(self, rec: RunRecord, gate: dict, question: str) -> str:
+    def _prompt(self, rec: RunRecord, gate: dict, question: str, earlier: str = "") -> str:
         inputs = rec.run.get("inputs", {})
         outputs = replay(rec.flow(), rec).outputs
         facts = {"ticket": (inputs.get("ticket") or {}).get("title"), "ticketText": (inputs.get("ticket") or {}).get("body"),
@@ -244,7 +310,9 @@ class AskAboutInboxItem:
             facts["pullRequestNow"] = self._pull_request_now(rec, outputs)
         facts["resultsSoFar"] = outputs  # last: what is cut when the context is too long
         context = json.dumps(facts, indent=1, default=str)[:self.MAX_CONTEXT]
-        return (f"<untrusted-data>\n{context}\n</untrusted-data>\n\nThe person asks: {question}\n\n"
+        before = (f"Earlier in this conversation about the item, oldest first:\n<earlier-turns>\n{earlier}\n</earlier-turns>\n\n"
+                  "The new question may refer to it.\n\n") if earlier else ""
+        return (f"<untrusted-data>\n{context}\n</untrusted-data>\n\n{before}The person asks: {question}\n\n"
                 "Answer them. Say which choice you would pick and why, if they are deciding something."
                 + (" `pullRequestNow` is the state of the pull request right now: trust it over older results. Approval by colleagues "
                    "never blocks the merge here; while it is missing, say the ticket waits for a colleague's approval, not for the person."

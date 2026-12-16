@@ -59,6 +59,14 @@ function HandledCard({ it, open, onToggle, onDelete }: { it: HandledItem; open: 
           {it.explanation && (
             <div className="plainwords"><h4>In plain words <span className="muted">(written by the AI while it waited)</span></h4><Prose text={it.explanation} /></div>
           )}
+          {it.thread && it.thread.length > 0 && (
+            <details className="askbox" data-testid="handled-thread">
+              <summary>Your questions to the AI ({it.thread.length})</summary>
+              {it.thread.map((t, i) => (
+                <div key={i} className="askturn"><p className="askq">{t.question}</p><div className="aska"><Prose text={t.answer} /></div></div>
+              ))}
+            </details>
+          )}
           {it.summary && <div className="briefing"><b>What this was about</b><p><Inline text={it.summary} /></p></div>}
           {it.question && <p className="gate-question">{it.question}</p>}
           {it.node.includes("plan") && <ProofKinds kinds={last.plan?.proofKinds} />}

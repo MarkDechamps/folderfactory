@@ -176,6 +176,50 @@ def test_asking_needs_a_question_and_an_ai(tmp_path):
 
 
 
+def test_a_follow_up_question_sees_the_earlier_turns_and_the_thread_is_kept_as_markdown(tmp_path):
+    from factory.agent import NeedsInput
+    from factory.fakes import FakeAgent
+    from factory.server import Worker
+    from factory.usecases.handled import Dismissals, ListHandled
+    make_run(tmp_path)
+    agent = FakeAgent({"grill": [NeedsInput(["Which?"], session_id="s")]})
+    Worker(tmp_path / "runs", lambda: agent).tick()
+    gates = tmp_path / "runs" / "gh-1" / "r1" / "gates"
+    gate_id = next(gates.glob("*.json")).stem
+    prompts = []
+    agent.ask = lambda run_id, prompt, **_: prompts.append(prompt) or f"answer {len(prompts)}" + ("\n\nTASK: do B" if len(prompts) == 3 else "")
+    ask = AskAboutInboxItem(tmp_path / "runs", lambda: agent)
+    ask.explain("gh-1", "r1", gate_id)  # the plain-words answer the person sees first: not a turn of the thread
+    ask.execute("gh-1", "r1", gate_id, "What are the options?")
+    assert ask.execute("gh-1", "r1", gate_id, "And the second one?") == {"answer": "answer 3", "task": "do B"}
+    assert "The person asked:" not in prompts[1] and "You explained the item in plain words: answer 1" in prompts[1]
+    assert "The person asked: What are the options?\nYou answered: answer 2" in prompts[2]
+    assert prompts[2].index("<earlier-turns>") < prompts[2].index("The person asks: And the second one?")
+    turns = ask.thread("gh-1", "r1", gate_id)["turns"]
+    assert [(t["question"], t["answer"], t["task"]) for t in turns] == [("What are the options?", "answer 2", None), ("And the second one?", "answer 3", "do B")]
+    md = (gates / f"{gate_id}.thread.md").read_text("utf-8")
+    assert "The factory asked: Which?" in md and md.index("What are the options?") < md.index("And the second one?") and "do B" in md
+    assert [p.name for p in gates.glob("*.json")] == [f"{gate_id}.json"]  # the inbox lists *.json: the thread must not become an item
+    AnswerInboxItem(tmp_path / "runs", type("S", (), {"wake": lambda self: None})()).execute("gh-1", "r1", gate_id, answers=["A"])
+    handled = ListHandled(tmp_path / "runs", Dismissals(tmp_path / "dismissed.json")).execute()
+    assert [t["question"] for t in handled[0]["thread"]] == ["What are the options?", "And the second one?"]
+
+
+def test_the_earlier_turns_in_the_prompt_are_the_newest_that_fit(tmp_path):
+    from factory.agent import NeedsInput
+    from factory.fakes import FakeAgent
+    from factory.server import Worker
+    make_run(tmp_path)
+    agent = FakeAgent({"grill": [NeedsInput(["Which?"], session_id="s")]})
+    Worker(tmp_path / "runs", lambda: agent).tick()
+    gate_id = next((tmp_path / "runs" / "gh-1" / "r1" / "gates").glob("*.json")).stem
+    prompts = []
+    agent.ask = lambda run_id, prompt, **_: prompts.append(prompt) or "x" * 5000
+    ask = AskAboutInboxItem(tmp_path / "runs", lambda: agent)
+    for q in ("first?", "second?", "third?", "fourth?"):
+        ask.execute("gh-1", "r1", gate_id, q)
+    assert "first?" not in prompts[3] and "second?" in prompts[3] and "third?" in prompts[3]
+
 def test_wait_what_explains_an_item_once_and_reads_it_back_after(tmp_path):
     from factory.agent import NeedsInput
     from factory.fakes import FakeAgent
