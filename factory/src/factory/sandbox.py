@@ -49,6 +49,7 @@ class Profile:
     shm: str = "1g"
     uid: int = 1001
     home: str = "/home/agent"
+    project: str | None = None  # the server's project: its janitor removes only containers with this label
 
 
 _HOME = Path.home()
@@ -93,6 +94,8 @@ def docker_run_args(*, name: str, run_id: str, image: str, profile: Profile, mou
     for m in mounts:
         check_mount(m)
     a = [docker, "run", "--rm", "--name", name, "--label", f"factory.run={run_id}"]
+    if profile.project:
+        a += ["--label", f"factory.project={profile.project}"]
     for k, v in (labels or {}).items():
         a += ["--label", f"{k}={v}"]
     a += [

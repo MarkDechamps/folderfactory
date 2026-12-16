@@ -72,9 +72,15 @@ def _safe(s: str) -> str:
     return re.sub(r"[^a-zA-Z0-9_.-]", "-", s)
 
 
-def list_leftovers(docker: str = "docker") -> list[str]:
-    out = subprocess.run([docker, "ps", "-aq", "--filter", "label=factory.run"], capture_output=True, text=True)
-    return out.stdout.split()
+def list_leftovers(docker: str = "docker", project: str | None = None) -> list[str]:
+    """Factory containers that may be left over. With ``project``: only that project's. Without: only containers of no project, so a
+    server never removes another live server's proxy, gateway or agents (its agents would then fail to reach the model)."""
+    if project:
+        out = subprocess.run([docker, "ps", "-aq", "--filter", f"label=factory.project={project}"], capture_output=True, text=True)
+        return out.stdout.split()
+    out = subprocess.run([docker, "ps", "-a", "--filter", "label=factory.run", "--format", '{{.ID}} {{.Label "factory.project"}}'],
+                         capture_output=True, text=True)
+    return [parts[0] for parts in (line.split() for line in out.stdout.splitlines()) if len(parts) == 1]
 
 
 def remove_run_containers(run_id: str, docker: str = "docker") -> int:
@@ -88,9 +94,9 @@ def remove_run_containers(run_id: str, docker: str = "docker") -> int:
         return 0
 
 
-def remove_leftovers(docker: str = "docker") -> int:
-    """Janitor: remove factory containers a dead engine left behind."""
-    ids = list_leftovers(docker)
+def remove_leftovers(docker: str = "docker", project: str | None = None) -> int:
+    """Janitor: remove factory containers a dead engine left behind (see ``list_leftovers`` for which)."""
+    ids = list_leftovers(docker, project)
     if ids:
         subprocess.run([docker, "rm", "-f", *ids], capture_output=True)
     return len(ids)
