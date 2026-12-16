@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useTabAttention } from "./attention";
 import { Board } from "./board/Board";
 import { Glossary } from "./glossary/Glossary";
 import { Brand, Nav, Tab } from "./header/Header";
@@ -37,6 +38,7 @@ function Page({ tab, focus }: { tab: Tab; focus: string | null }) {
 
 export function App() {
   const { tab, setTab, focus, openGlossary } = useTabs();
+  useTabAttention();
   return (
     <main className={tab === "board" ? "wide" : undefined}>
       <Brand tab={tab} setTab={setTab} />
